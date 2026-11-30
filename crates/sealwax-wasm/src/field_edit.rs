@@ -1,0 +1,93 @@
+//! Form fields created.
+
+use js_sys::Array;
+use wasm_bindgen::prelude::*;
+
+use crate::document::Document;
+use crate::errors::{annots_error, argument};
+use crate::values::get;
+
+#[wasm_bindgen]
+impl Document {
+    /// Create a field: `kind` "text", "date" (a text field carrying Acrobat's `yyyy-mm-dd` date
+    /// actions) or "checkbox" (states `Yes` and `Off`), named `name` (not empty, no period), on
+    /// page `pageIndex` (from 0) at `rect` ([x1, y1, x2, y2]) on the page as it shows: turned by
+    /// its rotation, from the top-left corner of its crop box, y down, in points. It gets a gray
+    /// border one point wide and no background, and turns with the page so that its text reads
+    /// upright. `fontSize` (1 to 1000 points) fixes the size of a text or date field's text;
+    /// without it the size is fitted to the field (`0 Tf`), and some viewers (PDFium among
+    /// them) do not keep a value typed into such a field. A check box's mark is always fitted. The form is created if the document has none.
+    ///
+    /// # Errors
+    /// A `FieldNameTakenError` when the form already has a field of that name; a `RangeError`
+    /// for a bad kind, name, page, rectangle or font size.
+    #[wasm_bindgen(js_name = addField)]
+    pub fn add_field(
+        &mut self,
+        #[wasm_bindgen(
+            unchecked_param_type = "{ name: string; kind: \"text\" | \"date\" | \"checkbox\"; pageIndex: number; rect: Box; required?: boolean; fontSize?: number }"
+        )]
+        field: JsValue,
+    ) -> Result<(), JsValue> {
+        let name = get(&field, "name")
+            .and_then(|v| v.as_string())
+            .ok_or_else(|| argument("name must be a string"))?;
+        let kind = match get(&field, "kind").and_then(|v| v.as_string()).as_deref() {
+            Some("text") => sealwax_annots::NewFieldKind::Text,
+            Some("date") => sealwax_annots::NewFieldKind::Date,
+            Some("checkbox") => sealwax_annots::NewFieldKind::CheckBox,
+            _ => return Err(argument("kind must be \"text\", \"date\" or \"checkbox\"")),
+        };
+        let page = get(&field, "pageIndex")
+            .and_then(|v| v.as_f64())
+            .filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0)
+            .ok_or_else(|| argument("pageIndex must be a whole number"))?;
+        let rect: Vec<f64> = get(&field, "rect")
+            .map(|r| Array::from(&r).iter().filter_map(|v| v.as_f64()).collect())
+            .unwrap_or_default();
+        let [x1, y1, x2, y2] = rect[..] else {
+            return Err(argument("rect must be [x1, y1, x2, y2]"));
+        };
+        let required = get(&field, "required").is_some_and(|v| v.is_truthy());
+        let font_size = match get(&field, "fontSize") {
+            None => None,
+            Some(size) => Some(
+                size.as_f64()
+                    .ok_or_else(|| argument("fontSize must be a number"))?,
+            ),
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let new = sealwax_annots::NewField::new(&name, kind, page as usize, [x1, y1, x2, y2])
+            .required(required)
+            .font_size(font_size);
+        sealwax_annots::add_field(&mut self.inner, &new)
+            .map(|_| ())
+            .map_err(|error| annots_error(&error))
+    }
+
+    /// Give the field named `name` (its full name) another widget on page `pageIndex` (from 0),
+    /// at `rect` on the page as it shows (as `addField` takes it): the same field shown twice, on
+    /// one page or two, one value for both. The field keeps its kind, flags, value, maximum
+    /// length, label and choices; the widget takes the look of its first one, turned with its
+    /// own page.
+    ///
+    /// # Errors
+    /// A `RangeError` when no widget belongs to a field of that name, for a field that is no
+    /// text field, combo box, list box or check box, a page the document does not have, or a
+    /// rectangle without area.
+    #[wasm_bindgen(js_name = addWidget)]
+    pub fn add_widget(
+        &mut self,
+        name: &str,
+        page_index: usize,
+        #[wasm_bindgen(unchecked_param_type = "Box")] rect: Array,
+    ) -> Result<(), JsValue> {
+        let numbers: Vec<f64> = rect.iter().filter_map(|v| v.as_f64()).collect();
+        let [x1, y1, x2, y2] = numbers[..] else {
+            return Err(argument("rect must be [x1, y1, x2, y2]"));
+        };
+        sealwax_annots::add_widget(&mut self.inner, name, page_index, [x1, y1, x2, y2])
+            .map(|_| ())
+            .map_err(|error| annots_error(&error))
+    }
+}
