@@ -69,6 +69,27 @@ def test_a_font_no_face_provides_is_reported_until_supplied():
         sealwax.docx_to_pdf(BOXES, fonts=BOXES_FONT)  # type: ignore[arg-type]
 
 
+def fonts_drawn(pdf: bytes) -> set[str]:
+    doc = sealwax.Document.from_bytes(pdf)
+    return {
+        (g["font"] or "").split("+")[-1] for page in range(doc.page_count) for g in doc.glyphs(page)
+    }
+
+
+def test_without_the_system_fonts_a_document_converts_the_same_everywhere():
+    # Aptos, Word's default, is found nowhere: the standard fonts stand in, not a system font.
+    pdf, report = sealwax.docx_to_pdf(TWO_PAGES, system_fonts=False)
+    assert report["missing_fonts"] == [
+        {"name": "Aptos", "bold": True, "italic": False, "replaces": None},
+        {"name": "Aptos", "bold": False, "italic": False, "replaces": None},
+    ]
+    assert fonts_drawn(pdf) == {"Helvetica", "Helvetica-Bold"}
+    # The fonts supplied are still used.
+    pdf, report = sealwax.docx_to_pdf(BOXES, fonts=[BOXES_FONT], system_fonts=False)
+    assert report["missing_fonts"] == []
+    assert fonts_drawn(pdf) == {"BoxesTT-Regular"}
+
+
 def test_an_untrusted_document_converts_in_a_process_of_its_own():
     pdf, report = sealwax.isolated(sealwax.docx_to_pdf, TWO_PAGES, timeout=60)
     assert sealwax.Document.from_bytes(pdf).page_count == 2

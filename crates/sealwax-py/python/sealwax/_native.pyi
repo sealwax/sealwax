@@ -546,6 +546,7 @@ def docx_to_pdf(
     *,
     font_dirs: list[str | PathLike[str]] | None = None,
     fonts: list[bytes] | None = None,
+    system_fonts: bool = True,
     limits: Limits | None = None,
 ) -> tuple[bytes, DocxReport]: ...
 def pdfa_convert(

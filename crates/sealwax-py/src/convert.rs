@@ -13,18 +13,21 @@ use crate::{Failure, Limits, PdfError, pdf_error, run};
 /// could not hold, and `not_described`, what the layout drew that sealwax does not take yet,
 /// counts by kind; `missing_fonts`, the fonts the document asks for that no face provides, drawn
 /// with another. Fonts are looked for in `fonts` (font files' contents, all faces of a
-/// collection) first, then in `font_dirs`, then in the system's; data without a usable face is
-/// ignored. Raises ValueError when the document cannot be laid out; PdfLimitError past a bound
-/// of `limits`, `max_unpacked_bytes` (what the document unpacks to) checked before the layout;
-/// PdfTimeoutError past its timeout. The layout's own time is not bounded: convert documents you
-/// do not trust with `sealwax.isolated`.
+/// collection) first, then in `font_dirs`, then in the system's unless `system_fonts` is False;
+/// data without a usable face is ignored. Without the system's fonts, a document converts the
+/// same on every machine given the same `fonts` and `font_dirs`. Raises ValueError when the
+/// document cannot be laid out; PdfLimitError past a bound of `limits`, `max_unpacked_bytes`
+/// (what the document unpacks to) checked before the layout; PdfTimeoutError past its timeout.
+/// The layout's own time is not bounded: convert documents you do not trust with
+/// `sealwax.isolated`.
 #[pyfunction]
-#[pyo3(signature = (docx_content, *, font_dirs=None, fonts=None, limits=None))]
+#[pyo3(signature = (docx_content, *, font_dirs=None, fonts=None, system_fonts=true, limits=None))]
 fn docx_to_pdf<'py>(
     py: Python<'py>,
     docx_content: Vec<u8>,
     font_dirs: Option<Vec<PathBuf>>,
     fonts: Option<Vec<Vec<u8>>>,
+    system_fonts: bool,
     limits: Option<PyRef<'_, Limits>>,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
     let bounds = limits
@@ -32,8 +35,9 @@ fn docx_to_pdf<'py>(
         .map_or_else(pdf::Limits::default, Limits::counted_from_now);
     let (data, skipped, not_described, missing) = run(py, || {
         // The fonts are parsed here, with the interpreter lock released.
-        let mut options =
-            sealwax_convert::DocxOptions::default().font_dirs(font_dirs.unwrap_or_default());
+        let mut options = sealwax_convert::DocxOptions::default()
+            .font_dirs(font_dirs.unwrap_or_default())
+            .system_fonts(system_fonts);
         for font in fonts.unwrap_or_default() {
             options = options.font(font);
         }

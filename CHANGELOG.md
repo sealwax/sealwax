@@ -16,6 +16,8 @@ All notable changes to sealwax are recorded here. The format follows
   (`Converted::missing_fonts` in `sealwax-convert`, `missing_fonts` in the report of Python's
   `docx_to_pdf`). Python's `docx_to_pdf` takes fonts as file contents (`fonts`), looked for before
   `font_dirs` and the system's: a host without the document's fonts installed can supply them.
+  With `system_fonts=False`, the system's fonts are left out, and a document converts the same on
+  every machine.
 
 ## [0.9.1] - 2026-11-24
 
