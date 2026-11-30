@@ -261,85 +261,110 @@ pub fn fields(doc: &Document, page_index: Option<usize>) -> Result<Vec<Field>> {
             continue;
         };
         for widget in widgets(doc, *page)? {
-            let dict = &widget.dict;
-            let Some(rect) = pdf::rect(dict.get(b"Rect")) else {
-                continue;
-            };
-            let kind = field_kind(doc, dict)?;
-            let flags = pdf::inherited(doc, dict, b"Ff")?
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
-            let value = match pdf::inherited(doc, dict, b"V")? {
-                Some(value) => value_of(doc, &value)?,
-                None => None,
-            };
-            let label = match pdf::inherited(doc, dict, b"TU")? {
-                Some(value) => text_of(doc, &value)?,
-                None => None,
-            };
-            let mut choices = Vec::new();
-            if let Some(Object::Array(options)) = pdf::inherited(doc, dict, b"Opt")? {
-                for option in &options {
-                    match pdf::resolved(doc, option)? {
-                        Some(Object::Array(pair)) => {
-                            if let [export, display] = pair.as_slice()
-                                && let (Some(export), Some(display)) =
-                                    (text_of(doc, export)?, text_of(doc, display)?)
-                            {
-                                choices.push(FieldChoice::Pair { export, display });
-                            }
-                        }
-                        Some(other) => {
-                            if let Some(text) = text_of(doc, &other)? {
-                                choices.push(FieldChoice::Single(text));
-                            }
-                        }
-                        None => {}
-                    }
-                }
+            if let Some(field) = occurrence(doc, widget, index, page_geometry.crop_box)? {
+                found.push(field);
             }
-            let button = matches!(
-                kind,
-                FieldKind::CheckBox | FieldKind::Radio | FieldKind::PushButton
-            );
-            let button_caption = if button {
-                match pdf::dict(doc, dict.get(b"MK"))? {
-                    Some(characteristics) => match characteristics.get(b"CA") {
-                        Some(value) => text_of(doc, value)?,
-                        None => None,
-                    },
-                    None => None,
-                }
-            } else {
-                None
-            };
-            found.push(Field {
-                name: widget.name,
-                label,
-                kind,
-                page_index: index,
-                rect,
-                crop_box: page_geometry.crop_box,
-                value,
-                state: dict
-                    .get(b"AS")
-                    .and_then(Object::as_name)
-                    .map(<[u8]>::to_vec),
-                required: flags & REQUIRED != 0,
-                read_only: flags & READ_ONLY != 0,
-                max_length: pdf::inherited(doc, dict, b"MaxLen")?.and_then(|v| v.as_i64()),
-                choices,
-                editable: kind == FieldKind::ComboBox && flags & EDIT != 0,
-                button_states: if matches!(kind, FieldKind::CheckBox | FieldKind::Radio) {
-                    states(doc, dict)?
-                } else {
-                    Vec::new()
-                },
-                button_caption,
-            });
         }
     }
     Ok(found)
+}
+
+/// The occurrence `widget` is of its field, on page `page_index` (from 0) whose crop box is
+/// `crop_box`: what the widget says and what it inherits from the field. None for a widget
+/// without a rectangle.
+fn occurrence(
+    doc: &Document,
+    widget: Widget,
+    page_index: usize,
+    crop_box: Rect,
+) -> Result<Option<Field>> {
+    let dict = &widget.dict;
+    let Some(rect) = pdf::rect(dict.get(b"Rect")) else {
+        return Ok(None);
+    };
+    let kind = field_kind(doc, dict)?;
+    let flags = pdf::inherited(doc, dict, b"Ff")?
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let value = match pdf::inherited(doc, dict, b"V")? {
+        Some(value) => value_of(doc, &value)?,
+        None => None,
+    };
+    let label = match pdf::inherited(doc, dict, b"TU")? {
+        Some(value) => text_of(doc, &value)?,
+        None => None,
+    };
+    let choices = choices(doc, dict)?;
+    let button_caption = button_caption(doc, dict, kind)?;
+    Ok(Some(Field {
+        name: widget.name,
+        label,
+        kind,
+        page_index,
+        rect,
+        crop_box,
+        value,
+        state: dict
+            .get(b"AS")
+            .and_then(Object::as_name)
+            .map(<[u8]>::to_vec),
+        required: flags & REQUIRED != 0,
+        read_only: flags & READ_ONLY != 0,
+        max_length: pdf::inherited(doc, dict, b"MaxLen")?.and_then(|v| v.as_i64()),
+        choices,
+        editable: kind == FieldKind::ComboBox && flags & EDIT != 0,
+        button_states: if matches!(kind, FieldKind::CheckBox | FieldKind::Radio) {
+            states(doc, dict)?
+        } else {
+            Vec::new()
+        },
+        button_caption,
+    }))
+}
+
+/// The choices a field offers (`/Opt`, inherited): each a text, or an export value and the text
+/// shown for it. An option that is neither is passed over.
+fn choices(doc: &Document, dict: &Dict) -> Result<Vec<FieldChoice>> {
+    let mut choices = Vec::new();
+    if let Some(Object::Array(options)) = pdf::inherited(doc, dict, b"Opt")? {
+        for option in &options {
+            match pdf::resolved(doc, option)? {
+                Some(Object::Array(pair)) => {
+                    if let [export, display] = pair.as_slice()
+                        && let (Some(export), Some(display)) =
+                            (text_of(doc, export)?, text_of(doc, display)?)
+                    {
+                        choices.push(FieldChoice::Pair { export, display });
+                    }
+                }
+                Some(other) => {
+                    if let Some(text) = text_of(doc, &other)? {
+                        choices.push(FieldChoice::Single(text));
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    Ok(choices)
+}
+
+/// What a button's widget shows on it (`/MK /CA`); none for a field of another kind.
+fn button_caption(doc: &Document, dict: &Dict, kind: FieldKind) -> Result<Option<String>> {
+    let button = matches!(
+        kind,
+        FieldKind::CheckBox | FieldKind::Radio | FieldKind::PushButton
+    );
+    if !button {
+        return Ok(None);
+    }
+    match pdf::dict(doc, dict.get(b"MK"))? {
+        Some(characteristics) => match characteristics.get(b"CA") {
+            Some(value) => text_of(doc, value),
+            None => Ok(None),
+        },
+        None => Ok(None),
+    }
 }
 
 /// Every occurrence's value, by full name, in the order the occurrences come: a text or choice
