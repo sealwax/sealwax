@@ -11,8 +11,8 @@ use std::io::Write as _;
 
 use sealwax_core::{Dict, Document, Name, ObjId, Object, Rect, Stream};
 
+use crate::acroform::{shown_matrix, shown_to_user};
 use crate::annotate;
-use crate::create::{shown_matrix, shown_to_user};
 use crate::page::{self, Placed};
 use crate::pdf;
 use crate::text::{encode, literal};
