@@ -8,7 +8,7 @@ use std::io::Read as _;
 
 use flate2::read::ZlibDecoder;
 use sealwax_core::{
-    Cipher, Document, Encrypt, Error, OpenOptions, PERMISSIONS, SaveOptions, XrefFormat,
+    Cipher, Document, Encrypt, Error, Object, OpenOptions, PERMISSIONS, SaveOptions, XrefFormat,
 };
 
 fn document() -> Document {
@@ -17,6 +17,12 @@ fn document() -> Document {
     doc.add_page(300.0, 400.0).unwrap();
     let info = BTreeMap::from([("Title".to_owned(), "Chiffré".to_owned())]);
     doc.set_info(&info).unwrap();
+    // A string in the catalog, which an encrypted save does not write as the other objects.
+    let Some(Object::Dict(mut catalog)) = doc.object(doc.catalog_id()).unwrap() else {
+        panic!("the catalog is a dictionary");
+    };
+    catalog.insert("Lang", Object::String(b"fr-CA".to_vec()));
+    doc.set_object(doc.catalog_id(), Object::Dict(catalog));
     doc
 }
 
@@ -120,6 +126,13 @@ fn documents_saved_encrypted_open_with_each_password() {
                     assert_eq!(
                         metadata.info.get("Title").map(String::as_str),
                         Some("Chiffré")
+                    );
+                    // The catalog's too, encrypted on its own when the others are packed.
+                    let catalog = read.object(read.catalog_id()).unwrap().unwrap();
+                    assert_eq!(
+                        catalog.as_dict().and_then(|dict| dict.get(b"Lang")),
+                        Some(&Object::String(b"fr-CA".to_vec())),
+                        "{description} {xref:?}"
                     );
                 }
                 assert!(matches!(

@@ -19,10 +19,10 @@ All notable changes to sealwax are recorded here. The format follows
 
 ### Fixed
 
-- A document saved encrypted with a cross-reference stream (the default) keeps its catalog out of
-  the object streams, as qpdf does: readers exist that do not open an encrypted file whose catalog
-  is compressed. The other objects stay in object streams, and a save that is not encrypted is
-  unchanged.
+- A document saved encrypted (`SaveOptions::encrypt` in Rust, `save(encryption=...)` in Python)
+  with a cross-reference stream, the default, keeps its catalog out of the object streams, as qpdf
+  does: readers exist that do not open an encrypted file whose catalog is compressed. The other
+  objects stay in object streams, and a save that is not encrypted is unchanged.
 
 ## [0.9.1] - 2026-11-24
 
