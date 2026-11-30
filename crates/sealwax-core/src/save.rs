@@ -170,7 +170,7 @@ pub(crate) fn full(doc: &Document, options: &SaveOptions) -> Result<Vec<u8>> {
         // Every object of `order` was read in the first pass.
         let object = source.load(*old)?.unwrap_or(Object::Null);
         let security = security.as_mut().map(|(security, _, _)| security);
-        if options.xref == XrefFormat::Stream && !matches!(object, Object::Stream(_)) {
+        if packs(options, &object) {
             // Its strings are encrypted with the object stream it goes in.
             packer.push(number, &object, &refs, &mut out, &mut entries, security);
         } else {
@@ -665,6 +665,12 @@ pub(crate) fn visit_refs(object: &Object, found: &mut impl FnMut(ObjId)) {
             .for_each(|(_, value)| visit_refs(value, found)),
         _ => {}
     }
+}
+
+/// Whether a full save packs `object` into an object stream rather than writing it in the file
+/// itself: with a cross-reference stream, every object that is not a stream.
+fn packs(options: &SaveOptions, object: &Object) -> bool {
+    options.xref == XrefFormat::Stream && !matches!(object, Object::Stream(_))
 }
 
 /// Packs objects into object streams of [`OBJECTS_PER_STREAM`], numbered after the objects.
