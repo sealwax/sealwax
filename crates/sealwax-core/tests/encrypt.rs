@@ -4,7 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::io::Read as _;
 
+use flate2::read::ZlibDecoder;
 use sealwax_core::{
     Cipher, Document, Encrypt, Error, OpenOptions, PERMISSIONS, SaveOptions, XrefFormat,
 };
@@ -34,6 +36,42 @@ fn open(data: &[u8], password: Option<&str>) -> Result<Document, Error> {
         options = options.password(password.to_owned());
     }
     Document::open(data.to_vec(), &options)
+}
+
+/// The types of cross-reference entry (ISO 32000-1, table 18): the object is in the file itself,
+/// or in an object stream.
+const IN_FILE: u8 = 1;
+const IN_OBJECT_STREAM: u8 = 2;
+
+/// The integer written after `key` in `text`.
+fn integer_after(text: &str, key: &str) -> usize {
+    let rest = text[text.find(key).unwrap() + key.len()..].trim_start();
+    let digits = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap();
+    digits.parse().unwrap()
+}
+
+/// Where a file saved with a cross-reference stream keeps its objects: the type of the entry of
+/// each, by object number, and the number of the catalog.
+fn entry_types(data: &[u8]) -> (Vec<u8>, usize) {
+    let end = String::from_utf8_lossy(&data[data.len() - 40..]);
+    let offset = integer_after(&end, "startxref");
+    let marker = b"stream\n";
+    let start = data[offset..]
+        .windows(marker.len())
+        .position(|window| window == marker)
+        .map(|at| offset + at + marker.len())
+        .unwrap();
+    let dict = String::from_utf8_lossy(&data[offset..start]);
+    // One byte of type, the offset or the object stream, two bytes of generation or index.
+    let width = 1 + integer_after(&dict, "/W [1") + 2;
+    let mut rows = Vec::new();
+    ZlibDecoder::new(&data[start..start + integer_after(&dict, "/Length")])
+        .read_to_end(&mut rows)
+        .unwrap();
+    let types: Vec<u8> = rows.chunks(width).map(|row| row[0]).collect();
+    // A full save numbers its objects from 0 without a gap: the rows are in that order.
+    assert_eq!(types.len(), integer_after(&dict, "/Size"));
+    (types, integer_after(&dict, "/Root"))
 }
 
 #[test]
@@ -90,6 +128,25 @@ fn documents_saved_encrypted_open_with_each_password() {
                 ));
             }
         }
+    }
+}
+
+#[test]
+fn an_encrypted_save_keeps_the_catalog_out_of_the_object_streams() {
+    let doc = document();
+    let in_file = |types: &[u8]| types.iter().filter(|kind| **kind == IN_FILE).count();
+    // Not encrypted, the catalog is packed with the other objects.
+    let (plain, catalog) = entry_types(&doc.save(&SaveOptions::default()).unwrap());
+    assert_eq!(plain[catalog], IN_OBJECT_STREAM);
+    for cipher in [Cipher::Rc4, Cipher::Aes128, Cipher::Aes256] {
+        let saved = doc
+            .save(&SaveOptions::default().encrypt(encrypt(cipher, "")))
+            .unwrap();
+        let (types, catalog) = entry_types(&saved);
+        assert_eq!(types[catalog], IN_FILE, "{cipher:?}");
+        // Two more objects in the file itself, the catalog and the encryption dictionary: the
+        // others stay packed.
+        assert_eq!(in_file(&types), in_file(&plain) + 2, "{cipher:?}");
     }
 }
 

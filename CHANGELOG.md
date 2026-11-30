@@ -17,6 +17,13 @@ All notable changes to sealwax are recorded here. The format follows
   `docx_to_pdf`). Python's `docx_to_pdf` takes fonts as file contents (`fonts`), looked for before
   `font_dirs` and the system's: a host without the document's fonts installed can supply them.
 
+### Fixed
+
+- A document saved encrypted with a cross-reference stream (the default) keeps its catalog out of
+  the object streams, as qpdf does: readers exist that do not open an encrypted file whose catalog
+  is compressed. The other objects stay in object streams, and a save that is not encrypted is
+  unchanged.
+
 ## [0.9.1] - 2026-11-24
 
 ### Changed

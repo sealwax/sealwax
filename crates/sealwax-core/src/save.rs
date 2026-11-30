@@ -34,7 +34,8 @@ const OBJECTS_PER_STREAM: usize = 100;
 #[non_exhaustive]
 pub enum XrefFormat {
     /// A compressed cross-reference stream, every object that is not a stream packed into
-    /// compressed object streams (PDF 1.5, allowed by PDF/A-2 and PDF/A-3).
+    /// compressed object streams (PDF 1.5, allowed by PDF/A-2 and PDF/A-3). An encrypted save
+    /// leaves the catalog out of them.
     #[default]
     Stream,
     /// A classic cross-reference table and no object stream: readable by every PDF reader.
@@ -170,7 +171,7 @@ pub(crate) fn full(doc: &Document, options: &SaveOptions) -> Result<Vec<u8>> {
         // Every object of `order` was read in the first pass.
         let object = source.load(*old)?.unwrap_or(Object::Null);
         let security = security.as_mut().map(|(security, _, _)| security);
-        if packs(options, &object) {
+        if packs(options, &object, *old == catalog) {
             // Its strings are encrypted with the object stream it goes in.
             packer.push(number, &object, &refs, &mut out, &mut entries, security);
         } else {
@@ -669,8 +670,12 @@ pub(crate) fn visit_refs(object: &Object, found: &mut impl FnMut(ObjId)) {
 
 /// Whether a full save packs `object` into an object stream rather than writing it in the file
 /// itself: with a cross-reference stream, every object that is not a stream.
-fn packs(options: &SaveOptions, object: &Object) -> bool {
-    options.xref == XrefFormat::Stream && !matches!(object, Object::Stream(_))
+///
+/// The catalog of an encrypted save stays out: readers exist that do not open an encrypted file
+/// whose catalog is in an object stream (qpdf keeps it out too, for Adobe Reader 8.0.0).
+fn packs(options: &SaveOptions, object: &Object, is_catalog: bool) -> bool {
+    let encrypted_catalog = is_catalog && options.encrypt.is_some();
+    options.xref == XrefFormat::Stream && !matches!(object, Object::Stream(_)) && !encrypted_catalog
 }
 
 /// Packs objects into object streams of [`OBJECTS_PER_STREAM`], numbered after the objects.
