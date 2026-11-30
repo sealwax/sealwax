@@ -19,6 +19,13 @@ All notable changes to sealwax are recorded here. The format follows
   With `system_fonts=False`, the system's fonts are left out, and a document converts the same on
   every machine.
 
+### Fixed
+
+- A document saved encrypted (`SaveOptions::encrypt` in Rust, `save(encryption=...)` in Python)
+  with a cross-reference stream, the default, keeps its catalog out of the object streams, as qpdf
+  does: readers exist that do not open an encrypted file whose catalog is compressed. The other
+  objects stay in object streams, and a save that is not encrypted is unchanged.
+
 ## [0.9.1] - 2026-11-24
 
 ### Changed
