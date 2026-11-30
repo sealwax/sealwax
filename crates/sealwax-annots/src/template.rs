@@ -8,8 +8,9 @@ use std::collections::{BTreeSet, HashMap};
 use sealwax_core::{Dict, Document, Name, Object, encode_text_string};
 
 use crate::Result;
-use crate::create::{form, form_tree, store_form};
-use crate::fields::{FieldKind, FillValue, field_kind, fields, fill_fields, widgets};
+use crate::acroform::{form, form_tree, store_form};
+use crate::fields::{FieldKind, field_kind, fields, widgets};
+use crate::fill::{FillValue, fill_fields};
 use crate::pdf;
 
 /// The markup annotations a person adds over a page (ISO 32000-1, 12.5.6), their pop-ups

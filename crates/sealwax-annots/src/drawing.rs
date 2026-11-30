@@ -11,8 +11,8 @@ use std::io::Write as _;
 
 use sealwax_core::{Dict, Document, Name, ObjId, Object, Rect, Stream};
 
+use crate::acroform::{shown_matrix, shown_to_user};
 use crate::annotate;
-use crate::create::{shown_matrix, shown_to_user};
 use crate::page::{self, Placed};
 use crate::pdf;
 use crate::text::{encode, literal};
@@ -110,112 +110,124 @@ fn page(doc: &Document, page_index: usize) -> Result<(ObjId, Rect, sealwax_core:
     }
 }
 
-/// Draw `shapes` on page `page_index` (from 0), in order, after its content; returns the
-/// characters of text the font cannot show, drawn as `?`.
-///
-/// # Errors
-/// [`sealwax_core::Error::InvalidArgument`] for a page the document does not have, a value
-/// that is not a number, a font that is not one of the standard fonts text is drawn in, a
-/// size not between 0 and 1,000 points, a color component not between 0 and 1, a negative
-/// width, a rectangle neither stroked nor filled; nothing is drawn then.
-pub fn draw_shapes(doc: &mut Document, page_index: usize, shapes: &[Shape]) -> Result<usize> {
-    let (page_id, crop_box, rotation) = page(doc, page_index)?;
-    // Bytes: text is in WinAnsiEncoding.
-    let mut drawing: Vec<u8> = Vec::new();
-    let mut fonts: Vec<&'static str> = Vec::new();
-    let mut replaced = 0;
-    for shape in shapes {
-        match shape {
-            Shape::Text {
-                at,
-                text,
-                font,
-                size,
-                color: fill,
-            } => {
-                let (font, height) = text_font(font).ok_or_else(|| invalid("font"))?;
-                if !finite(at) || !(size.is_finite() && *size > 0.0 && *size <= 1000.0) {
-                    return Err(invalid("text"));
-                }
-                let index = match fonts.iter().position(|f| *f == font) {
-                    Some(index) => index,
-                    None => {
-                        fonts.push(font);
-                        fonts.len() - 1
-                    }
-                };
-                let _ = write!(
-                    drawing,
-                    "q {} rg BT /F{index} {} Tf",
-                    color(*fill)?,
-                    number(*size)
-                );
-                for (line, content) in text.split('\n').enumerate() {
-                    #[allow(clippy::cast_precision_loss)]
-                    let y = at[1] + line as f64 * size * height;
-                    let shown = literal(&encode(content.trim_end_matches('\r'), &mut replaced));
-                    let _ = write!(drawing, "\n1 0 0 -1 {} {} Tm ", number(at[0]), number(y));
-                    drawing.extend_from_slice(&shown);
-                    drawing.extend_from_slice(b" Tj");
-                }
-                drawing.extend_from_slice(b" ET Q\n");
-            }
-            Shape::Line {
-                from,
-                to,
-                width,
-                color: stroke,
-            } => {
-                if !finite(from) || !finite(to) || !(width.is_finite() && *width >= 0.0) {
-                    return Err(invalid("line"));
-                }
-                let _ = writeln!(
-                    drawing,
-                    "q {} w {} RG {} {} m {} {} l S Q",
-                    number(*width),
-                    color(*stroke)?,
-                    number(from[0]),
-                    number(from[1]),
-                    number(to[0]),
-                    number(to[1])
-                );
-            }
-            Shape::Rectangle {
-                rect,
-                width,
-                color: stroke,
-                fill,
-            } => {
-                if !finite(rect) || !(width.is_finite() && *width >= 0.0) {
-                    return Err(invalid("rectangle"));
-                }
-                let (operator, mut colors) = match (stroke, fill) {
-                    (Some(_), Some(_)) => ("B", String::new()),
-                    (Some(_), None) => ("S", String::new()),
-                    (None, Some(_)) => ("f", String::new()),
-                    (None, None) => return Err(invalid("rectangle")),
-                };
-                if let Some(stroke) = stroke {
-                    let _ = write!(colors, "{} RG ", color(*stroke)?);
-                }
-                if let Some(fill) = fill {
-                    let _ = write!(colors, "{} rg ", color(*fill)?);
-                }
-                let _ = writeln!(
-                    drawing,
-                    "q {} w {colors}{} {} {} {} re {operator} Q",
-                    number(*width),
-                    number(rect[0].min(rect[2])),
-                    number(rect[1].min(rect[3])),
-                    number((rect[2] - rect[0]).abs()),
-                    number((rect[3] - rect[1]).abs())
-                );
+/// What a call draws, as its shapes are written: the content of its form, the standard fonts its
+/// text names (`/F0`, `/F1`... in that order), and the characters none of them could show.
+#[derive(Default)]
+struct Drawn {
+    /// Bytes: text is in WinAnsiEncoding.
+    content: Vec<u8>,
+    fonts: Vec<&'static str>,
+    replaced: usize,
+}
+
+impl Drawn {
+    /// The number `font` has in the form's resources: a new one when no text used it yet.
+    fn font_index(&mut self, font: &'static str) -> usize {
+        match self.fonts.iter().position(|f| *f == font) {
+            Some(index) => index,
+            None => {
+                self.fonts.push(font);
+                self.fonts.len() - 1
             }
         }
     }
-    if drawing.is_empty() {
-        return Ok(replaced);
+
+    fn text(
+        &mut self,
+        at: [f64; 2],
+        text: &str,
+        font: &str,
+        size: f64,
+        fill: [f64; 3],
+    ) -> Result<()> {
+        let (font, height) = text_font(font).ok_or_else(|| invalid("font"))?;
+        if !finite(&at) || !(size.is_finite() && size > 0.0 && size <= 1000.0) {
+            return Err(invalid("text"));
+        }
+        let index = self.font_index(font);
+        let _ = write!(
+            self.content,
+            "q {} rg BT /F{index} {} Tf",
+            color(fill)?,
+            number(size)
+        );
+        for (line, content) in text.split('\n').enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let y = at[1] + line as f64 * size * height;
+            let shown = literal(&encode(content.trim_end_matches('\r'), &mut self.replaced));
+            let _ = write!(
+                self.content,
+                "\n1 0 0 -1 {} {} Tm ",
+                number(at[0]),
+                number(y)
+            );
+            self.content.extend_from_slice(&shown);
+            self.content.extend_from_slice(b" Tj");
+        }
+        self.content.extend_from_slice(b" ET Q\n");
+        Ok(())
     }
+
+    fn line(&mut self, from: [f64; 2], to: [f64; 2], width: f64, stroke: [f64; 3]) -> Result<()> {
+        if !finite(&from) || !finite(&to) || !(width.is_finite() && width >= 0.0) {
+            return Err(invalid("line"));
+        }
+        let _ = writeln!(
+            self.content,
+            "q {} w {} RG {} {} m {} {} l S Q",
+            number(width),
+            color(stroke)?,
+            number(from[0]),
+            number(from[1]),
+            number(to[0]),
+            number(to[1])
+        );
+        Ok(())
+    }
+
+    fn rectangle(
+        &mut self,
+        rect: [f64; 4],
+        width: f64,
+        stroke: Option<[f64; 3]>,
+        fill: Option<[f64; 3]>,
+    ) -> Result<()> {
+        if !finite(&rect) || !(width.is_finite() && width >= 0.0) {
+            return Err(invalid("rectangle"));
+        }
+        let (operator, mut colors) = match (stroke, fill) {
+            (Some(_), Some(_)) => ("B", String::new()),
+            (Some(_), None) => ("S", String::new()),
+            (None, Some(_)) => ("f", String::new()),
+            (None, None) => return Err(invalid("rectangle")),
+        };
+        if let Some(stroke) = stroke {
+            let _ = write!(colors, "{} RG ", color(stroke)?);
+        }
+        if let Some(fill) = fill {
+            let _ = write!(colors, "{} rg ", color(fill)?);
+        }
+        let _ = writeln!(
+            self.content,
+            "q {} w {colors}{} {} {} {} re {operator} Q",
+            number(width),
+            number(rect[0].min(rect[2])),
+            number(rect[1].min(rect[3])),
+            number((rect[2] - rect[0]).abs()),
+            number((rect[3] - rect[1]).abs())
+        );
+        Ok(())
+    }
+}
+
+/// The form XObject of `content`: it covers the page as it shows, and names the standard `fonts`
+/// in the order text used them.
+fn shapes_form(
+    content: Vec<u8>,
+    fonts: &[&'static str],
+    crop_box: Rect,
+    rotation: sealwax_core::Rotation,
+) -> Object {
     let mut font_resources = Dict::new();
     for (index, font) in fonts.iter().enumerate() {
         let mut dict = Dict::new();
@@ -243,17 +255,57 @@ pub fn draw_shapes(doc: &mut Document, page_index: usize, shapes: &[Shape]) -> R
         vec![0.0.into(), 0.0.into(), width.into(), height.into()],
     );
     dict.insert("Resources", resources);
-    let form = doc.add_object(Object::Stream(Stream {
+    Object::Stream(Stream {
         dict,
-        data: drawing,
-    }))?;
+        data: content,
+    })
+}
+
+/// Draw `shapes` on page `page_index` (from 0), in order, after its content; returns the
+/// characters of text the font cannot show, drawn as `?`.
+///
+/// # Errors
+/// [`sealwax_core::Error::InvalidArgument`] for a page the document does not have, a value
+/// that is not a number, a font that is not one of the standard fonts text is drawn in, a
+/// size not between 0 and 1,000 points, a color component not between 0 and 1, a negative
+/// width, a rectangle neither stroked nor filled; nothing is drawn then.
+pub fn draw_shapes(doc: &mut Document, page_index: usize, shapes: &[Shape]) -> Result<usize> {
+    let (page_id, crop_box, rotation) = page(doc, page_index)?;
+    let mut drawn = Drawn::default();
+    for shape in shapes {
+        match shape {
+            Shape::Text {
+                at,
+                text,
+                font,
+                size,
+                color,
+            } => drawn.text(*at, text, font, *size, *color)?,
+            Shape::Line {
+                from,
+                to,
+                width,
+                color,
+            } => drawn.line(*from, *to, *width, *color)?,
+            Shape::Rectangle {
+                rect,
+                width,
+                color,
+                fill,
+            } => drawn.rectangle(*rect, *width, *color, *fill)?,
+        }
+    }
+    if drawn.content.is_empty() {
+        return Ok(drawn.replaced);
+    }
+    let form = doc.add_object(shapes_form(drawn.content, &drawn.fonts, crop_box, rotation))?;
     let placed = [Placed {
         xobject: form,
         matrix: shown_matrix(crop_box, rotation),
         alt: None,
     }];
     page::draw(doc, page_id, &placed, &mut pdf::HandedDown::default())?;
-    Ok(replaced)
+    Ok(drawn.replaced)
 }
 
 /// Add a link to `uri` over `rect` (x1, y1, x2, y2) on page `page_index` (from 0), without a
