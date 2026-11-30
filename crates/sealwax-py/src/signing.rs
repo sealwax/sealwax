@@ -9,7 +9,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-use crate::{Failure, PdfError, run};
+use crate::errors::{Failure, PdfError, run};
+use crate::limits::Limits;
 
 create_exception!(
     sealwax,
@@ -35,7 +36,7 @@ create_exception!(
 /// before this is reached.
 pub(crate) fn sign_error(py: Python<'_>, error: pdf::sign::Error) -> PyErr {
     match error {
-        pdf::sign::Error::Pdf(error) => crate::Failure::Pdf(error).into_py_err(py),
+        pdf::sign::Error::Pdf(error) => Failure::Pdf(error).into_py_err(py),
         pdf::sign::Error::Timestamp(error) => TimestampError::new_err(error.to_string()),
         pdf::sign::Error::Validation(error) => ValidationError::new_err(error.to_string()),
         other => SignatureError::new_err(other.to_string()),
@@ -45,9 +46,9 @@ pub(crate) fn sign_error(py: Python<'_>, error: pdf::sign::Error) -> PyErr {
 fn signing_input(
     py: Python<'_>,
     bytes: Vec<u8>,
-    limits: Option<PyRef<'_, crate::Limits>>,
+    limits: Option<PyRef<'_, Limits>>,
 ) -> PyResult<pdf::sign::SigningInput> {
-    let limits = limits.as_deref().map(crate::Limits::counted_from_now);
+    let limits = limits.as_deref().map(Limits::counted_from_now);
     run(py, || Ok(pdf::sign::SigningInput::open(bytes, limits)?))
 }
 
@@ -346,7 +347,7 @@ fn sign<'py>(
     signing_time: Option<i64>,
     timestamp: Option<PyRef<'py, Timestamping>>,
     allow_broken_signatures: bool,
-    limits: Option<PyRef<'py, crate::Limits>>,
+    limits: Option<PyRef<'py, Limits>>,
 ) -> PyResult<Signed> {
     let mut input = signing_input(py, pdf_content, limits)?;
     let signer = input.external_call(|| PySigner::new(signer))?;
@@ -432,7 +433,7 @@ fn add_validation_data<'py>(
     roots: Vec<Vec<u8>>,
     intermediates: Vec<Vec<u8>>,
     time: Option<i64>,
-    limits: Option<PyRef<'py, crate::Limits>>,
+    limits: Option<PyRef<'py, Limits>>,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
     let input = signing_input(py, pdf_content, limits)?;
     let trust = trust(&roots, &intermediates)?;
@@ -469,7 +470,7 @@ fn add_document_timestamp(
     pdf_content: Vec<u8>,
     timestamp: PyRef<'_, Timestamping>,
     field: String,
-    limits: Option<PyRef<'_, crate::Limits>>,
+    limits: Option<PyRef<'_, Limits>>,
 ) -> PyResult<Signed> {
     let input = signing_input(py, pdf_content, limits)?;
     let client = PyClient {
@@ -513,7 +514,7 @@ fn add_document_timestamp(
 fn verify_signatures<'py>(
     py: Python<'py>,
     pdf_content: Vec<u8>,
-    limits: Option<PyRef<'py, crate::Limits>>,
+    limits: Option<PyRef<'py, Limits>>,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let input = signing_input(py, pdf_content, limits)?;
     let checks = run(py, || Ok(input.verify_signatures()?))?;

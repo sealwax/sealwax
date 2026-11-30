@@ -1,0 +1,110 @@
+//! Flattening: fields and annotations drawn into their pages, and the template a form leaves
+//! once what was filled is taken away.
+
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict};
+
+use crate::counts;
+use crate::document::Document;
+use crate::errors::run;
+use crate::limits::{Limits, options};
+
+pub(crate) fn flattened_dict<'py>(
+    py: Python<'py>,
+    flattened: &pdf::annots::Flattened,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("painted", flattened.painted)?;
+    dict.set_item("drawn", flattened.drawn)?;
+    dict.set_item("links_kept", flattened.links_kept)?;
+    dict.set_item("dropped", counts(py, &flattened.dropped)?)?;
+    dict.set_item("characters_replaced", flattened.characters_replaced)?;
+    Ok(dict)
+}
+
+/// `pdf_content` with every annotation but links flattened into its page and the form taken
+/// out.
+#[pyfunction]
+#[pyo3(signature = (pdf_content, *, limits=None))]
+fn flatten_bytes<'py>(
+    py: Python<'py>,
+    pdf_content: Vec<u8>,
+    limits: Option<PyRef<'_, Limits>>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let options = options(None, None, limits.as_deref());
+    let saved = run(py, || {
+        let mut doc = pdf::Document::open(pdf_content, &options)?;
+        pdf::annots::flatten(&mut doc)?;
+        Ok(doc.save(&pdf::SaveOptions::default())?)
+    })?;
+    Ok(PyBytes::new(py, &saved))
+}
+
+#[pymethods]
+impl Document {
+    /// Flatten every annotation but links into its page, and take the form out; with
+    /// `fields_only`, the form's widgets alone, every other annotation (comments, highlights,
+    /// links) kept as it is. Returns what was done: `painted`, `drawn`, `links_kept`, `dropped`
+    /// (by subtype), `characters_replaced`.
+    #[pyo3(signature = (*, fields_only=false))]
+    fn flatten<'py>(&mut self, py: Python<'py>, fields_only: bool) -> PyResult<Bound<'py, PyDict>> {
+        let inner = &mut self.inner;
+        let flattened = run(py, || {
+            Ok(if fields_only {
+                pdf::annots::flatten_fields(inner)?
+            } else {
+                pdf::annots::flatten(inner)?
+            })
+        })?;
+        flattened_dict(py, &flattened)
+    }
+
+    /// Make the document a template: every field cleared with its empty appearance drawn, the
+    /// XFA form taken out, the annotations a person added over the pages taken out (markup and
+    /// their pop-ups; links and widgets stay) unless `keep_annotations`, the information's title
+    /// set to `title`, its author, subject and keywords and the XMP metadata taken out. What was
+    /// replaced is left out of a full `save()`. Returns `fields` (cleared) and
+    /// `annotations_removed`. What the pages' content draws is left as it is.
+    #[pyo3(signature = (title, *, keep_annotations = false))]
+    fn clear_template<'py>(
+        &mut self,
+        py: Python<'py>,
+        title: &str,
+        keep_annotations: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let options = pdf::annots::TemplateOptions::new(title).keep_annotations(keep_annotations);
+        let inner = &mut self.inner;
+        let cleared = run(py, || Ok(pdf::annots::clear_template(inner, &options)?))?;
+        let dict = PyDict::new(py);
+        dict.set_item("fields", cleared.fields)?;
+        dict.set_item("annotations_removed", cleared.annotations_removed)?;
+        Ok(dict)
+    }
+
+    /// What `clear_template` would clear or take out: `pages`, `fields` (each name once) and
+    /// `annotations` (added by a person over the pages).
+    fn template_content<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let inner = &self.inner;
+        let content = run(py, || Ok(pdf::annots::template_content(inner)?))?;
+        let dict = PyDict::new(py);
+        dict.set_item("pages", content.pages)?;
+        dict.set_item("fields", content.fields)?;
+        dict.set_item("annotations", content.annotations)?;
+        Ok(dict)
+    }
+
+    /// After another engine flattened the form: take out the widgets it left because they are
+    /// hidden (`Hidden` or `NoView`), then the form itself, which still holds the values (a full
+    /// save leaves out what nothing reaches any more). Returns the widgets taken out. `PdfError`
+    /// when a page still holds a visible widget (the flattening did not happen): nothing is
+    /// changed then.
+    fn clear_flattened_form(&mut self, py: Python<'_>) -> PyResult<usize> {
+        let inner = &mut self.inner;
+        run(py, || Ok(inner.clear_flattened_form()?))
+    }
+}
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(flatten_bytes, m)?)?;
+    Ok(())
+}

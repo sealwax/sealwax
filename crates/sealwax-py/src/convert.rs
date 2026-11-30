@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
-use crate::{Failure, Limits, PdfError, pdf_error, run};
+use crate::errors::{Failure, PdfError, pdf_error, run};
+use crate::limits::Limits;
 
 /// `docx_content` (a Word document) converted to PDF, and a report: `skipped`, what the PDF
 /// could not hold, and `not_described`, what the layout drew that sealwax does not take yet,
