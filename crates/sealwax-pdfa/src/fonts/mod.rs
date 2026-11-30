@@ -410,6 +410,7 @@ fn cid_of(value: f64) -> std::result::Result<u16, ()> {
 
 /// A composite font with a TrueType program: the program's advance widths are made those of
 /// `/W` and `/DW`, which the text is laid out with (6.2.11.5).
+#[expect(clippy::too_many_lines)]
 fn align_composite_widths(
     doc: &mut Document,
     location: &Location,

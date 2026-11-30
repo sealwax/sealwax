@@ -1175,6 +1175,7 @@ impl Element {
 }
 
 /// The root `<xfdf>` element of plain, well-formed XML.
+#[expect(clippy::too_many_lines)]
 fn parse(xfdf: &str) -> Result<Element, Refused> {
     let malformed = |_| refused("not well-formed XML");
     let mut reader = NsReader::from_str(xfdf.trim());

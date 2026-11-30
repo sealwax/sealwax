@@ -68,6 +68,12 @@ licences and advisories of dependencies.
   `THIRD_PARTY_NOTICES.md`.
 - **Dependencies.** Only permissively licensed ones, compatible with MIT OR Apache-2.0. Copied or
   adapted code goes into `THIRD_PARTY_NOTICES.md`.
+- **Functions that do one thing.** Clippy refuses a function of more than 80 lines of code
+  (`clippy.toml`). The functions that were longer when the limit was set carry
+  `#[expect(clippy::too_many_lines)]`: before adding to one, split it and take its marker away.
+- **Modules by subject.** A file holds one subject. Past about 300 lines of code, look at what
+  it holds before adding to it. The bindings (`sealwax-py`, `sealwax-wasm`) have a module per
+  subject, named the same in both: a new method of `Document` goes to the module of its subject.
 
 A new entry point should come with a fuzz target in `fuzz/`.
 

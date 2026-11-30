@@ -66,6 +66,7 @@ impl Frame {
     /// `core/fpdfdoc/cpdf_generateap.cpp`, BSD-3-Clause): a solid border is the ring between the
     /// rectangle and the rectangle less its width, filled; a dashed one is stroked half its width
     /// inside. A beveled or inset one, as Acrobat draws it.
+    #[expect(clippy::too_many_lines)]
     fn drawing(&self, width: f64, height: f64) -> Vec<String> {
         let mut drawing = Vec::new();
         if let Some(fill) = self.background.as_deref().and_then(|c| color(c, false)) {
@@ -252,6 +253,7 @@ const MULTILINE_PADDING: f64 = 2.0;
 
 /// A text or choice field's value drawn from its default appearance: size (0 is automatic), colour, quadding, multiline, comb and password. Returns the
 /// drawing and the characters WinAnsiEncoding does not have.
+#[expect(clippy::too_many_lines)]
 pub(crate) fn text_field(field: &TextField, width: f64, height: f64) -> (Vec<u8>, usize) {
     let mut replaced = 0;
     let mut lines = field.lines.clone();

@@ -221,6 +221,7 @@ impl Document {
     /// other pages reach is never copied: those pages lead to `null`, and so do their
     /// annotations (and, for a redacted copy, the widgets and hidden annotations of the pages
     /// copied).
+    #[expect(clippy::too_many_lines)]
     fn copy_pages(
         &mut self,
         other: &Document,

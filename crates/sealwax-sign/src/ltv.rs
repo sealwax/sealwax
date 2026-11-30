@@ -122,6 +122,7 @@ fn links(path: &[&Cert], into: &mut Vec<(Cert, Cert)>) {
     }
 }
 
+#[expect(clippy::too_many_lines)]
 fn gather(
     contents: &[u8],
     validation: &Validation<'_>,

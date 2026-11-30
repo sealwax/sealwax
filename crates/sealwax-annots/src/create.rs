@@ -138,6 +138,7 @@ pub const FIELD_FONT_SIZES: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 /// period, a page the document does not have, a rectangle without area, a font size outside
 /// [`FIELD_FONT_SIZES`], a combo box without options (or options for another kind), or a
 /// maximum length of 0 or for a field other than a text or date one.
+#[expect(clippy::too_many_lines)]
 pub fn add_field(doc: &mut Document, field: &NewField) -> Result<ObjId> {
     if field.name.is_empty() || field.name.contains('.') {
         return Err(sealwax_core::Error::InvalidArgument { what: "field name" }.into());

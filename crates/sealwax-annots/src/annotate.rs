@@ -144,6 +144,7 @@ fn invalid(what: &'static str) -> Error {
 /// [`sealwax_core::Error::InvalidArgument`] for a page the document does not have, a number
 /// that is not finite, a colour or opacity outside 0 to 1, a negative width or size, no point,
 /// more than 100,000 points, or a rectangle without area.
+#[expect(clippy::too_many_lines)]
 pub fn add_annotation(doc: &mut Document, annotation: &NewAnnotation) -> Result<ObjId> {
     let Some(Some(page)) = doc.page_ids().get(annotation.page_index).copied() else {
         return Err(invalid("page index"));
@@ -477,6 +478,7 @@ impl<'a> Shape<'a> {
     }
 
     /// The content that draws it, in default user space.
+    #[expect(clippy::too_many_lines)]
     fn drawing(&self, annotation: &NewAnnotation) -> String {
         let stroke = draw::color(&annotation.color, true).unwrap_or_default();
         let fill = annotation

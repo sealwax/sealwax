@@ -34,6 +34,7 @@ const FIELD_TRIGGERS: &[&[u8]] = &[b"K", b"F", b"V", b"C"];
 /// document does not have; a rectangle without area.
 ///
 /// [`add_field`]: crate::add_field
+#[expect(clippy::too_many_lines)]
 pub fn add_widget(
     doc: &mut Document,
     name: &str,

@@ -102,6 +102,7 @@ fn xfdf_for(
         .map_err(|error| XfdfError::new_err(error.to_string()))
 }
 
+#[expect(clippy::too_many_lines)]
 fn new_mark(mark: &Bound<'_, PyDict>, position: usize) -> PyResult<pdf::annots::xfdf::NewMark> {
     use pdf::annots::xfdf::{Align, NewInk, NewMark, NewPicture, NewText, VerticalAlign};
     let bad =

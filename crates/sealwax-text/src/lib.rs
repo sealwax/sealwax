@@ -136,6 +136,7 @@ impl FontText {
 ///
 /// When the pages pass [`Document::limits`] ([`Document::check_pages`], checked first), or the
 /// deadline passes while they are interpreted.
+#[expect(clippy::too_many_lines)]
 pub fn text_census(doc: &Document) -> sealwax_core::Result<TextCensus> {
     doc.check_pages()?;
     let pdf = doc.hayro();

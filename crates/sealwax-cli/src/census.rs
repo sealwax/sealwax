@@ -72,6 +72,7 @@ fn top<K: Ord + Clone + std::fmt::Display>(map: &BTreeMap<K, usize>, n: usize) -
 }
 
 /// Markdown report of a census run.
+#[expect(clippy::too_many_lines)]
 pub fn report(results: &Path) -> std::io::Result<String> {
     let rows: Vec<Row> = std::io::BufReader::new(std::fs::File::open(results)?)
         .lines()

@@ -236,6 +236,7 @@ pub(crate) fn lay_out_timestamp(
 /// Append to `pdf` a revision with the signature field `field_name` whose value is `signature`
 /// (completed with its byte range and its `/Contents`, `reserved` bytes of zeros), and for a
 /// certification the catalog's `/Perms`.
+#[expect(clippy::too_many_lines)]
 fn append(
     doc: &mut Document,
     field_name: &str,

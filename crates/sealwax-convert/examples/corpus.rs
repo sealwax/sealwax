@@ -262,6 +262,7 @@ fn percent(part: usize, whole: usize) -> f64 {
     }
 }
 
+#[expect(clippy::too_many_lines)]
 fn summary(results: &[CaseResult]) -> String {
     let mut out = String::from("# docxide → sealwax-compose against docxide's own PDF\n\n");
     for group in ["cases", "scraped", "all"] {
@@ -400,6 +401,7 @@ fn summary(results: &[CaseResult]) -> String {
     out
 }
 
+#[expect(clippy::too_many_lines)]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (root, out) = (PathBuf::from(&args[1]), PathBuf::from(&args[2]));

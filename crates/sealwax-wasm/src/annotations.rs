@@ -22,6 +22,7 @@ impl Document {
     /// # Errors
     /// A `RangeError` for a missing or bad argument.
     #[wasm_bindgen(js_name = addAnnotation)]
+    #[expect(clippy::too_many_lines)]
     pub fn add_annotation(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "NewAnnotation")] annotation: JsValue,

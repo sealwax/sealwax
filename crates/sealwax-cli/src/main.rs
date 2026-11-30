@@ -248,6 +248,7 @@ struct Info {
     pages: Vec<PageGeometry>,
 }
 
+#[expect(clippy::too_many_lines)]
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {

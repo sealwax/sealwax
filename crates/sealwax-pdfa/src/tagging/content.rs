@@ -228,6 +228,7 @@ pub(crate) fn without_mcids(data: &[u8], keep: impl Fn(usize) -> bool) -> Option
 
 impl<'a> Content<'a> {
     /// Read `data`.
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn read(data: &'a [u8]) -> Self {
         let ops = operators(data);
         let mut units = Vec::new();

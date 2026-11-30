@@ -13,6 +13,7 @@ use crate::save::Source;
 /// - when the catalog's `/Pages` does not lead to a page tree, hayro still finds the page
 ///   objects by scanning the file. Written as is, the output would have no page at all: a new
 ///   page tree lists the pages found.
+#[expect(clippy::too_many_lines)]
 pub(super) fn page_patches(source: &Source<'_>) -> Result<HashMap<ObjId, Object>> {
     let doc = source.doc;
     let mut patches = HashMap::new();

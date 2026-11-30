@@ -103,6 +103,7 @@ pub fn verify_signatures(pdf: &[u8]) -> Result<Vec<SignatureCheck>> {
 
 impl crate::SigningInput {
     /// Verify each signature against its revision under the input's processing limits.
+    #[expect(clippy::too_many_lines)]
     pub fn verify_signatures(&self) -> Result<Vec<SignatureCheck>> {
         let doc = &self.doc;
         let pdf = doc.hayro().data().as_ref();
@@ -256,6 +257,7 @@ fn covered<'a>(
 }
 
 /// A CMS signature (`ETSI.CAdES.detached`, `adbe.pkcs7.detached`) over `parts`.
+#[expect(clippy::too_many_lines)]
 fn detached(
     contents: &[u8],
     parts: &[&[u8]; 2],

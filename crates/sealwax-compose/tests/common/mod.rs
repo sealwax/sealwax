@@ -35,6 +35,7 @@ pub fn program_with_fan(characters: &[char], last: u16) -> Vec<u8> {
     program_with("Fan", characters, false, false, Some(last))
 }
 
+#[expect(clippy::too_many_lines)]
 fn program_with(
     name: &str,
     characters: &[char],

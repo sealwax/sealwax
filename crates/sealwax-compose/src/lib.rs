@@ -308,6 +308,7 @@ fn within(stops: &[(f64, [f64; 3])]) -> Vec<(f64, [f64; 3])> {
 
 /// The shading pattern of `gradient`: an axial shading whose function goes through its stops,
 /// in `DeviceRGB`, or in a linear `CalRGB` (sRGB primaries, D65) for linear light.
+#[expect(clippy::too_many_lines)]
 fn pattern(gradient: &LinearGradient) -> Dict {
     // The stops in the shading's colour space, where its function interpolates.
     let mut stops: Vec<(f64, [f64; 3])> = gradient

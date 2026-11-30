@@ -271,6 +271,7 @@ fn width_of(code: &[u8]) -> Option<(f64, f64, usize)> {
 impl Type1 {
     /// Read `data`, the parts of the stream's `/Length1`, `/Length2` and `/Length3` if given.
     /// `None` for a program this module cannot read.
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn parse(data: &[u8], lengths: [Option<usize>; 3]) -> Option<Self> {
         let (clear, binary, trailer) = parts(data, lengths)?;
         if binary.len() < 4 {

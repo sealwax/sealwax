@@ -229,6 +229,7 @@ fn starts_item(first: &str) -> bool {
 
 /// The paragraphs and figures of a page, in reading order. `seen` has one entry per unit, in
 /// content order; units that are `Drawing` are left out (artifacts). `page` is the crop box.
+#[expect(clippy::too_many_lines)]
 pub(crate) fn layout(seen: &[Option<Seen>], page: Bounds) -> Vec<Item> {
     let page_area = area(page).max(1.0);
     let mut items: Vec<Item> = Vec::new();

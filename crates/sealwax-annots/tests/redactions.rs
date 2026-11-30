@@ -188,6 +188,7 @@ fn build(objects: &[String], trailer: &str) -> Document {
 /// Every place a document may keep what a page shows, under a mark or reached from elsewhere:
 /// none of it is left once the marks are applied and the pages rebuilt alone.
 #[test]
+#[expect(clippy::too_many_lines)]
 fn nothing_of_what_was_redacted_is_left_anywhere() {
     let content = "BT /F1 12 Tf 100 700 Td (LEAK-VISIBLE) Tj ET \
                    BT 3 Tr /F1 12 Tf 100 680 Td (LEAK-INVISIBLE) Tj ET \

@@ -202,6 +202,7 @@ fn signed_with(
 }
 
 #[test]
+#[expect(clippy::too_many_lines)]
 fn rsa_pkcs1_and_pss_with_each_digest_verify() {
     let random = SystemRandom::new();
     let key = RsaKeyPair::from_pkcs8(RSA_KEY).unwrap();

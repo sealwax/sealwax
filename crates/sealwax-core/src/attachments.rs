@@ -214,6 +214,7 @@ impl Document {
     /// `/EmbeddedFiles` cannot be read whole (too deep, a key that is no string...): rewritten,
     /// it would lose what was not read; [`Error::LimitExceeded`] past
     /// [`crate::Limits::max_stream_bytes`] or when a new object cannot be numbered.
+    #[expect(clippy::too_many_lines)]
     pub fn add_attachment(&mut self, file: &NewAttachment) -> Result<()> {
         if file.name.is_empty() || file.name.chars().count() > MAX_NAME {
             return Err(Error::InvalidArgument {

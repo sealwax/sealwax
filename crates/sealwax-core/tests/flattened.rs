@@ -154,6 +154,7 @@ fn redaction_marks_are_found() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines)]
 fn a_redacted_copy_keeps_its_pages_and_nothing_that_may_hide_what_was_redacted() {
     let content = stream("", "/OC /Layer BDC BT (PAGECONTENT) Tj ET EMC");
     let piece = stream("", "BT (OLDPAGE) Tj ET");

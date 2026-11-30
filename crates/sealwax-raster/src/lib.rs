@@ -159,6 +159,7 @@ impl Raster {
 /// 65,535 pixels), or the bound of [`Document::check_page`] the page passes;
 /// [`sealwax_core::Error::Timeout`] past the deadline; [`Error::Unrenderable`] when the renderer
 /// fails.
+#[expect(clippy::too_many_lines)]
 pub fn render(
     doc: &Document,
     page_index: usize,
@@ -335,6 +336,7 @@ fn png_rgb(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
 /// [`Document::check_pages`] (the options' limits), as [`sealwax_annots::flatten`], and
 /// [`Error::Unrenderable`], also when the renderer fails on a page. Past the limits' deadline,
 /// [`sealwax_core::Error::Timeout`].
+#[expect(clippy::too_many_lines)]
 pub fn grayscale(data: &[u8], dpi: f32, options: &OpenOptions) -> Result<Vec<u8>> {
     if !(dpi.is_finite() && dpi > 0.0) {
         return Err(sealwax_core::Error::InvalidArgument { what: "dpi" }.into());

@@ -908,6 +908,7 @@ fn a_tagged_document_keeps_its_tree_and_its_role_map_leads_to_standard_types() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines)]
 fn widgets_get_the_appearances_pdfa_requires_where_nothing_is_drawn() {
     let widget = |more: &str| {
         format!("<< /Type /Annot /Subtype /Widget /Rect [10 10 110 30] /F 4 {more} >>")

@@ -142,6 +142,7 @@ impl<'a> Profile<'a> {
 }
 
 /// The certificate of `key` for `profile`, DER.
+#[expect(clippy::too_many_lines)]
 pub fn certificate(key: &Key, profile: &Profile<'_>) -> Vec<u8> {
     let algorithm = AlgorithmIdentifierOwned {
         oid: ECDSA_WITH_SHA256,

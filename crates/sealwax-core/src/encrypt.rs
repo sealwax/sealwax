@@ -197,6 +197,7 @@ pub(crate) struct Security {
 impl Security {
     /// The file key and `/Encrypt` dictionary of `encrypt`, for a document whose first
     /// identifier is `id`.
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn new(encrypt: &Encrypt, id: &[u8]) -> Result<Self> {
         if encrypt.owner_password.is_empty() {
             return Err(Error::InvalidArgument {
