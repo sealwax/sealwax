@@ -33,6 +33,9 @@ All notable changes to sealwax are recorded here. The format follows
 
 ### Fixed
 
+- A default appearance whose font name is written against the operator before it
+  (`1 0 0 rg/F1 12 Tf`, which a `/` allows) is read whole. The colour of such a field or free text
+  was not found: flattening and filling drew its text black.
 - A document saved encrypted (`SaveOptions::encrypt` in Rust, `save(encryption=...)` in Python)
   with a cross-reference stream, the default, keeps its catalog out of the object streams, as qpdf
   does: readers exist that do not open an encrypted file whose catalog is compressed. The other

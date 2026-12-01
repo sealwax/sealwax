@@ -110,15 +110,25 @@ fn words(da: &[u8]) -> impl Iterator<Item = &[u8]> {
     placed_words(da).map(|(_, word)| word)
 }
 
-/// The words of `da`, in order, each with where it starts.
+/// The words of `da`, in order, each with where it starts. White space separates them, and a
+/// name starts one wherever its `/` is written: `1 0 0 rg/F1 12 Tf` has seven.
 fn placed_words(da: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
-    let mut next = 0;
-    da.split(|byte| WHITE_SPACE.contains(byte))
-        .filter_map(move |word| {
-            let start = next;
-            next += word.len() + 1;
-            (!word.is_empty()).then_some((start, word))
-        })
+    let white = |at: usize| da.get(at).is_some_and(|byte| WHITE_SPACE.contains(byte));
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while white(at) {
+            at += 1;
+        }
+        let start = at;
+        if start == da.len() {
+            return None;
+        }
+        at += 1;
+        while at < da.len() && !white(at) && da[at] != b'/' {
+            at += 1;
+        }
+        Some((start, &da[start..at]))
+    })
 }
 
 /// The finite number `word` writes.
@@ -148,6 +158,18 @@ mod tests {
         assert_eq!(found.size, Some(12.5));
         assert_eq!(found.font.as_deref(), Some("F1"));
         assert_eq!(found.color, Some(vec![0.0]));
+    }
+
+    #[test]
+    fn a_name_written_against_what_precedes_it_is_a_word_of_its_own() {
+        let found = read(b"1 0 0 rg/F1 12 Tf");
+        assert_eq!(found.size, Some(12.0));
+        assert_eq!(found.font.as_deref(), Some("F1"));
+        assert_eq!(found.color, Some(vec![1.0, 0.0, 0.0]));
+        assert_eq!(
+            sized(b"1 0 0 rg/F1 12 Tf", 9.0).as_deref(),
+            Some(&b"1 0 0 rg/F1 9 Tf"[..])
+        );
     }
 
     #[test]
