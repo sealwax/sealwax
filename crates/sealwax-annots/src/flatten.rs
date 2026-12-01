@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use sealwax_core::{Dict, Document, Name, ObjId, Object, Rect, Result, decode_text_string};
 
+use crate::default_appearance;
 use crate::draw::{self, BorderStyle, Frame, TextField};
 use crate::generate;
 use crate::page::{self, Placed};
@@ -434,10 +435,10 @@ impl Painter {
             },
         };
         let da = match da {
-            Some(Object::String(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
-            _ => String::new(),
+            Some(Object::String(bytes)) => bytes,
+            _ => Vec::new(),
         };
-        let appearance = crate::default_appearance::read(&da);
+        let appearance = default_appearance::read(&da);
         let contents = match annotation.get(b"Contents") {
             Some(value) => match pdf::resolved(doc, value)? {
                 Some(Object::String(bytes)) => decode_text_string(&bytes),
@@ -484,18 +485,8 @@ pub(crate) fn text_field(
     widget: &Dict,
     choice: bool,
 ) -> Result<TextField> {
-    let da = match pdf::inherited(doc, widget, b"DA")? {
-        Some(Object::String(da)) => Some(da),
-        _ => match acro_form.get(b"DA") {
-            Some(value) => match pdf::resolved(doc, value)? {
-                Some(Object::String(da)) => Some(da),
-                _ => None,
-            },
-            None => None,
-        },
-    };
-    let appearance =
-        crate::default_appearance::read(&String::from_utf8_lossy(&da.unwrap_or_default()));
+    let da = default_appearance::of(doc, acro_form, widget)?.unwrap_or_default();
+    let appearance = default_appearance::read(&da);
     let quadding = match pdf::inherited(doc, widget, b"Q")? {
         Some(value) => value.as_i64(),
         None => acro_form.get(b"Q").and_then(Object::as_i64),

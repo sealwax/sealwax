@@ -933,7 +933,8 @@ fn text(annotation: &Element, position: usize) -> Result<Text, Refused> {
     let contents = child("contents")
         .map(|c| c.text.clone())
         .unwrap_or_default();
-    let appearance = child("defaultappearance").map(|c| default_appearance::read(&c.text));
+    let appearance =
+        child("defaultappearance").map(|c| default_appearance::read(c.text.as_bytes()));
     let style = child("defaultstyle").map(|c| default_style(&c.text));
     let size = appearance
         .as_ref()

@@ -3,7 +3,7 @@
 
 use sealwax_core::{Dict, Document, ObjId, Object, Rect, Rotation};
 
-use crate::create::TEXT_APPEARANCE;
+use crate::default_appearance;
 use crate::flatten::{Font, font_dict};
 use crate::{Error, Result, pdf};
 
@@ -132,7 +132,7 @@ pub(crate) fn form_fonts(doc: &mut Document) -> Result<FormFonts> {
     resources.insert("Font", fonts);
     form.insert("DR", resources);
     if !form.contains_key(b"DA") {
-        form.insert("DA", Object::String(TEXT_APPEARANCE.to_vec()));
+        form.insert("DA", Object::String(default_appearance::helvetica(0.0)));
     }
     if !form.contains_key(b"Fields") {
         form.insert("Fields", Object::Array(Vec::new()));
