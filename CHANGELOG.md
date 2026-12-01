@@ -21,15 +21,20 @@ All notable changes to sealwax are recorded here. The format follows
 - The fields of a form give the size of their text (`Field::font_size` in Rust, `font_size` in
   Python's `fields()`, `fontSize` in WebAssembly's): the one the default appearance of the widget
   sets (`/DA`), else the field's or its parents', else the form's. It is 0 when a viewer fits the
-  text to the widget, and when nothing sets a size. In Rust, `Field` has one more public field: code
-  that builds a `Field` itself has to give it.
+  text to the widget, and when nothing sets a size.
 - The size of the text of a field a form already has can be set (`set_field_font_size` in Rust and
   in Python, `setFieldFontSize` in WebAssembly), for a text field, a combo box or a list box: 1 to
   1000 points, or 0 for a text a viewer fits to the widget. Only the size changes in the field's
   default appearance: its font and its colour stay, a widget with a default appearance of its own
-  follows, and a field holding a value is drawn again. A form whose fields are fitted (`0 Tf`) can
-  so be given a fixed size before it is filled, which viewers that do not keep a value typed into
-  a fitted field need.
+  follows, and the form's is left as it was. A default appearance that sets no font is given
+  Helvetica before its colour. A field holding a value is drawn again, in Helvetica as filling
+  draws it. A form whose fields are fitted (`0 Tf`) can so be given a fixed size before it is
+  filled, which viewers that do not keep a value typed into a fitted field need.
+
+### Changed
+
+- In Rust, `Field` has one more public field, `font_size`: code that builds a `Field` itself has to
+  give it.
 
 ### Fixed
 

@@ -342,7 +342,7 @@ fn is_button(occurrences: &[&Field]) -> bool {
 
 /// A field's value as one text: a text or choice field's (several joined by `, `, empty when it
 /// has none), a button's state (`Off` when it has none).
-fn held(occurrences: &[&Field]) -> String {
+pub(crate) fn held(occurrences: &[&Field]) -> String {
     let Some(first) = occurrences.first() else {
         return String::new();
     };
@@ -360,7 +360,7 @@ fn held(occurrences: &[&Field]) -> String {
 }
 
 /// A field with no value: an empty text, a button `Off`.
-fn empty(occurrences: &[&Field], value: &str) -> bool {
+pub(crate) fn empty(occurrences: &[&Field], value: &str) -> bool {
     value.is_empty() || (is_button(occurrences) && value == "Off")
 }
 

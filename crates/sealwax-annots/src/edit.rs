@@ -1,12 +1,12 @@
 //! Retouches of fields a form already has: the name shown to users changed, the size of a
 //! field's text set, a check box's state renamed, appearances taken away.
 
-use sealwax_core::{Dict, Document, Name, ObjId, Object, decode_text_string};
+use sealwax_core::{Dict, Document, Name, ObjId, Object};
 
-use crate::acroform::form_fonts;
+use crate::acroform::name_helvetica;
 use crate::create::FIELD_FONT_SIZES;
-use crate::fields::{FieldKind, field_kind, widgets};
-use crate::fill::draw_text_widget;
+use crate::fields::{Field, FieldKind, field_kind, fields, widgets};
+use crate::fill::{draw_text_widget, empty, held};
 use crate::{Error, Result, default_appearance, pdf};
 
 fn invalid(what: &'static str) -> Error {
@@ -63,12 +63,16 @@ pub fn set_field_label(doc: &mut Document, name: &str, label: Option<&str>) -> R
 /// Set the size of the text of the field named `name` (its full name), in points; 0 lets a
 /// viewer fit the text to each widget. The field is a text field, a combo box or a list box.
 ///
-/// Only the size changes. The field is given the default appearance it takes today (`/DA`: its
-/// own, its parents', else the form's) with the new size, font and colour as they were, and a
-/// widget with a default appearance of its own has its size changed the same way. A default
-/// appearance that sets no font, or none at all, becomes black Helvetica, which the form is
-/// given. The widgets of a field holding a value are drawn again at the new size; those of an
-/// empty field keep their appearance.
+/// Only the size changes in the default appearance the field takes today (`/DA`: its own, its
+/// parents', else the form's), which is written on the field with the new size, its font and
+/// its colour as they were. A widget with a default appearance of its own has its size changed
+/// the same way, and the form's is left as it was. A default appearance that sets no font is
+/// given Helvetica, which the form then names (`/Helv`), before the colour it sets; one that
+/// says nothing, or whose `Tf` gives no font, becomes black Helvetica.
+///
+/// The widgets of a field holding a value are drawn again at the new size, in Helvetica as
+/// [`fill_fields`](crate::fill_fields) draws them; those of an empty field keep their
+/// appearance.
 ///
 /// # Errors
 /// [`sealwax_core::Error::InvalidArgument`] for a size that is neither 0 nor within
@@ -101,9 +105,9 @@ pub fn set_field_font_size(doc: &mut Document, name: &str, size: f64) -> Result<
         }
     }
     if helvetica {
-        form_fonts(doc)?;
+        name_helvetica(doc)?;
     }
-    redraw_filled(doc, &widgets)
+    redraw_filled(doc, name, &widgets)
 }
 
 /// Write on object `id` (a field, or a widget) the default appearance it takes, with `size`;
@@ -112,30 +116,28 @@ fn resize(doc: &mut Document, acro_form: &Dict, id: ObjId, size: f64) -> Result<
     let Some(Object::Dict(mut dict)) = doc.object(id)? else {
         return Ok(false);
     };
-    let sized = default_appearance::of(doc, acro_form, &dict)?
-        .and_then(|taken| default_appearance::sized(&taken, size));
+    let taken = default_appearance::of(doc, acro_form, &dict)?.unwrap_or_default();
+    let sized = default_appearance::sized(&taken, size);
     let helvetica = sized.is_none();
-    let da = sized.unwrap_or_else(|| default_appearance::helvetica(size));
+    let da = sized.unwrap_or_else(|| default_appearance::in_helvetica(&taken, size));
     dict.insert("DA", Object::String(da));
     doc.set_object(id, Object::Dict(dict));
     Ok(helvetica)
 }
 
-/// Draw again, as the form now says, each of `widgets` whose field holds a value.
-fn redraw_filled(doc: &mut Document, widgets: &[(ObjId, Dict, ObjId)]) -> Result<()> {
+/// Draw again, as the form now says, the `widgets` of the field named `name`, when it holds a
+/// value as filling reads one.
+fn redraw_filled(doc: &mut Document, name: &str, widgets: &[(ObjId, Dict, ObjId)]) -> Result<()> {
+    let found = fields(doc, None)?;
+    let occurrences: Vec<&Field> = found.iter().filter(|field| field.name == name).collect();
+    if empty(&occurrences, &held(&occurrences)) {
+        return Ok(());
+    }
     let acro_form = pdf::acro_form(doc)?;
     let mut font = None;
     for (id, dict, _) in widgets {
-        let filled = match pdf::inherited(doc, dict, b"V")? {
-            Some(Object::String(text)) => !decode_text_string(&text).is_empty(),
-            Some(Object::Array(items)) => !items.is_empty(),
-            Some(Object::Name(_)) => true,
-            _ => false,
-        };
-        if filled {
-            let choice = field_kind(doc, dict)? != FieldKind::Text;
-            draw_text_widget(doc, &acro_form, *id, choice, &mut font)?;
-        }
+        let choice = field_kind(doc, dict)? != FieldKind::Text;
+        draw_text_widget(doc, &acro_form, *id, choice, &mut font)?;
     }
     Ok(())
 }

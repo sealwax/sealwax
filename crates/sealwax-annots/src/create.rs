@@ -118,7 +118,9 @@ impl NewField {
     }
 }
 
-/// The font sizes a field takes, in points, when it is created or its size set.
+/// The font sizes a field takes, in points, when it is created or its size set. Setting the size
+/// of a field also takes 0, for a text a viewer fits to the widget; creating one does not (leave
+/// the size out).
 pub const FIELD_FONT_SIZES: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 
 /// Create a field on its page: a widget with its appearance (a gray border, one point wide, no

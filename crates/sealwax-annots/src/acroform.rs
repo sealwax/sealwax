@@ -133,6 +133,21 @@ pub(crate) fn form_fonts(doc: &mut Document) -> Result<FormFonts> {
     Ok(FormFonts { check })
 }
 
+/// Helvetica under the name `/Helv` among the form's fonts, when the form names no font so;
+/// nothing else of the form changes.
+pub(crate) fn name_helvetica(doc: &mut Document) -> Result<()> {
+    let (mut form, location) = form(doc)?;
+    let mut resources = pdf::dict(doc, form.get(b"DR"))?.unwrap_or_default();
+    let mut fonts = pdf::dict(doc, resources.get(b"Font"))?.unwrap_or_default();
+    if fonts.contains_key(b"Helv") {
+        return Ok(());
+    }
+    named_font(doc, &mut fonts, "Helv", Font::Helvetica)?;
+    resources.insert("Font", fonts);
+    form.insert("DR", resources);
+    store_form(doc, form, location)
+}
+
 /// The object of the font `fonts` (a form's `/DR /Font`) names `name`: the one it has, made an
 /// object of its own when it was written in place, else `kind`, added under that name.
 fn named_font(doc: &mut Document, fonts: &mut Dict, name: &str, kind: Font) -> Result<ObjId> {

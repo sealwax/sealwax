@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use sealwax_annots::{Error, FillValue, fields, fill_fields, set_field_font_size};
 use sealwax_core::{Dict, Document, ObjId, Object, OpenOptions, SaveOptions};
 
-/// The default appearance and the fonts of a form whose text is 7 points high.
-const SEVEN_POINTS: &str = "/DA (/Helv 7 Tf 0 g) /DR << /Font << /Helv 8 0 R /TiRo 9 0 R >> >>";
+/// The default appearance and the fonts of a form whose text is blue Times, 7 points high.
+const SEVEN_POINTS: &str =
+    "/DA (/TiRo 7 Tf 0 0 1 rg) /DR << /Font << /Helv 8 0 R /TiRo 9 0 R >> >>";
 
 fn build(objects: &[(u32, String)]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -41,7 +42,8 @@ fn build(objects: &[(u32, String)]) -> Vec<u8> {
 ///   appearance of its own (14 points, red);
 /// - `pick`, a combo box whose text a viewer fits, holding a value;
 /// - `agree`, a check box; `sign`, a signature field;
-/// - `group.child`, a text field under a parent whose default appearance says 8 points.
+/// - `group.child`, a text field under a parent whose default appearance says 8 points, gray;
+/// - `tinted`, a text field whose default appearance sets a colour and no font.
 fn form(form: &str) -> Document {
     let widget = "/Type /Annot /Subtype /Widget /P 3 0 R";
     let font = |name: &str| format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} >>");
@@ -50,14 +52,14 @@ fn form(form: &str) -> Document {
             1,
             format!(
                 "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R 20 0 R 30 0 R \
-                 40 0 R 50 0 R 60 0 R 70 0 R] {form} >> >>"
+                 40 0 R 50 0 R 60 0 R 70 0 R 80 0 R] {form} >> >>"
             ),
         ),
         (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
         (
             3,
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [10 0 R 20 0 R \
-             31 0 R 32 0 R 40 0 R 50 0 R 60 0 R 71 0 R] >>"
+             31 0 R 32 0 R 40 0 R 50 0 R 60 0 R 71 0 R 80 0 R] >>"
                 .to_owned(),
         ),
         (8, font("Helvetica")),
@@ -107,11 +109,15 @@ fn form(form: &str) -> Document {
         ),
         (
             70,
-            "<< /T (group) /DA (/Helv 8 Tf 0 g) /Kids [71 0 R] >>".to_owned(),
+            "<< /T (group) /DA (/Helv 8 Tf 0.5 g) /Kids [71 0 R] >>".to_owned(),
         ),
         (
             71,
             format!("<< {widget} /FT /Tx /T (child) /Parent 70 0 R /Rect [100 420 300 440] >>"),
+        ),
+        (
+            80,
+            format!("<< {widget} /FT /Tx /T (tinted) /Rect [100 380 300 400] /DA (0 0 1 rg) >>"),
         ),
     ];
     Document::open(build(&objects), &OpenOptions::default()).unwrap()
@@ -146,6 +152,7 @@ fn an_occurrence_gives_the_size_its_widget_its_field_or_the_form_sets() {
             ("agree", 0.0),
             ("sign", 7.0),
             ("group.child", 8.0),
+            ("tinted", 0.0),
         ])
     );
 }
@@ -191,6 +198,26 @@ fn drawing(doc: &Document, number: u32) -> Option<String> {
     Some(drawn)
 }
 
+/// The form's dictionary and the names of its fonts (`/DR /Font`).
+fn form_and_fonts(doc: &Document) -> (Dict, Vec<String>) {
+    let Some(Object::Dict(catalog)) = doc.object(doc.catalog_id()).unwrap() else {
+        panic!("no catalog");
+    };
+    let form = catalog.get(b"AcroForm").and_then(Object::as_dict).unwrap();
+    let fonts = form
+        .get(b"DR")
+        .and_then(Object::as_dict)
+        .and_then(|resources| resources.get(b"Font"))
+        .and_then(Object::as_dict);
+    let names = fonts.map_or_else(Vec::new, |fonts| {
+        fonts
+            .iter()
+            .map(|(name, _)| String::from_utf8_lossy(name.as_bytes()).into_owned())
+            .collect()
+    });
+    (form.clone(), names)
+}
+
 fn fill(doc: &mut Document, name: &str, text: &str) {
     let values = HashMap::from([(name.to_owned(), FillValue::Text(text.to_owned()))]);
     assert!(fill_fields(doc, &values).unwrap().refused.is_empty());
@@ -232,39 +259,51 @@ fn a_size_set_keeps_the_font_and_the_colour_and_is_what_filling_draws() {
 fn a_field_without_a_default_appearance_is_given_the_one_it_takes_with_the_size() {
     let mut doc = form(SEVEN_POINTS);
     set_field_font_size(&mut doc, "plain", 9.0).unwrap();
-    assert_eq!(da(&doc, 20).as_deref(), Some("/Helv 9 Tf 0 g"));
+    // The form's: its font and its colour, not Helvetica.
+    assert_eq!(da(&doc, 20).as_deref(), Some("/TiRo 9 Tf 0 0 1 rg"));
     assert_eq!(drawing(&doc, 20), None, "an empty field is not drawn");
-    // Under a parent, the field is given its own and the parent keeps what it had.
+    // Under a parent, the field is given its parent's and the parent keeps what it had.
     set_field_font_size(&mut doc, "group.child", 9.0).unwrap();
-    assert_eq!(da(&doc, 71).as_deref(), Some("/Helv 9 Tf 0 g"));
-    assert_eq!(da(&doc, 70).as_deref(), Some("/Helv 8 Tf 0 g"));
-    // The form's default appearance is left as it was: the signature field still reads it.
-    let form = dict(&doc, 1);
-    let form = form.get(b"AcroForm").and_then(Object::as_dict).unwrap();
+    assert_eq!(da(&doc, 71).as_deref(), Some("/Helv 9 Tf 0.5 g"));
+    assert_eq!(da(&doc, 70).as_deref(), Some("/Helv 8 Tf 0.5 g"));
+    // The form is left as it was: the signature field still reads its 7 points.
+    let (form, fonts) = form_and_fonts(&doc);
     assert_eq!(
         form.get(b"DA"),
-        Some(&Object::String(b"/Helv 7 Tf 0 g".to_vec()))
+        Some(&Object::String(b"/TiRo 7 Tf 0 0 1 rg".to_vec()))
     );
+    assert_eq!(fonts, ["Helv", "TiRo"]);
+    assert_eq!(sizes(&doc)[6], ("sign".to_owned(), 7.0));
     fill(&mut doc, "plain", "Filled");
-    assert!(drawing(&doc, 20).unwrap().contains("/Helv 9 Tf"));
+    let drawn = drawing(&doc, 20).unwrap();
+    assert!(
+        drawn.contains("/Helv 9 Tf") && drawn.contains("0 0 1 rg"),
+        "{drawn}"
+    );
 }
 
 #[test]
-fn a_field_no_default_appearance_reaches_becomes_helvetica_the_form_is_given() {
+fn a_default_appearance_setting_no_font_is_given_helvetica_and_keeps_its_colour() {
+    let mut doc = form(SEVEN_POINTS);
+    set_field_font_size(&mut doc, "tinted", 9.0).unwrap();
+    assert_eq!(da(&doc, 80).as_deref(), Some("/Helv 9 Tf 0 0 1 rg"));
+    assert_eq!(sizes(&doc)[8], ("tinted".to_owned(), 9.0));
+    // The form already names Helvetica: nothing of it changes.
+    assert_eq!(form_and_fonts(&doc).1, ["Helv", "TiRo"]);
+}
+
+#[test]
+fn a_field_no_default_appearance_reaches_becomes_helvetica_the_form_then_names() {
     let mut doc = form("");
     set_field_font_size(&mut doc, "plain", 9.0).unwrap();
     assert_eq!(da(&doc, 20).as_deref(), Some("/Helv 9 Tf 0 g"));
     let doc = reopened(&doc);
-    let form = dict(&doc, 1);
-    let form = form.get(b"AcroForm").and_then(Object::as_dict).unwrap();
-    let fonts = form
-        .get(b"DR")
-        .and_then(Object::as_dict)
-        .and_then(|resources| resources.get(b"Font"))
-        .and_then(Object::as_dict)
-        .unwrap();
-    assert!(fonts.contains_key(b"Helv"), "{form:?}");
+    // Helvetica alone is added: no default appearance for the form, no other font.
+    let (form, fonts) = form_and_fonts(&doc);
+    assert_eq!(fonts, ["Helv"]);
+    assert_eq!(form.get(b"DA"), None);
     assert_eq!(sizes(&doc)[1], ("plain".to_owned(), 9.0));
+    assert_eq!(sizes(&doc)[6], ("sign".to_owned(), 0.0));
 }
 
 #[test]

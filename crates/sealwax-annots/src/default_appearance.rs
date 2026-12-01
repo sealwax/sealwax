@@ -44,6 +44,18 @@ pub(crate) fn helvetica(size: f64) -> Vec<u8> {
     format!("/Helv {} Tf 0 g", number(size)).into_bytes()
 }
 
+/// Helvetica at `size` points before what `da` says, for a `da` that sets no font: the colour
+/// it sets stays. Black Helvetica alone when `da` says nothing, or has a `Tf` no font can be
+/// read from.
+pub(crate) fn in_helvetica(da: &[u8], size: f64) -> Vec<u8> {
+    if words(da).next().is_none() || words(da).any(|word| word == b"Tf") {
+        return helvetica(size);
+    }
+    let mut out = format!("/Helv {} Tf ", number(size)).into_bytes();
+    out.extend_from_slice(da);
+    out
+}
+
 /// `da` with `size` as the size of each font it sets (`/Name size Tf`), the rest byte for byte.
 /// None when the last `Tf` of `da` is not written so, or when it has none: it sets no font.
 pub(crate) fn sized(da: &[u8], size: f64) -> Option<Vec<u8>> {
@@ -218,6 +230,15 @@ mod tests {
             b"/Helv 12 Tf 0 g 14 Tf",
         ] {
             assert_eq!(sized(da, 9.0), None, "{}", String::from_utf8_lossy(da));
+        }
+    }
+
+    #[test]
+    fn a_default_appearance_without_a_font_keeps_what_it_says_behind_helvetica() {
+        assert_eq!(in_helvetica(b"0 0 1 rg", 9.0), b"/Helv 9 Tf 0 0 1 rg");
+        assert_eq!(read(&in_helvetica(b"0 0 1 rg", 9.0)).size, Some(9.0));
+        for unusable in [&b""[..], b" \n", b"12 Tf 1 0 0 rg", b"/Helv Tf"] {
+            assert_eq!(in_helvetica(unusable, 9.0), b"/Helv 9 Tf 0 g");
         }
     }
 
