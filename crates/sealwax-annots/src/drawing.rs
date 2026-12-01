@@ -15,25 +15,9 @@ use crate::acroform::{shown_matrix, shown_to_user};
 use crate::annotate;
 use crate::page::{self, Placed};
 use crate::pdf;
-use crate::text::{encode, literal};
+use crate::text::{encode, literal, number};
+use crate::text_layout::text_font;
 use crate::{Error, Result};
-
-/// The standard fonts text is drawn in, with their height in em (ascent to descent), and the
-/// short names PyMuPDF knows them by.
-const TEXT_FONTS: [(&str, &str, f64); 12] = [
-    ("Helvetica", "helv", 1.374),
-    ("Helvetica-Bold", "hebo", 1.377),
-    ("Helvetica-Oblique", "heit", 1.354),
-    ("Helvetica-BoldOblique", "hebi", 1.382),
-    ("Times-Roman", "tiro", 1.334),
-    ("Times-Bold", "tibo", 1.385),
-    ("Times-Italic", "tiit", 1.221),
-    ("Times-BoldItalic", "tibi", 1.296),
-    ("Courier", "cour", 1.249),
-    ("Courier-Bold", "cobo", 1.4),
-    ("Courier-Oblique", "coit", 1.237),
-    ("Courier-BoldOblique", "cobi", 1.39),
-];
 
 /// What [`draw_shapes`] draws.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,14 +49,6 @@ pub enum Shape {
     },
 }
 
-/// The standard font named `name` (its name or PyMuPDF's), and its height in em.
-fn text_font(name: &str) -> Option<(&'static str, f64)> {
-    TEXT_FONTS
-        .iter()
-        .find(|(full, short, _)| *full == name || *short == name)
-        .map(|(full, _, height)| (*full, *height))
-}
-
 fn invalid(what: &'static str) -> Error {
     Error::Pdf(sealwax_core::Error::InvalidArgument { what })
 }
@@ -86,19 +62,6 @@ fn color(color: [f64; 3]) -> Result<String> {
         return Err(invalid("color"));
     }
     Ok(color.map(number).join(" "))
-}
-
-/// A number as a content stream writes it: four decimals at most, no trailing zeros.
-fn number(value: f64) -> String {
-    let mut text = format!("{value:.4}");
-    if text.contains('.') {
-        let trimmed = text.trim_end_matches('0').trim_end_matches('.').len();
-        text.truncate(trimmed);
-    }
-    if text == "-0" {
-        text = "0".to_owned();
-    }
-    text
 }
 
 /// The page object and geometry of page `page_index`.

@@ -37,6 +37,7 @@ mod redactions;
 mod stamp;
 mod template;
 mod text;
+mod text_layout;
 mod widget;
 pub mod xfdf;
 
