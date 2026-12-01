@@ -13,6 +13,7 @@
 //! The census retains counts and font names.
 
 mod actual;
+mod breaks;
 mod cache;
 mod drawings;
 mod drawn;

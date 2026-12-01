@@ -4,6 +4,7 @@ use hayro_interpret::kurbo::{Point, Rect, Vec2};
 use sealwax_core::{Document, Error, Result};
 
 use crate::actual::Key;
+use crate::breaks::{Break, Placement};
 use crate::envelope::{Corners, Envelope, bounds, include};
 use crate::glyphs::visit_glyphs;
 use crate::index::{SearchIndex, TextQuad};
@@ -77,56 +78,6 @@ pub fn search(
     let doc = current.as_deref().unwrap_or(doc);
     let layout = layout(doc, page, annotations, true)?;
     layout.index.find(doc, needle)
-}
-
-#[derive(Clone, Copy)]
-struct Placement {
-    origin: Point,
-    end: Point,
-    direction: Vec2,
-    size: f64,
-    annotation: bool,
-}
-
-impl Placement {
-    fn from_glyph(g: &TextGlyph) -> Self {
-        Self {
-            origin: Point::new(g.origin[0], g.origin[1]),
-            end: Point::new(g.end[0], g.end[1]),
-            direction: Vec2::new(g.direction[0], g.direction[1]),
-            size: g.size,
-            annotation: g.annotation,
-        }
-    }
-
-    fn gap(self, next: Self) -> Break {
-        // Measure the unpainted advance and the baseline offset in ems. Thus the same
-        // decisions apply to downward and rotated writing as to horizontal writing.
-        let delta = next.origin - self.end;
-        let along = delta.dot(self.direction);
-        let across = delta.cross(self.direction).abs();
-        let em = self.size.max(next.size).max(f64::EPSILON);
-        if self.annotation != next.annotation
-            || self.direction.dot(next.direction) < 0.995
-            || across > 1.6 * em
-        {
-            Break::Block
-        } else if across > 0.4 * em || !(-0.5 * em..0.9 * em).contains(&along) {
-            Break::Line
-        } else if along > 0.15 * em {
-            Break::Word
-        } else {
-            Break::None
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Break {
-    None,
-    Word,
-    Line,
-    Block,
 }
 
 /// Adjacent source glyphs covered by one ActualText can represent a different number

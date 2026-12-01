@@ -4,8 +4,8 @@
 use hayro_interpret::kurbo::Vec2;
 use sealwax_core::{Document, Result};
 
+use crate::breaks::Break;
 use crate::envelope::{Corners, Envelope, xy};
-use crate::layout::Break;
 
 /// A highlight in default PDF user space. Corners are top left, top right, bottom left,
 /// bottom right relative to the direction of writing.
