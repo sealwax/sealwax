@@ -304,7 +304,7 @@ fn occurrence(
     let choices = choices(doc, dict)?;
     let button_states = button_states(doc, dict, kind)?;
     let button_caption = button_caption(doc, dict, kind)?;
-    let font_size = font_size(doc, acro_form, dict)?;
+    let font_size = default_appearance::size_of(doc, acro_form, dict)?;
     Ok(Some(Field {
         name: widget.name,
         label,
@@ -335,12 +335,6 @@ fn button_states(doc: &Document, dict: &Dict, kind: FieldKind) -> Result<Vec<Vec
     } else {
         Ok(Vec::new())
     }
-}
-
-/// The size the default appearance of a widget sets, 0 when it sets none.
-fn font_size(doc: &Document, acro_form: &Dict, dict: &Dict) -> Result<f64> {
-    let da = default_appearance::of(doc, acro_form, dict)?.unwrap_or_default();
-    Ok(default_appearance::read(&da).size.unwrap_or(0.0))
 }
 
 /// The choices a field offers (`/Opt`, inherited): each a text, or an export value and the text

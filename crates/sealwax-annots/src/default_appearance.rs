@@ -33,6 +33,12 @@ pub(crate) fn of(doc: &Document, acro_form: &Dict, widget: &Dict) -> Result<Opti
     })
 }
 
+/// The size the default appearance of `widget` sets, 0 when it sets none.
+pub(crate) fn size_of(doc: &Document, acro_form: &Dict, widget: &Dict) -> Result<f64> {
+    let da = of(doc, acro_form, widget)?.unwrap_or_default();
+    Ok(read(&da).size.unwrap_or(0.0))
+}
+
 /// Black Helvetica at `size` points (0: the size that fits), under the name the form gives it.
 pub(crate) fn helvetica(size: f64) -> Vec<u8> {
     format!("/Helv {} Tf 0 g", number(size)).into_bytes()
@@ -63,8 +69,10 @@ pub(crate) fn sized(da: &[u8], size: f64) -> Option<Vec<u8>> {
     last_sized.then_some(out)
 }
 
-/// What `da` says. Of several `Tf`, the last one counts, as for a viewer running them.
-pub(crate) fn read(da: &[u8]) -> DefaultAppearance {
+/// What `da` says, given as the bytes of a `/DA` or as text. Of several `Tf`, the last one
+/// counts, as for a viewer running them.
+pub(crate) fn read(da: &(impl AsRef<[u8]> + ?Sized)) -> DefaultAppearance {
+    let da = da.as_ref();
     let mut found = DefaultAppearance::default();
     let mut operands: Vec<f64> = Vec::new();
     let mut last_name: Option<String> = None;
