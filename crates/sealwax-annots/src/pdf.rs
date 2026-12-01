@@ -101,6 +101,15 @@ impl HandedDown {
     }
 }
 
+/// A graphics state that paints at `opacity`, what is stroked and what is filled alike.
+pub(crate) fn opacity_state(opacity: f64) -> Dict {
+    let mut state = Dict::new();
+    state.insert("Type", sealwax_core::Name::from("ExtGState"));
+    state.insert("CA", Object::Real(opacity));
+    state.insert("ca", Object::Real(opacity));
+    state
+}
+
 /// A stream compressed with `FlateDecode`.
 pub(crate) fn flate(mut dict: Dict, data: &[u8]) -> Object {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());

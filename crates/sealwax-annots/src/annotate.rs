@@ -194,10 +194,7 @@ pub fn add_annotation(doc: &mut Document, annotation: &NewAnnotation) -> Result<
         dict.insert("T", Object::String(encode_text_string(author)));
     }
     let mut resources = Dict::new();
-    let mut state = Dict::new();
-    state.insert("Type", Name::from("ExtGState"));
-    state.insert("CA", Object::Real(annotation.opacity));
-    state.insert("ca", Object::Real(annotation.opacity));
+    let mut state = pdf::opacity_state(annotation.opacity);
     let drawing = match &annotation.kind {
         AnnotationKind::FreeText {
             rect: _,

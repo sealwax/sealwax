@@ -192,10 +192,7 @@ fn resources(doc: &Document, annotation: &Dict, blend: &str) -> Result<Dict> {
         Some(value) => pdf::resolved(doc, value)?.as_ref().map_or(0.0, float),
         None => 1.0,
     };
-    let mut state = Dict::new();
-    state.insert("Type", Name::from("ExtGState"));
-    state.insert("CA", Object::Real(f64::from(opacity)));
-    state.insert("ca", Object::Real(f64::from(opacity)));
+    let mut state = pdf::opacity_state(f64::from(opacity));
     state.insert("AIS", false);
     state.insert("BM", Name::from(blend));
     let mut states = Dict::new();
