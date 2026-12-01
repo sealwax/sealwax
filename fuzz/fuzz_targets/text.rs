@@ -14,6 +14,24 @@ use sealwax_text::{
     text_lines, words,
 };
 
+/// The words of a page, however they are grouped: the blocks and the lines a reader sees hold
+/// the same words in the same order, and a word is searched without a panic.
+fn read(document: &Document, page: usize) {
+    let Ok(words) = words(document, page, true) else {
+        return;
+    };
+    if let Some(word) = words.first() {
+        let _ = search(document, page, &word.text, true);
+    }
+    if let Ok(blocks) = text_blocks(document, page, true) {
+        let grouped = blocks.iter().flat_map(|block| &block.lines);
+        assert!(grouped.flat_map(|line| &line.words).eq(&words));
+    }
+    if let Ok(lines) = text_lines(document, page, true) {
+        assert!(lines.iter().flat_map(|line| &line.words).eq(&words));
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let options = OpenOptions::default().max_file_bytes(4 << 20);
     let Ok(document) = Document::open(data.to_vec(), &options) else {
@@ -24,24 +42,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(text.private_use_with_actual_text <= text.private_use);
     }
     for page in 0..document.page_count().min(4) {
-        if let Ok(words) = words(&document, page, true) {
-            if let Some(word) = words.first() {
-                let _ = search(&document, page, &word.text, true);
-            }
-            if let Ok(blocks) = text_blocks(&document, page, true) {
-                assert!(
-                    blocks
-                        .iter()
-                        .flat_map(|block| &block.lines)
-                        .flat_map(|line| &line.words)
-                        .eq(&words)
-                );
-            }
-            // The lines a reader sees hold the same words, in the same order.
-            if let Ok(lines) = text_lines(&document, page, true) {
-                assert!(lines.iter().flat_map(|line| &line.words).eq(&words));
-            }
-        }
+        read(&document, page);
         if let Ok(pictures) = images(&document, page) {
             for picture in &pictures {
                 assert!(picture.bbox[0] <= picture.bbox[2] || picture.bbox[0].is_nan());

@@ -398,6 +398,30 @@ test("redaction marks are applied and areas redacted", () => {
   assert.throws(() => rebuilt.redact(0, [[1, 2]]), RangeError);
 });
 
+test("a page is read line by line as a reader sees it", () => {
+  const page = build([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    stream(
+      "BT /F1 10 Tf 1 0 0 1 50 700 Tm (Dossier client) Tj 1 0 0 1 400 700 Tm (7 ans) Tj " +
+        "1 0 0 1 50 684 Tm (le 1) Tj 4.8 Ts (er) Tj 0 Ts ( janvier) Tj ET",
+    ),
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+  ]);
+  const doc = Document.fromBytes(page);
+  const texts = (lines) => lines.map((line) => line.words.map((word) => word.text).join(" "));
+  const [block] = doc.textBlocks(0);
+  assert.deepEqual(texts(block.lines), ["Dossier client", "7 ans", "le 1er janvier"]);
+  const lines = doc.textLines(0, false);
+  assert.deepEqual(texts(lines), ["Dossier client 7 ans", "le 1er janvier"]);
+  assert.deepEqual(lines[0].direction, [1, 0]);
+  assert.deepEqual(lines[0].words, [...block.lines[0].words, ...block.lines[1].words]);
+  assert.equal(lines[0].bbox[2], block.lines[1].bbox[2]);
+  assert.equal(doc.search(0, "1er janvier").length, 1);
+  assert.throws(() => doc.textLines(1), RangeError);
+});
+
 test("a page's lines, boxes and glyphs are read, each shape with how it is painted", () => {
   const page = build([
     "<< /Type /Catalog /Pages 2 0 R >>",
@@ -453,8 +477,6 @@ test("a page's lines, boxes and glyphs are read, each shape with how it is paint
   assert.deepEqual(doc.search(0, "missing"), []);
   assert.throws(() => doc.words(1), RangeError);
   assert.throws(() => doc.textBlocks(1), RangeError);
-  assert.deepEqual(doc.textLines(0), block.lines);
-  assert.throws(() => doc.textLines(1), RangeError);
   assert.throws(() => doc.search(1, "N"), RangeError);
   assert.throws(() => doc.glyphs(1), RangeError);
   assert.throws(() => doc.drawings(1), RangeError);
