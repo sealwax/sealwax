@@ -7,18 +7,14 @@ use std::collections::HashMap;
 use sealwax_core::{Dict, Document, Name, ObjId, Object, encode_text_string};
 
 use crate::acroform::{add_to_form, add_to_page, form_fonts, form_tree, shown_to_user};
+use crate::default_appearance;
 use crate::draw::COMBO;
 use crate::fields::fields;
 use crate::fill::{FillValue, fill_fields};
 use crate::flatten::turned_form_stream;
-use crate::text::number;
 use crate::{Result, pdf};
 
-/// The form's default appearance of text, as fields created without a font size take it:
-/// Helvetica, its size fitted to the field, black.
-pub(crate) const TEXT_APPEARANCE: &[u8] = b"/Helv 0 Tf 0 g";
-
-/// A check box's: ZapfDingbats, whose `4` is the check mark.
+/// A check box's default appearance: ZapfDingbats, whose `4` is the check mark.
 const CHECK_APPEARANCE: &[u8] = b"/ZaDb 0 Tf 0 g";
 
 /// The border of a field created: gray, one point wide, no background, so that a line printed
@@ -122,7 +118,9 @@ impl NewField {
     }
 }
 
-/// The font sizes a field created takes, in points.
+/// The font sizes a field takes, in points, when it is created or its size set. Setting the size
+/// of a field also takes 0, for a text a viewer fits to the widget; creating one does not (leave
+/// the size out).
 pub const FIELD_FONT_SIZES: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 
 /// Create a field on its page: a widget with its appearance (a gray border, one point wide, no
@@ -151,10 +149,8 @@ pub fn add_field(doc: &mut Document, field: &NewField) -> Result<ObjId> {
         return Err(sealwax_core::Error::InvalidArgument { what: "max length" }.into());
     }
     let text_appearance = match field.font_size {
-        None => TEXT_APPEARANCE.to_vec(),
-        Some(size) if FIELD_FONT_SIZES.contains(&size) => {
-            format!("/Helv {} Tf 0 g", number(size)).into_bytes()
-        }
+        None => default_appearance::helvetica(0.0),
+        Some(size) if FIELD_FONT_SIZES.contains(&size) => default_appearance::helvetica(size),
         Some(_) => return Err(sealwax_core::Error::InvalidArgument { what: "font size" }.into()),
     };
     let mut names: Vec<String> = fields(doc, None)?.into_iter().map(|f| f.name).collect();

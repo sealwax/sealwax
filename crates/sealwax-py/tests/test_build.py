@@ -150,6 +150,24 @@ def test_fields_of_every_kind_and_their_retouches_read_back():
         document.set_field_label("nobody", "x")
 
 
+def test_the_size_of_a_fields_text_is_set_read_back_and_refused_for_what_takes_none():
+    document = sealwax.Document.new()
+    page = document.add_page(600, 800)
+    document.add_field("fitted", "text", page, (80, 100, 300, 120))
+    document.add_field("pick", "combobox", page, (80, 140, 300, 160), choices=["One", "Two"], font_size=14)
+    document.add_field("agree", "checkbox", page, (80, 180, 95, 195))
+    document.set_field_font_size("fitted", 9)
+    document.set_field_font_size("pick", 0)
+    assert {f["name"]: f["font_size"] for f in document.fields()} == {"fitted": 9, "pick": 0, "agree": 0}
+    assert document.fill_fields({"fitted": "Neuf points"})["occurrences"] == 1
+    saved = document.save(xref="table")
+    assert b"/DA (/Helv 9 Tf 0 g)" in saved and b"/DA (/Helv 14 Tf 0 g)" not in saved
+    for name, size in (("agree", 9), ("nobody", 9), ("fitted", 0.5), ("fitted", 1001), ("fitted", float("nan"))):
+        with pytest.raises(ValueError):
+            document.set_field_font_size(name, size)
+    assert document.save(xref="table") == saved
+
+
 @pytest.mark.parametrize("encryption, description", [
     ("rc4-128", "Standard V2 R3 128-bit RC4"),
     ("aes-128", "Standard V4 R4 128-bit AES"),

@@ -30,6 +30,8 @@ use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, XmlVersion};
 use sealwax_core::Rect;
 
+use crate::default_appearance;
+
 const XFDF_NAMESPACE: &str = "http://ns.adobe.com/xfdf/";
 const PDF_INFO: &str = "{http://www.pdftron.com/pdfinfo}pdf-info";
 const PNG_DATA_URL: &str = "data:image/png;base64,";
@@ -931,7 +933,7 @@ fn text(annotation: &Element, position: usize) -> Result<Text, Refused> {
     let contents = child("contents")
         .map(|c| c.text.clone())
         .unwrap_or_default();
-    let appearance = child("defaultappearance").map(|c| default_appearance(&c.text));
+    let appearance = child("defaultappearance").map(|c| default_appearance::read(&c.text));
     let style = child("defaultstyle").map(|c| default_style(&c.text));
     let size = appearance
         .as_ref()
@@ -981,48 +983,6 @@ fn text(annotation: &Element, position: usize) -> Result<Text, Refused> {
             .and_then(|s| s.font.clone())
             .or_else(|| appearance.as_ref().and_then(|a| a.font.clone())),
     })
-}
-
-/// What a `/DA` string says: the font size of `Tf`, the colour of the last `g`, `rg` or `k`.
-#[derive(Debug, Default)]
-pub(crate) struct DefaultAppearance {
-    pub(crate) size: Option<f64>,
-    pub(crate) color: Option<Vec<f64>>,
-    /// The name `Tf` sets.
-    pub(crate) font: Option<String>,
-}
-
-pub(crate) fn default_appearance(da: &str) -> DefaultAppearance {
-    let mut found = DefaultAppearance::default();
-    let mut operands: Vec<f64> = Vec::new();
-    let mut last_name: Option<String> = None;
-    for token in da.split_whitespace() {
-        if let Some(value) = number(token) {
-            operands.push(value);
-            continue;
-        }
-        let wanted = match token {
-            "g" => 1,
-            "rg" => 3,
-            "k" => 4,
-            "Tf" => {
-                found.size = operands.last().copied();
-                found.font = last_name.take();
-                0
-            }
-            _ => 0,
-        };
-        if wanted > 0 && operands.len() >= wanted {
-            found.color = Some(operands[operands.len() - wanted..].to_vec());
-        }
-        // A name (the font) does not clear the operands of `Tf`.
-        if let Some(name) = token.strip_prefix('/') {
-            last_name = Some(name.to_owned()).filter(|n| !n.is_empty());
-        } else {
-            operands.clear();
-        }
-    }
-    found
 }
 
 /// What the viewer's `defaultstyle` (CSS declarations) says.
@@ -1699,15 +1659,5 @@ mod tests {
         let rect = to_user_space(100.0, 150.0, 120.0, 40.0, crop);
         assert_eq!(rect, Rect::from_corners(150.0, 570.0, 270.0, 610.0));
         assert_eq!(to_position_frame(rect, crop), (100.0, 150.0, 120.0, 40.0));
-    }
-
-    #[test]
-    fn a_default_appearance_gives_its_size_and_color() {
-        let found = default_appearance("0 0 1 rg /Helv 11 Tf");
-        assert_eq!(found.size, Some(11.0));
-        assert_eq!(found.color, Some(vec![0.0, 0.0, 1.0]));
-        let found = default_appearance("/Helv 0 Tf 0.5 g");
-        assert_eq!(found.size, Some(0.0));
-        assert_eq!(found.color, Some(vec![0.5]));
     }
 }

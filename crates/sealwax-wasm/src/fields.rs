@@ -89,6 +89,7 @@ pub(crate) fn field(field: &sealwax_annots::Field) -> Object {
             .clone()
             .map_or(JsValue::NULL, JsValue::from),
     );
+    set(&object, "fontSize", field.font_size);
     object
 }
 

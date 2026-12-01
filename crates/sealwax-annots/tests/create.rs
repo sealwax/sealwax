@@ -284,6 +284,40 @@ fn a_font_size_given_is_the_fields_and_its_values_drawing() {
 }
 
 #[test]
+fn a_font_the_form_writes_in_place_stays_the_forms() {
+    let mut doc = flat(
+        0,
+        "/AcroForm << /Fields [] /DR << /Font << /Helv << /Type /Font /Subtype /Type1 \
+         /BaseFont /Helvetica-Bold >> >> >> >>",
+        &[],
+    );
+    add_field(
+        &mut doc,
+        &NewField::new("name", NewFieldKind::Text, 0, [10.0, 10.0, 200.0, 30.0]),
+    )
+    .unwrap();
+    let doc = reopened(&doc);
+    let catalog = dict(&doc, doc.catalog_id());
+    let fonts = catalog
+        .get(b"AcroForm")
+        .and_then(Object::as_dict)
+        .and_then(|form| form.get(b"DR"))
+        .and_then(Object::as_dict)
+        .and_then(|resources| resources.get(b"Font"))
+        .and_then(Object::as_dict)
+        .unwrap();
+    let helvetica = dict(
+        &doc,
+        fonts.get(b"Helv").and_then(Object::as_ref_id).unwrap(),
+    );
+    assert_eq!(
+        helvetica.get(b"BaseFont").and_then(Object::as_name),
+        Some(&b"Helvetica-Bold"[..])
+    );
+    assert!(fonts.contains_key(b"ZaDb"));
+}
+
+#[test]
 fn a_font_size_out_of_range_is_refused_and_nothing_added() {
     for size in [0.0, -12.0, 0.5, 1000.5, f64::NAN, f64::INFINITY] {
         let mut doc = flat(0, "", &[]);

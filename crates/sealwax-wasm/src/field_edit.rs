@@ -1,4 +1,4 @@
-//! Form fields created.
+//! Form fields created, and the size of a field's text set.
 
 use js_sys::Array;
 use wasm_bindgen::prelude::*;
@@ -88,6 +88,24 @@ impl Document {
         };
         sealwax_annots::add_widget(&mut self.inner, name, page_index, [x1, y1, x2, y2])
             .map(|_| ())
+            .map_err(|error| annots_error(&error))
+    }
+
+    /// Set the size of the text of the field named `name` (its full name) to `size` points (1 to
+    /// 1000); 0 lets a viewer fit the text to each widget. The field is a text field, a combo
+    /// box or a list box. Only the size changes in its default appearance (`/DA`): the font and
+    /// the colour stay, a widget with a default appearance of its own follows, and the form's
+    /// is left as it was. A default appearance that sets no font is given Helvetica before the
+    /// colour it sets (black Helvetica when it says nothing). A field holding a value is drawn
+    /// again at the new size, in Helvetica as `fillFields` draws it; an empty one keeps its
+    /// appearance. `fields()` gives the size back as `fontSize`.
+    ///
+    /// # Errors
+    /// A `RangeError` for a size out of range, when no widget belongs to a field of that name,
+    /// or for a field of another kind (a button, a signature): nothing is written.
+    #[wasm_bindgen(js_name = setFieldFontSize)]
+    pub fn set_field_font_size(&mut self, name: &str, size: f64) -> Result<(), JsValue> {
+        sealwax_annots::set_field_font_size(&mut self.inner, name, size)
             .map_err(|error| annots_error(&error))
     }
 }

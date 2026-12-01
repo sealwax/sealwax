@@ -18,9 +18,32 @@ All notable changes to sealwax are recorded here. The format follows
   `font_dirs` and the system's: a host without the document's fonts installed can supply them.
   With `system_fonts=False`, the system's fonts are left out, and a document converts the same on
   every machine.
+- The fields of a form give the size of their text (`Field::font_size` in Rust, `font_size` in
+  Python's `fields()`, `fontSize` in WebAssembly's): the one the default appearance of the widget
+  sets (`/DA`), else the field's or its parents', else the form's. It is 0 when a viewer fits the
+  text to the widget, and when nothing sets a size.
+- The size of the text of a field a form already has can be set (`set_field_font_size` in Rust and
+  in Python, `setFieldFontSize` in WebAssembly), for a text field, a combo box or a list box: 1 to
+  1000 points, or 0 for a text a viewer fits to the widget. Only the size changes in the field's
+  default appearance: its font and its colour stay, a widget with a default appearance of its own
+  follows, and the form's is left as it was. A default appearance that sets no font is given
+  Helvetica before its colour. A field holding a value is drawn again, in Helvetica as filling
+  draws it. A form whose fields are fitted (`0 Tf`) can so be given a fixed size before it is
+  filled, which viewers that do not keep a value typed into a fitted field need.
+
+### Changed
+
+- In Rust, `Field` has one more public field, `font_size`: code that builds a `Field` itself has to
+  give it.
 
 ### Fixed
 
+- A default appearance whose font name is written against the operator before it
+  (`1 0 0 rg/F1 12 Tf`, which a `/` allows) is read whole. The colour of such a field or free text
+  was not found: flattening and filling drew its text black.
+- Creating a field in a form that writes its `/Helv` or `/ZaDb` font in place in its resources
+  (`/DR /Font`), not as an object of its own, keeps that font: it was replaced by plain Helvetica
+  or ZapfDingbats, for every field of the form naming it.
 - A document saved encrypted (`SaveOptions::encrypt` in Rust, `save(encryption=...)` in Python)
   with a cross-reference stream, the default, keeps its catalog out of the object streams, as qpdf
   does: readers exist that do not open an encrypted file whose catalog is compressed. The other

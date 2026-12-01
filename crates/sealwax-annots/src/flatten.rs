@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use sealwax_core::{Dict, Document, Name, ObjId, Object, Rect, Result, decode_text_string};
 
+use crate::default_appearance;
 use crate::draw::{self, BorderStyle, Frame, TextField};
 use crate::generate;
 use crate::page::{self, Placed};
@@ -91,13 +92,7 @@ pub(crate) fn flatten(doc: &mut Document) -> Result<Flattened> {
 
 /// Flatten the annotations `scope` names, and take the form out.
 pub(crate) fn flatten_scope(doc: &mut Document, scope: Scope) -> Result<Flattened> {
-    let catalog_id = doc.catalog_id();
-    let acro_form = match doc.object(catalog_id)? {
-        Some(Object::Dict(catalog)) => {
-            pdf::dict(doc, catalog.get(b"AcroForm"))?.unwrap_or_default()
-        }
-        _ => Dict::new(),
-    };
+    let acro_form = pdf::acro_form(doc)?;
     let need_appearances = acro_form.get(b"NeedAppearances") == Some(&Object::Bool(true));
     let mut painter = Painter {
         acro_form,
@@ -156,6 +151,7 @@ pub(crate) fn flatten_scope(doc: &mut Document, scope: Scope) -> Result<Flattene
     }
     // The catalog is rewritten only when it has something to lose: on a damaged file, the one
     // read now can differ from the one the pages were found from.
+    let catalog_id = doc.catalog_id();
     if let Some(Object::Dict(mut catalog)) = doc.object(catalog_id)?
         && (catalog.contains_key(b"AcroForm") || catalog.contains_key(b"Perms"))
     {
@@ -439,10 +435,10 @@ impl Painter {
             },
         };
         let da = match da {
-            Some(Object::String(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
-            _ => String::new(),
+            Some(Object::String(bytes)) => bytes,
+            _ => Vec::new(),
         };
-        let appearance = crate::xfdf::default_appearance(&da);
+        let appearance = default_appearance::read(&da);
         let contents = match annotation.get(b"Contents") {
             Some(value) => match pdf::resolved(doc, value)? {
                 Some(Object::String(bytes)) => decode_text_string(&bytes),
@@ -489,18 +485,8 @@ pub(crate) fn text_field(
     widget: &Dict,
     choice: bool,
 ) -> Result<TextField> {
-    let da = match pdf::inherited(doc, widget, b"DA")? {
-        Some(Object::String(da)) => Some(da),
-        _ => match acro_form.get(b"DA") {
-            Some(value) => match pdf::resolved(doc, value)? {
-                Some(Object::String(da)) => Some(da),
-                _ => None,
-            },
-            None => None,
-        },
-    };
-    let appearance =
-        crate::xfdf::default_appearance(&String::from_utf8_lossy(&da.unwrap_or_default()));
+    let da = default_appearance::of(doc, acro_form, widget)?.unwrap_or_default();
+    let appearance = default_appearance::read(&da);
     let quadding = match pdf::inherited(doc, widget, b"Q")? {
         Some(value) => value.as_i64(),
         None => acro_form.get(b"Q").and_then(Object::as_i64),

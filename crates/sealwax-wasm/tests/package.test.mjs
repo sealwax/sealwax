@@ -285,6 +285,7 @@ test("fields are created and a name taken is refused with its own error", () => 
     ["agree", "checkbox", [100, 636, 114, 650]],
     ["sized", "text", [100, 580, 280, 600]],
   ]);
+  assert.deepEqual(reopened.fields().map((f) => f.fontSize), [0, 0, 12]);
 });
 
 test("a field is given another widget, on another page, one value for both", () => {
@@ -302,6 +303,28 @@ test("a field is given another widget, on another page, one value for both", () 
   assert.equal(built.fillFields({ name: "Élodie" }).occurrences, 2);
   assert.throws(() => doc.addWidget("nobody", 1, [20, 20, 180, 50]), RangeError);
   assert.throws(() => doc.addWidget("name", 1, [20, 20]), RangeError);
+});
+
+test("the size of a field's text is set, read back, and refused for what takes none", () => {
+  const flat = build([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >>",
+  ]);
+  const doc = Document.fromBytes(flat);
+  doc.addField({ name: "fitted", kind: "text", pageIndex: 0, rect: [20, 20, 180, 50] });
+  doc.addField({ name: "agree", kind: "checkbox", pageIndex: 0, rect: [20, 80, 34, 94] });
+  doc.setFieldFontSize("fitted", 9);
+  assert.deepEqual(doc.fields().map((f) => [f.name, f.fontSize]), [["fitted", 9], ["agree", 0]]);
+  assert.equal(doc.fillFields({ fitted: "Neuf points" }).occurrences, 1);
+  const saved = doc.save({ xref: "table" });
+  assert.ok(new TextDecoder().decode(saved).includes("/DA (/Helv 9 Tf 0 g)"));
+  for (const [name, size] of [["agree", 9], ["nobody", 9], ["fitted", 0.5], ["fitted", 1001], ["fitted", Number.NaN]]) {
+    assert.throws(() => doc.setFieldFontSize(name, size), RangeError);
+  }
+  assert.deepEqual(doc.save({ xref: "table" }), saved);
+  doc.setFieldFontSize("fitted", 0);
+  assert.equal(doc.fields()[0].fontSize, 0);
 });
 
 test("an existing page accepts a fitted or stretched image within its pixel budget", () => {

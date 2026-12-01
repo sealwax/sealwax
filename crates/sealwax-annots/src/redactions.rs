@@ -5,6 +5,7 @@ use sealwax_core::{Dict, Document, Object, Rect};
 use sealwax_text::{RedactOptions, Redacted, redact};
 
 use crate::Result;
+use crate::default_appearance;
 use crate::draw;
 use crate::flatten::{self, Font, Scope, font_dict, form_stream};
 use crate::page::{self, Placed};
@@ -163,7 +164,7 @@ fn marks(doc: &Document, page: sealwax_core::ObjId) -> Result<Vec<Mark>> {
                 let size = annotation
                     .get(b"DA")
                     .and_then(Object::as_string)
-                    .and_then(font_size)
+                    .and_then(|da| default_appearance::read(da).size)
                     .filter(|size| *size > 0.0)
                     .unwrap_or(10.0);
                 Some((sealwax_core::decode_text_string(bytes), size))
@@ -177,14 +178,6 @@ fn marks(doc: &Document, page: sealwax_core::ObjId) -> Result<Vec<Mark>> {
         });
     }
     Ok(found)
-}
-
-/// The size `Tf` sets in a default appearance string.
-fn font_size(da: &[u8]) -> Option<f64> {
-    let text = std::str::from_utf8(da).ok()?;
-    let words: Vec<&str> = text.split_ascii_whitespace().collect();
-    let at = words.iter().position(|w| *w == "Tf")?;
-    words.get(at.checked_sub(1)?)?.parse().ok()
 }
 
 /// The marks taken out of the page's annotations, and the links under an area; how many links.
