@@ -31,6 +31,13 @@ All notable changes to sealwax are recorded here. The format follows
   draws it. A form whose fields are fitted (`0 Tf`) can so be given a fixed size before it is
   filled, which viewers that do not keep a value typed into a fitted field need.
 
+- A page is read line by line as a reader sees it (`text_lines` in Rust and in Python, `textLines`
+  in WebAssembly): the lines of `text_blocks`, each joined to the lines that continue it at its
+  height. `text_blocks` gives one line per cell of a table row, per part of a line a wide blank
+  separates, as MuPDF does; `text_lines` gives `Dossier client 7 ans` for a row, a value aligned to
+  the right with its label, and the whole line of a justified paragraph. Columns of prose stay
+  apart, the first one first.
+
 ### Changed
 
 - In Rust, `Field` has one more public field, `font_size`: code that builds a `Field` itself has to

@@ -17,6 +17,15 @@ fn text_box([x1, y1, x2, y2]: pdf::text::Bounds) -> (f64, f64, f64, f64) {
     (x1, y1, x2, y2)
 }
 
+/// A line: its writing direction, its box and its words.
+fn line_dict(py: Python<'_>, line: pdf::text::TextLine) -> PyResult<Bound<'_, PyDict>> {
+    let item = PyDict::new(py);
+    item.set_item("direction", (line.direction[0], line.direction[1]))?;
+    item.set_item("bbox", text_box(line.bbox))?;
+    item.set_item("words", word_dicts(py, line.words)?)?;
+    Ok(item)
+}
+
 fn word_dicts(py: Python<'_>, words: Vec<pdf::text::Word>) -> PyResult<Vec<Bound<'_, PyDict>>> {
     words
         .into_iter()
@@ -175,11 +184,7 @@ impl Document {
             .map(|block| {
                 let lines = PyList::empty(py);
                 for line in block.lines {
-                    let item = PyDict::new(py);
-                    item.set_item("direction", (line.direction[0], line.direction[1]))?;
-                    item.set_item("bbox", text_box(line.bbox))?;
-                    item.set_item("words", word_dicts(py, line.words)?)?;
-                    lines.append(item)?;
+                    lines.append(line_dict(py, line)?)?;
                 }
                 let item = PyDict::new(py);
                 item.set_item("bbox", text_box(block.bbox))?;
@@ -187,6 +192,25 @@ impl Document {
                 Ok(item)
             })
             .collect()
+    }
+
+    /// The lines of the page as a reader sees them, in content order: the lines of `text_blocks`,
+    /// each joined to the lines that follow it in the content when they continue it, starting
+    /// after its end and at its height. The cells of a table row, a value aligned to the right of
+    /// its label and the words of a justified line set far apart are one line each; columns of
+    /// prose stay apart, the first one first. Each line is as a line of `text_blocks` (`direction`,
+    /// `bbox`, `words`), and each word keeps the indices it has there.
+    #[pyo3(signature = (page_index, annotations = false))]
+    fn text_lines<'py>(
+        &self,
+        py: Python<'py>,
+        page_index: usize,
+        annotations: bool,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let lines = run(py, || {
+            Ok(pdf::text::text_lines(&self.inner, page_index, annotations)?)
+        })?;
+        lines.into_iter().map(|line| line_dict(py, line)).collect()
     }
 
     /// Case-insensitive substring search. Each occurrence has a quadrilateral for each line it

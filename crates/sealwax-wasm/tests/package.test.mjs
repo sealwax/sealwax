@@ -453,6 +453,8 @@ test("a page's lines, boxes and glyphs are read, each shape with how it is paint
   assert.deepEqual(doc.search(0, "missing"), []);
   assert.throws(() => doc.words(1), RangeError);
   assert.throws(() => doc.textBlocks(1), RangeError);
+  assert.deepEqual(doc.textLines(0), block.lines);
+  assert.throws(() => doc.textLines(1), RangeError);
   assert.throws(() => doc.search(1, "N"), RangeError);
   assert.throws(() => doc.glyphs(1), RangeError);
   assert.throws(() => doc.drawings(1), RangeError);

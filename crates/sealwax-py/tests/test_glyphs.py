@@ -125,9 +125,27 @@ def test_word_indices_blocks_and_search_highlights():
     assert doc.search(0, "Alice") == []
     assert doc.words(0, annotations=True)[-1]["text"] == "Alice"
     assert doc.search(0, "Alice", annotations=True)
-    for method, args in [(doc.words, (1,)), (doc.text_blocks, (1,)), (doc.search, (1, "x"))]:
+    for method, args in [(doc.words, (1,)), (doc.text_blocks, (1,)), (doc.text_lines, (1,)), (doc.search, (1, "x"))]:
         with pytest.raises(ValueError):
             method(*args)
+
+
+def test_lines_are_read_as_a_reader_sees_them():
+    doc = sealwax.Document.from_bytes(page(
+        b"BT /F1 10 Tf 1 0 0 1 50 700 Tm (Dossier client) Tj 1 0 0 1 400 700 Tm (7 ans) Tj "
+        b"1 0 0 1 50 684 Tm (le 1) Tj 4.8 Ts (er) Tj 0 Ts ( janvier) Tj ET",
+    ))
+    def texts(lines):
+        return [" ".join(word["text"] for word in line["words"]) for line in lines]
+
+    block, = doc.text_blocks(0)
+    assert texts(block["lines"]) == ["Dossier client", "7 ans", "le 1er janvier"]
+    lines = doc.text_lines(0)
+    assert texts(lines) == ["Dossier client 7 ans", "le 1er janvier"]
+    assert lines[0]["direction"] == (1, 0)
+    assert lines[0]["bbox"][0] == block["lines"][0]["bbox"][0] and lines[0]["bbox"][2] == block["lines"][1]["bbox"][2]
+    assert lines[0]["words"] == block["lines"][0]["words"] + block["lines"][1]["words"]
+    assert len(doc.search(0, "1er janvier")) == 1
 
 
 def one_font(base_font: str, text: bytes) -> bytes:

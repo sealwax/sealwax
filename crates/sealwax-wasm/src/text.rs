@@ -24,6 +24,15 @@ fn word_objects(words: Vec<sealwax_text::Word>) -> Array {
         .collect()
 }
 
+/// A line: its box, its writing direction and its words.
+fn line_object(line: sealwax_text::TextLine) -> Object {
+    let item = Object::new();
+    set(&item, "bbox", numbers(&line.bbox));
+    set(&item, "direction", numbers(&line.direction));
+    set(&item, "words", word_objects(line.words));
+    item
+}
+
 /// The keys of a glyph's object, as JavaScript strings.
 struct GlyphKeys {
     text: JsValue,
@@ -223,23 +232,32 @@ impl Document {
         Ok(blocks
             .into_iter()
             .map(|block| {
-                let lines: Array = block
-                    .lines
-                    .into_iter()
-                    .map(|line| {
-                        let item = Object::new();
-                        set(&item, "bbox", numbers(&line.bbox));
-                        set(&item, "direction", numbers(&line.direction));
-                        set(&item, "words", word_objects(line.words));
-                        item
-                    })
-                    .collect();
+                let lines: Array = block.lines.into_iter().map(line_object).collect();
                 let item = Object::new();
                 set(&item, "bbox", numbers(&block.bbox));
                 set(&item, "lines", lines);
                 item
             })
             .collect())
+    }
+
+    /// The lines of the page as a reader sees them, in content order: the lines of `textBlocks`,
+    /// each joined to the lines that follow it in the content when they continue it, starting
+    /// after its end and at its height. The cells of a table row, a value aligned to the right of
+    /// its label and the words of a justified line set far apart are one line each; columns of
+    /// prose stay apart, the first one first. Each word keeps the indices it has in `textBlocks`.
+    ///
+    /// # Errors
+    /// A page or limit error as for `glyphs`.
+    #[wasm_bindgen(js_name = textLines, unchecked_return_type = "TextLine[]")]
+    pub fn text_lines(
+        &self,
+        page_index: usize,
+        annotations: Option<bool>,
+    ) -> Result<Array, JsValue> {
+        let lines = sealwax_text::text_lines(&self.inner, page_index, annotations.unwrap_or(false))
+            .map_err(|error| core_error(&error))?;
+        Ok(lines.into_iter().map(line_object).collect())
     }
 
     /// Case-insensitive substring search. Each occurrence contains its line quadrilaterals.
