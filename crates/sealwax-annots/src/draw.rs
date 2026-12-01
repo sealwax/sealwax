@@ -11,8 +11,18 @@ const MIN_SIZE: f64 = 4.0;
 /// Field flags (ISO 32000-1, 12.7.4).
 pub(crate) const MULTILINE: i64 = 1 << 12;
 pub(crate) const PASSWORD: i64 = 1 << 13;
+pub(crate) const FILE_SELECT: i64 = 1 << 20;
 pub(crate) const COMB: i64 = 1 << 24;
 pub(crate) const COMBO: i64 = 1 << 17;
+
+/// Whether a text field with `flags` and `max_length` is set a character a cell: its `Comb`
+/// flag counts only with a maximum length, on a field that is neither multiline, nor a
+/// password, nor a file to select (ISO 32000-1, table 228).
+pub(crate) fn combed(flags: i64, max_length: Option<i64>) -> bool {
+    flags & COMB != 0
+        && flags & (MULTILINE | PASSWORD | FILE_SELECT) == 0
+        && max_length.is_some_and(|max| max > 0)
+}
 
 /// A colour operator for 1, 3 or 4 components: `g`, `rg`, `k` (fill) or `G`, `RG`, `K` (stroke).
 pub(crate) fn color(components: &[f64], stroke: bool) -> Option<String> {
@@ -327,9 +337,8 @@ pub(crate) fn text_field(field: &TextField, width: f64, height: f64) -> (Vec<u8>
     match field.max_length {
         Some(max)
             if !field.choice
-                && field.flags & COMB != 0
+                && combed(field.flags, field.max_length)
                 && !multiline
-                && max > 0
                 && !lines.is_empty() =>
         {
             #[allow(clippy::cast_precision_loss)]

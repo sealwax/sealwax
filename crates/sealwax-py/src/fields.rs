@@ -7,8 +7,24 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyList};
 use crate::document::Document;
 use crate::errors::run;
 
+/// The options of a choice field: a text, or an export value and the text shown for it.
+fn choice_list<'py>(
+    py: Python<'py>,
+    choices: &[pdf::annots::FieldChoice],
+) -> PyResult<Bound<'py, PyList>> {
+    use pdf::annots::FieldChoice;
+    let list = PyList::empty(py);
+    for choice in choices {
+        match choice {
+            FieldChoice::Single(text) => list.append(text)?,
+            FieldChoice::Pair { export, display } => list.append((export, display))?,
+        }
+    }
+    Ok(list)
+}
+
 fn field_dict<'py>(py: Python<'py>, field: &pdf::annots::Field) -> PyResult<Bound<'py, PyDict>> {
-    use pdf::annots::{FieldChoice, FieldKind, FieldValue};
+    use pdf::annots::{FieldKind, FieldValue};
     let dict = PyDict::new(py);
     dict.set_item("name", &field.name)?;
     dict.set_item("label", &field.label)?;
@@ -41,14 +57,7 @@ fn field_dict<'py>(py: Python<'py>, field: &pdf::annots::Field) -> PyResult<Boun
     dict.set_item("max_length", field.max_length)?;
     dict.set_item("comb", field.comb)?;
     dict.set_item("editable", field.editable)?;
-    let choices = PyList::empty(py);
-    for choice in &field.choices {
-        match choice {
-            FieldChoice::Single(text) => choices.append(text)?,
-            FieldChoice::Pair { export, display } => choices.append((export, display))?,
-        }
-    }
-    dict.set_item("choices", choices)?;
+    dict.set_item("choices", choice_list(py, &field.choices)?)?;
     let states: Vec<Bound<'py, PyBytes>> = field
         .button_states
         .iter()

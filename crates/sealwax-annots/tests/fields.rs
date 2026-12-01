@@ -432,56 +432,84 @@ fn decoded(object: &Object) -> Vec<u8> {
     }
 }
 
-#[test]
-fn a_text_field_says_whether_it_is_set_a_character_a_cell() {
-    let widget = "/Type /Annot /Subtype /Widget /P 3 0 R";
-    let objects = vec![
+/// A form of one page whose fields are the `fields` given (name, entries of its dictionary).
+fn form_of(fields: &[(&str, &str)]) -> Document {
+    let numbers: Vec<u32> = (10..).take(fields.len()).collect();
+    let references: Vec<String> = numbers.iter().map(|n| format!("{n} 0 R")).collect();
+    let references = references.join(" ");
+    let mut objects = vec![
         (
             1,
-            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R 11 0 R 12 0 R 14 0 R] >> >>"
-                .to_owned(),
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{references}] >> >>"),
         ),
         (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
         (
             3,
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] \
-             /Annots [10 0 R 11 0 R 13 0 R 14 0 R] >>"
-                .to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [{references}] >>"
+            ),
+        ),
+    ];
+    for (number, (name, entries)) in numbers.iter().zip(fields) {
+        let body = format!(
+            "<< /Type /Annot /Subtype /Widget /P 3 0 R /T ({name}) /Rect [50 700 250 720] {entries} >>"
+        );
+        objects.push((*number, body));
+    }
+    Document::open(build(&objects), &OpenOptions::default()).unwrap()
+}
+
+#[test]
+fn a_text_field_is_set_a_character_a_cell_when_its_flag_can_count() {
+    // The Comb flag is 1 << 24; Multiline 1 << 12, Password 1 << 13, FileSelect 1 << 20.
+    let doc = form_of(&[
+        ("sin", "/FT /Tx /Ff 16777216 /MaxLen 9"),
+        ("plain", "/FT /Tx /MaxLen 9"),
+        ("unbounded", "/FT /Tx /Ff 16777216"),
+        ("empty", "/FT /Tx /Ff 16777216 /MaxLen 0"),
+        ("lines", "/FT /Tx /Ff 16781312 /MaxLen 9"),
+        ("secret", "/FT /Tx /Ff 16785408 /MaxLen 9"),
+        ("file", "/FT /Tx /Ff 17825792 /MaxLen 9"),
+        // The same bit means nothing for a button.
+        ("box", "/FT /Btn /Ff 16777216 /MaxLen 9"),
+    ]);
+    let combed: Vec<String> = fields(&doc, None)
+        .unwrap()
+        .into_iter()
+        .filter(|field| field.comb)
+        .map(|field| field.name)
+        .collect();
+    assert_eq!(combed, ["sin"]);
+}
+
+#[test]
+fn the_flag_and_the_length_of_a_comb_come_from_the_parent_too() {
+    let objects = vec![
+        (
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R] >> >>".to_owned(),
+        ),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [11 0 R] >>".to_owned(),
         ),
         (
             10,
-            format!("<< {widget} /FT /Tx /T (sin) /Ff 16777216 /MaxLen 9 /Rect [50 700 250 720] >>"),
+            "<< /T (group) /FT /Tx /Ff 16777216 /MaxLen 4 /Kids [11 0 R] >>".to_owned(),
         ),
         (
             11,
-            format!("<< {widget} /FT /Tx /T (plain) /MaxLen 9 /Rect [50 660 250 680] >>"),
-        ),
-        // The flag on a parent is its child's.
-        (12, "<< /T (group) /FT /Tx /Ff 16777216 /Kids [13 0 R] >>".to_owned()),
-        (
-            13,
-            format!("<< {widget} /T (child) /Parent 12 0 R /MaxLen 4 /Rect [50 620 250 640] >>"),
-        ),
-        // The same bit means nothing for a button.
-        (
-            14,
-            format!("<< {widget} /FT /Btn /T (box) /Ff 16777216 /Rect [50 580 65 595] >>"),
+            "<< /Type /Annot /Subtype /Widget /P 3 0 R /T (child) /Parent 10 0 R \
+             /Rect [50 620 250 640] >>"
+                .to_owned(),
         ),
     ];
     let doc = Document::open(build(&objects), &OpenOptions::default()).unwrap();
-    let found: Vec<(String, bool, Option<i64>)> = fields(&doc, None)
-        .unwrap()
-        .into_iter()
-        .map(|field| (field.name, field.comb, field.max_length))
-        .collect();
+    let found = fields(&doc, None).unwrap();
     assert_eq!(
-        found,
-        [
-            ("sin".to_owned(), true, Some(9)),
-            ("plain".to_owned(), false, Some(9)),
-            ("group.child".to_owned(), true, Some(4)),
-            ("box".to_owned(), false, None),
-        ]
+        (found[0].name.as_str(), found[0].comb, found[0].max_length),
+        ("group.child", true, Some(4))
     );
 }
 
