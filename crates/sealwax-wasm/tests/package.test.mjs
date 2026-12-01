@@ -71,6 +71,7 @@ test("a document opens, says what it is, and saves", () => {
     userUnit: 1,
   });
   assert.equal(doc.metadata().hasForms, true);
+  assert.equal(doc.metadata().permissions, null);
   const saved = doc.save();
   assert.ok(saved instanceof Uint8Array);
   assert.equal(new TextDecoder().decode(saved.slice(0, 5)), "%PDF-");
@@ -287,6 +288,17 @@ test("fields are created and a name taken is refused with its own error", () => 
     ["sized", "text", [100, 580, 280, 600]],
   ]);
   assert.deepEqual(reopened.fields().map((f) => f.fontSize), [0, 0, 12]);
+});
+
+test("a document protected by its owner says what it allows", () => {
+  const protectedByOwner = new Uint8Array(
+    readFileSync(new URL("../../sealwax-core/tests/data/owner-protected.pdf", import.meta.url)),
+  );
+  const metadata = Document.fromBytes(protectedByOwner).metadata();
+  assert.equal(metadata.encrypted, true);
+  // Printing alone: no bit 256, the one that allows filling forms.
+  assert.deepEqual(metadata.permissions, { flags: -3900, revision: 4 });
+  assert.equal(metadata.permissions.flags & 256, 0);
 });
 
 test("a field is given another widget, on another page, one value for both", () => {

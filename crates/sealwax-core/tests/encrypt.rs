@@ -192,3 +192,23 @@ fn encryption_options_never_show_the_passwords() {
         "{shown}"
     );
 }
+
+#[test]
+fn what_the_issuer_allows_reads_back_as_the_signed_integer_it_is() {
+    for cipher in [Cipher::Rc4, Cipher::Aes256] {
+        // Printing and filling forms, then printing alone.
+        for (granted, flags) in [(4 | 256, -3644), (4, -3900)] {
+            let encrypt = Encrypt {
+                permissions: granted,
+                ..encrypt(cipher, "")
+            };
+            let options = SaveOptions::default().encrypt(encrypt);
+            let saved = document().save(&options).unwrap();
+            let read = open(&saved, Some("")).unwrap();
+            let allowed = read.metadata().encryption.and_then(|e| e.permissions);
+            assert_eq!(allowed, Some(flags), "{cipher:?}");
+            assert_eq!(flags & 256 != 0, granted & 256 != 0, "filling forms");
+        }
+    }
+    assert_eq!(document().metadata().encryption, None);
+}

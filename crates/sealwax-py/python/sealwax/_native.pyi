@@ -151,10 +151,15 @@ class Link(TypedDict):
     file: str | None
     name: str | None
 
+class Permissions(TypedDict):
+    flags: int
+    revision: int
+
 class Metadata(TypedDict):
     version: str
     encrypted: bool
     encryption: str | None
+    permissions: Permissions | None
     linearized: bool
     has_forms: bool
     has_signatures: bool

@@ -55,10 +55,17 @@ All notable changes to sealwax are recorded here. The format follows
   (`Field::comb` in Rust, `comb` in Python's and WebAssembly's `fields()`): the `Comb` flag of the
   field, its parents' when they carry it.
 
+- An encrypted document says what its issuer allows who opens it without the owner's password
+  (`Encryption::permissions` in Rust; `permissions` in Python's and WebAssembly's `metadata()`,
+  with the revision that gives its bits their meaning): the `/P` integer, signed, as the file
+  writes it. A caller can tell a form its issuer lets be filled (bit 256, from revision 3) from
+  one it does not.
+
 ### Changed
 
 - In Rust, `Field` has two more public fields, `font_size` and `comb`: code that builds a `Field`
   itself has to give them.
+- In Rust, `Encryption` has one more public field, `permissions`.
 
 ### Fixed
 

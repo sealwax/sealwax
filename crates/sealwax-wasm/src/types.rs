@@ -274,6 +274,13 @@ export interface Metadata {
   encrypted: boolean;
   /** How, as PyMuPDF describes it ("Standard V5 R6 256-bit AES"); null when not encrypted. */
   encryption: string | null;
+  /**
+   * What the issuer allows who opens the document without the owner's password: `flags` is the
+   * `/P` integer, signed, a bit a permission (4 print, 8 modify, 16 copy, 32 annotate, and from
+   * revision 3, 256 fill forms, 512 extract for accessibility, 1024 assemble, 2048 print in high
+   * quality); `revision` is `/R`. null when not encrypted, or without `/P`.
+   */
+  permissions: { flags: number; revision: number } | null;
   linearized: boolean;
   hasForms: boolean;
   hasSignatures: boolean;

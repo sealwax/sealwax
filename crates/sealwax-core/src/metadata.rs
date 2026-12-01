@@ -55,6 +55,11 @@ pub struct Encryption {
     /// How the streams are encrypted: `RC4`, `AES` (128-bit `AESV2` or 256-bit `AESV3`),
     /// `None` (`Identity`, or a crypt filter that does not encrypt), `Unknown`.
     pub method: String,
+    /// What the issuer allows who opens the document without the owner's password (`/P`), as
+    /// the signed 32-bit integer it is, a bit a permission: 4 print, 8 modify, 16 copy, 32
+    /// annotate, and from revision 3, 256 fill forms, 512 extract for accessibility, 1024
+    /// assemble, 2048 print in high quality. `None` when the dictionary gives none.
+    pub permissions: Option<i32>,
 }
 
 impl Encryption {
@@ -143,7 +148,15 @@ fn encryption(encrypt: &Dict, resolve: &dyn Fn(&Object) -> Option<Object>) -> En
             other => other,
         }
         .to_owned(),
+        permissions: integer(encrypt, b"P", resolve).and_then(signed_32),
     }
+}
+
+/// `value` as the signed integer of 32 bits `/P` is, which some writers give unsigned.
+fn signed_32(value: i64) -> Option<i32> {
+    i32::try_from(value)
+        .ok()
+        .or_else(|| u32::try_from(value).ok().map(u32::cast_signed))
 }
 
 impl Document {
@@ -262,6 +275,25 @@ mod tests {
 
     fn described(encrypt: &Dict) -> String {
         encryption(encrypt, &|value: &Object| Some(value.clone())).description()
+    }
+
+    #[test]
+    fn permissions_are_a_signed_integer_of_32_bits_however_they_are_written() {
+        let allowed = |written: Option<i64>| {
+            let mut encrypt = Dict::new();
+            encrypt.insert("Filter", Name::from("Standard"));
+            encrypt.insert("V", 2);
+            encrypt.insert("R", 3);
+            if let Some(written) = written {
+                encrypt.insert("P", written);
+            }
+            encryption(&encrypt, &|value: &Object| Some(value.clone())).permissions
+        };
+        assert_eq!(allowed(Some(-3904)), Some(-3904));
+        // The same bits, written unsigned as some writers do.
+        assert_eq!(allowed(Some(4_294_963_392)), Some(-3904));
+        assert_eq!(allowed(Some(1 << 40)), None);
+        assert_eq!(allowed(None), None);
     }
 
     #[test]

@@ -109,7 +109,10 @@ impl Document {
     /// What the document says about itself, never failing (an entry that cannot be read is left
     /// out): `version` ("1.7"), `encrypted` (also when no password is needed to open it),
     /// `encryption` (how, as PyMuPDF describes it: "Standard V5 R6 256-bit AES"; None when not
-    /// encrypted),
+    /// encrypted), `permissions` (what the issuer allows who opens it without the owner's
+    /// password: a dict of `flags`, the `/P` integer, signed, a bit a permission, 256 for
+    /// filling forms from revision 3, and `revision`, `/R`; None when not encrypted or without
+    /// `/P`),
     /// `linearized`, `has_forms` (a field at least), `has_signatures` (a signature field, signed
     /// or not), `pdfa` (the part and conformance its XMP claims, "3A", or None), and `info`, the
     /// document information's text entries (`Title`, `Author`, `CreationDate` as written...).
@@ -123,6 +126,20 @@ impl Document {
             "encryption",
             metadata.encryption.as_ref().map(|e| e.description()),
         )?;
+        let permissions = metadata.encryption.as_ref().and_then(|encryption| {
+            encryption
+                .permissions
+                .map(|flags| (flags, encryption.revision))
+        });
+        match permissions {
+            Some((flags, revision)) => {
+                let allowed = PyDict::new(py);
+                allowed.set_item("flags", flags)?;
+                allowed.set_item("revision", revision)?;
+                dict.set_item("permissions", allowed)?;
+            }
+            None => dict.set_item("permissions", py.None())?,
+        }
         dict.set_item("linearized", metadata.linearized)?;
         dict.set_item("has_forms", metadata.has_forms)?;
         dict.set_item("has_signatures", metadata.has_signatures)?;
