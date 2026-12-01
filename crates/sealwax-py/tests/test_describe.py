@@ -39,6 +39,7 @@ def test_metadata_of_an_archive_and_of_a_document_encrypted_without_password():
         "linearized": False,
         "has_forms": False,
         "has_signatures": False,
+        "signed_signature_fields": 0,
         "pdfa": "3A",
         "info": {"Title": "Éte", "CreationDate": "D:20240131120000Z"},
     }

@@ -72,6 +72,7 @@ test("a document opens, says what it is, and saves", () => {
   });
   assert.equal(doc.metadata().hasForms, true);
   assert.equal(doc.metadata().permissions, null);
+  assert.equal(doc.metadata().signedSignatureFields, 0);
   const saved = doc.save();
   assert.ok(saved instanceof Uint8Array);
   assert.equal(new TextDecoder().decode(saved.slice(0, 5)), "%PDF-");
@@ -288,6 +289,21 @@ test("fields are created and a name taken is refused with its own error", () => 
     ["sized", "text", [100, 580, 280, 600]],
   ]);
   assert.deepEqual(reopened.fields().map((f) => f.fontSize), [0, 0, 12]);
+});
+
+test("a document says how many of its signature fields are signed", () => {
+  const widget = "/Type /Annot /Subtype /Widget /Rect [0 0 0 0] /P 3 0 R";
+  const signed = build([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /SigFlags 3 >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+    `<< ${widget} /FT /Sig /T (empty) >>`,
+    `<< ${widget} /FT /Sig /T (signed) /V 6 0 R >>`,
+    "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 0 0 0] /Contents <00> >>",
+  ]);
+  const metadata = Document.fromBytes(signed).metadata();
+  assert.equal(metadata.hasSignatures, true);
+  assert.equal(metadata.signedSignatureFields, 1);
 });
 
 test("a document protected by its owner says what it allows", () => {

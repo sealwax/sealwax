@@ -38,6 +38,11 @@ impl Document {
         set(&object, "hasSignatures", metadata.has_signatures);
         set(
             &object,
+            "signedSignatureFields",
+            crate::values::count(metadata.signed_signature_fields),
+        );
+        set(
+            &object,
             "pdfa",
             metadata.pdfa.map_or(JsValue::NULL, JsValue::from),
         );

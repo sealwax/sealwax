@@ -283,7 +283,10 @@ export interface Metadata {
   permissions: { flags: number; revision: number } | null;
   linearized: boolean;
   hasForms: boolean;
+  /** A signature field at least, signed or not. */
   hasSignatures: boolean;
+  /** How many of its signature fields hold a signature; the signatures are not verified. */
+  signedSignatureFields: number;
   /** The part and conformance the XMP claims ("3A"). */
   pdfa: string | null;
   /** The document information's text entries, as written. */

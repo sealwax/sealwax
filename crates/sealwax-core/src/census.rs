@@ -326,6 +326,21 @@ fn font(dict: &Dict<'_>) -> Font {
     }
 }
 
+impl Form {
+    /// Count a terminal field of type `field_type`: a signature field holds a signature when
+    /// its value, or the one a parent hands down to it, is a signature dictionary.
+    fn count(&mut self, field_type: Option<&str>, signature: bool) {
+        self.fields += 1;
+        if field_type == Some("Sig") {
+            if signature {
+                self.signed_signature_fields += 1;
+            } else {
+                self.empty_signature_fields += 1;
+            }
+        }
+    }
+}
+
 pub(crate) fn form(acroform: &Dict<'_>) -> Form {
     let mut form = Form {
         acroform: true,
@@ -334,16 +349,20 @@ pub(crate) fn form(acroform: &Dict<'_>) -> Form {
         ..Form::default()
     };
     if let Some(fields) = acroform.get::<Array<'_>>(b"Fields") {
-        let mut stack: Vec<(Dict<'_>, Option<String>, usize)> =
-            fields.iter::<Dict<'_>>().map(|f| (f, None, 0)).collect();
+        // A field, the type and the signature its parents hand down to it, and its depth.
+        let mut stack: Vec<(Dict<'_>, Option<String>, bool, usize)> = fields
+            .iter::<Dict<'_>>()
+            .map(|f| (f, None, false, 0))
+            .collect();
         let mut seen = BTreeSet::new();
-        while let Some((field, inherited_type, depth)) = stack.pop() {
+        while let Some((field, inherited_type, inherited_signature, depth)) = stack.pop() {
             if let Some(id) = field.obj_id()
                 && !seen.insert(id)
             {
                 continue;
             }
             let field_type = name(&field, b"FT").or(inherited_type);
+            let signature = inherited_signature || field.get::<Dict<'_>>(b"V").is_some();
             let kids: Vec<Dict<'_>> = field
                 .get::<Array<'_>>(b"Kids")
                 .map(|k| {
@@ -353,18 +372,11 @@ pub(crate) fn form(acroform: &Dict<'_>) -> Form {
                 })
                 .unwrap_or_default();
             if kids.is_empty() || depth >= MAX_DEPTH {
-                form.fields += 1;
-                if field_type.as_deref() == Some("Sig") {
-                    if field.contains_key(b"V") {
-                        form.signed_signature_fields += 1;
-                    } else {
-                        form.empty_signature_fields += 1;
-                    }
-                }
+                form.count(field_type.as_deref(), signature);
             } else {
                 stack.extend(
                     kids.into_iter()
-                        .map(|kid| (kid, field_type.clone(), depth + 1)),
+                        .map(|kid| (kid, field_type.clone(), signature, depth + 1)),
                 );
             }
         }

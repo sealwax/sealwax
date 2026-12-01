@@ -164,6 +164,7 @@ fn metadata_reads_the_claims_the_form_and_the_information_as_written() {
     assert_eq!(metadata.version, "1.7");
     assert!(!metadata.encrypted && !metadata.linearized);
     assert!(metadata.has_forms && metadata.has_signatures);
+    assert_eq!(metadata.signed_signature_fields, 0, "the field is empty");
     assert_eq!(metadata.pdfa.as_deref(), Some("3A"));
     let info: Vec<(&str, &str)> = metadata
         .info
@@ -180,6 +181,52 @@ fn metadata_reads_the_claims_the_form_and_the_information_as_written() {
             ("Trapped", "False"),
         ]
     );
+}
+
+#[test]
+fn a_signature_field_is_signed_when_it_or_a_parent_holds_a_signature() {
+    let widget = "/Type /Annot /Subtype /Widget /Rect [0 0 0 0] /P 3 0 R";
+    let objects = [
+        (
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R 11 0 R 12 0 R 14 0 R \
+             15 0 R] /SigFlags 3 >> >>"
+                .to_owned(),
+        ),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
+        ),
+        // Empty, then signed.
+        (10, format!("<< {widget} /FT /Sig /T (empty) >>")),
+        (11, format!("<< {widget} /FT /Sig /T (signed) /V 20 0 R >>")),
+        // The type and the signature on a parent are its child's.
+        (
+            12,
+            "<< /FT /Sig /T (group) /V 20 0 R /Kids [13 0 R] >>".to_owned(),
+        ),
+        (13, format!("<< {widget} /T (child) /Parent 12 0 R >>")),
+        // A value that is no signature dictionary, and a text field's value, sign nothing.
+        (
+            14,
+            format!("<< {widget} /FT /Sig /T (text) /V (not a signature) >>"),
+        ),
+        (15, format!("<< {widget} /FT /Tx /T (name) /V (Ada) >>")),
+        (
+            20,
+            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+             /ByteRange [0 0 0 0] /Contents <00> >>"
+                .to_owned(),
+        ),
+    ];
+    let objects: Vec<(u32, &str)> = objects
+        .iter()
+        .map(|(n, body)| (*n, body.as_str()))
+        .collect();
+    let metadata = open(common::pdf(&objects, false)).metadata();
+    assert!(metadata.has_forms && metadata.has_signatures);
+    assert_eq!(metadata.signed_signature_fields, 2);
 }
 
 #[test]

@@ -61,11 +61,18 @@ All notable changes to sealwax are recorded here. The format follows
   writes it. A caller can tell a form its issuer lets be filled (bit 256, from revision 3) from
   one it does not.
 
+- A document says how many of its signature fields are signed (`Metadata::signed_signature_fields`
+  in Rust, `signed_signature_fields` in Python's `metadata()`, `signedSignatureFields` in
+  WebAssembly's): `has_signatures` is true for a blank form with an empty signature field too. A
+  field is signed when its value, or the one a parent hands down to it, is a signature dictionary;
+  the signatures are not verified.
+
 ### Changed
 
 - In Rust, `Field` has two more public fields, `font_size` and `comb`: code that builds a `Field`
   itself has to give them.
-- In Rust, `Encryption` has one more public field, `permissions`.
+- In Rust, `Encryption` has one more public field, `permissions`, and `Metadata` one,
+  `signed_signature_fields`.
 
 ### Fixed
 
@@ -75,6 +82,10 @@ All notable changes to sealwax are recorded here. The format follows
   which a style sheet's `super` does (0.48 em): `words` gave `1` and `er`, `text_blocks` three
   lines. It now stays in the line up to 0.7 em, and no further than the em of the smaller of the
   two glyphs: small text a line under a large letter is still another line.
+- A signature field whose signature is on a parent is counted as signed, and one whose value is not
+  a signature dictionary as empty, in the census of a document's form (`sealwax census`, and the
+  refusal to optimize a signed document): only a value on the field itself was looked at, of any
+  type.
 - A default appearance whose font name is written against the operator before it
   (`1 0 0 rg/F1 12 Tf`, which a `/` allows) is read whole. The colour of such a field or free text
   was not found: flattening and filling drew its text black.

@@ -114,7 +114,8 @@ impl Document {
     /// filling forms from revision 3, and `revision`, `/R`; None when not encrypted or without
     /// `/P`),
     /// `linearized`, `has_forms` (a field at least), `has_signatures` (a signature field, signed
-    /// or not), `pdfa` (the part and conformance its XMP claims, "3A", or None), and `info`, the
+    /// or not), `signed_signature_fields` (how many of them hold a signature, not verified),
+    /// `pdfa` (the part and conformance its XMP claims, "3A", or None), and `info`, the
     /// document information's text entries (`Title`, `Author`, `CreationDate` as written...).
     fn metadata<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let inner = &self.inner;
@@ -143,6 +144,7 @@ impl Document {
         dict.set_item("linearized", metadata.linearized)?;
         dict.set_item("has_forms", metadata.has_forms)?;
         dict.set_item("has_signatures", metadata.has_signatures)?;
+        dict.set_item("signed_signature_fields", metadata.signed_signature_fields)?;
         dict.set_item("pdfa", metadata.pdfa)?;
         dict.set_item("info", metadata.info)?;
         Ok(dict)

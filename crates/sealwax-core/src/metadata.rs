@@ -31,6 +31,9 @@ pub struct Metadata {
     pub has_forms: bool,
     /// Its form has at least one signature field, signed or not.
     pub has_signatures: bool,
+    /// How many of its signature fields hold a signature: their value (`/V`), or a parent's, is
+    /// a signature dictionary. The signatures are not verified.
+    pub signed_signature_fields: usize,
     /// The PDF/A part and conformance its XMP metadata claims (`pdfaid:part`, then
     /// `pdfaid:conformance`): "3A", "2B", "1" when the conformance is missing.
     pub pdfa: Option<String>,
@@ -198,6 +201,7 @@ impl Document {
                 metadata.has_forms = form.fields > 0;
                 metadata.has_signatures =
                     form.signed_signature_fields + form.empty_signature_fields > 0;
+                metadata.signed_signature_fields = form.signed_signature_fields;
             }
             metadata.pdfa = catalog
                 .get::<HayroStream<'_>>(b"Metadata")

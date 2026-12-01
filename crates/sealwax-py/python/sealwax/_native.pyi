@@ -163,6 +163,7 @@ class Metadata(TypedDict):
     linearized: bool
     has_forms: bool
     has_signatures: bool
+    signed_signature_fields: int
     pdfa: str | None
     info: dict[str, str]
 
