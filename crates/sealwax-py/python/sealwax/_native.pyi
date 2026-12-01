@@ -64,6 +64,7 @@ class Field(TypedDict):
     required: bool
     read_only: bool
     max_length: int | None
+    comb: bool
     editable: bool
     choices: list[str | tuple[str, str]]
     button_states: list[bytes]

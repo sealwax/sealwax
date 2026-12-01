@@ -64,6 +64,7 @@ pub(crate) fn field(field: &sealwax_annots::Field) -> Object {
             .max_length
             .map_or(JsValue::NULL, |length| JsValue::from_f64(length as f64)),
     );
+    set(&object, "comb", field.comb);
     let choices: Array = field
         .choices
         .iter()

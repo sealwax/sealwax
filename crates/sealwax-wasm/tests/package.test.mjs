@@ -51,7 +51,7 @@ function form() {
     "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /DA (/Helv 0 Tf 0 g) >> >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] /Contents 6 0 R >>",
-    "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [100 700 300 720] /P 3 0 R /F 4 >>",
+    "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Ff 16777216 /MaxLen 12 /Rect [100 700 300 720] /P 3 0 R /F 4 >>",
     "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /Rect [100 650 112 662] /P 3 0 R /F 4 " +
       "/AP << /N << /Yes 7 0 R /Off 7 0 R >> >> /AS /Off >>",
     stream("0 0 m 100 100 l S"),
@@ -89,6 +89,7 @@ test("fields are read, filled and read back", () => {
     ],
   );
   assert.deepEqual(fields[1].buttonStates, [new TextEncoder().encode("Off"), new TextEncoder().encode("Yes")]);
+  assert.deepEqual(fields.map((f) => [f.comb, f.maxLength]), [[true, 12], [false, null]]);
   const filled = doc.fillFields({ name: "Élodie", agree: new TextEncoder().encode("Yes"), nobody: "x" });
   assert.deepEqual(filled, {
     occurrences: 2,

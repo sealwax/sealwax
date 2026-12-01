@@ -432,6 +432,59 @@ fn decoded(object: &Object) -> Vec<u8> {
     }
 }
 
+#[test]
+fn a_text_field_says_whether_it_is_set_a_character_a_cell() {
+    let widget = "/Type /Annot /Subtype /Widget /P 3 0 R";
+    let objects = vec![
+        (
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R 11 0 R 12 0 R 14 0 R] >> >>"
+                .to_owned(),
+        ),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] \
+             /Annots [10 0 R 11 0 R 13 0 R 14 0 R] >>"
+                .to_owned(),
+        ),
+        (
+            10,
+            format!("<< {widget} /FT /Tx /T (sin) /Ff 16777216 /MaxLen 9 /Rect [50 700 250 720] >>"),
+        ),
+        (
+            11,
+            format!("<< {widget} /FT /Tx /T (plain) /MaxLen 9 /Rect [50 660 250 680] >>"),
+        ),
+        // The flag on a parent is its child's.
+        (12, "<< /T (group) /FT /Tx /Ff 16777216 /Kids [13 0 R] >>".to_owned()),
+        (
+            13,
+            format!("<< {widget} /T (child) /Parent 12 0 R /MaxLen 4 /Rect [50 620 250 640] >>"),
+        ),
+        // The same bit means nothing for a button.
+        (
+            14,
+            format!("<< {widget} /FT /Btn /T (box) /Ff 16777216 /Rect [50 580 65 595] >>"),
+        ),
+    ];
+    let doc = Document::open(build(&objects), &OpenOptions::default()).unwrap();
+    let found: Vec<(String, bool, Option<i64>)> = fields(&doc, None)
+        .unwrap()
+        .into_iter()
+        .map(|field| (field.name, field.comb, field.max_length))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("sin".to_owned(), true, Some(9)),
+            ("plain".to_owned(), false, Some(9)),
+            ("group.child".to_owned(), true, Some(4)),
+            ("box".to_owned(), false, None),
+        ]
+    );
+}
+
 /// Reading and filling stay within the document's limits.
 #[test]
 fn fields_hold_to_the_documents_limits() {

@@ -70,6 +70,8 @@ export interface Field {
   required: boolean;
   readOnly: boolean;
   maxLength: number | null;
+  /** A text field set in as many cells as its maximum length, a character a cell. */
+  comb: boolean;
   /** A combo box that takes text typed beside its options. */
   editable: boolean;
   /** Text, or [export, display] pairs. */

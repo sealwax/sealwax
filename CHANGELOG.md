@@ -51,6 +51,14 @@ All notable changes to sealwax are recorded here. The format follows
   give it.
 - In Rust, `Shape::Text` has three more fields (`angle`, `opacity`, `anchor`): code that builds one
   gives them, `0.0`, `1.0` and `TextAnchor::Start` for a text drawn as before.
+- A text field says whether it is set a character a cell, in as many cells as its maximum length
+  (`Field::comb` in Rust, `comb` in Python's and WebAssembly's `fields()`): the `Comb` flag of the
+  field, its parents' when they carry it.
+
+### Changed
+
+- In Rust, `Field` has two more public fields, `font_size` and `comb`: code that builds a `Field`
+  itself has to give them.
 
 ### Fixed
 

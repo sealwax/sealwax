@@ -23,7 +23,7 @@ def form() -> bytes:
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 6 0 R /Annots [9 0 R] >>",
         stream("", b"BT /F1 12 Tf 60 700 Td (Original) Tj ET"),
         stream("", b""),
-        "<< /FT /Tx /T (name) /TU (Your name) /Ff 2 /MaxLen 12 /Kids [8 0 R 9 0 R] >>",
+        "<< /FT /Tx /T (name) /TU (Your name) /Ff 16777218 /MaxLen 12 /Kids [8 0 R 9 0 R] >>",
         "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [100 400 200 420] /F 4 >>",
         "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [100 400 200 420] /F 4 >>",
         "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /Rect [100 300 112 312] /F 4 /AS /Off "
@@ -55,6 +55,8 @@ def test_every_widget_is_an_occurrence_with_what_its_field_says():
         "text", "Your name", True, False, 12,
     )
     assert name["rect"] == (100, 400, 200, 420) and name["crop_box"] == (50, 70, 550, 770)
+    # The flag is the field's: both of its widgets say it, and no other field does.
+    assert [f["name"] for f in fields if f["comb"]] == ["name", "name"]
     assert fields[1]["kind"] == "checkbox" and fields[1]["button_states"] == [b"Off", b"Yes"]
     assert fields[1]["state"] == b"Off"
     assert fields[2]["kind"] == "radio" and fields[2]["button_caption"] == "l"

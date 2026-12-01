@@ -39,6 +39,7 @@ fn field_dict<'py>(py: Python<'py>, field: &pdf::annots::Field) -> PyResult<Boun
     dict.set_item("required", field.required)?;
     dict.set_item("read_only", field.read_only)?;
     dict.set_item("max_length", field.max_length)?;
+    dict.set_item("comb", field.comb)?;
     dict.set_item("editable", field.editable)?;
     let choices = PyList::empty(py);
     for choice in &field.choices {
@@ -67,7 +68,8 @@ impl Document {
     /// "push_button", "combo_box", "list_box", "signature", "other"), `page_number` (from 1),
     /// `rect` and `crop_box` (x1, y1, x2, y2 in the page's default user space, y up), `value`
     /// (text, a list for several selections, or None), `state` (a button's `/AS`, bytes),
-    /// `required`, `read_only`, `max_length`, `choices` (text, or (export, display) pairs),
+    /// `required`, `read_only`, `max_length`, `comb` (a text field set a character a cell),
+    /// `choices` (text, or (export, display) pairs),
     /// `button_states` (the names of its appearances, bytes as the document spells them),
     /// `button_caption`, `font_size` (the size of its text in points, as its `/DA`, its
     /// parents' or the form's sets it; 0 when a viewer fits the text, or nothing sets one).

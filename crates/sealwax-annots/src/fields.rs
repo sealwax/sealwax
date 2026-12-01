@@ -24,6 +24,8 @@ const COMBO: i64 = 1 << 17;
 
 const EDIT: i64 = 1 << 18;
 
+const TEXT_COMB: i64 = 1 << 24;
+
 /// What a field is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -87,6 +89,8 @@ pub struct Field {
     pub read_only: bool,
     /// The maximum length of a text field (`/MaxLen`).
     pub max_length: Option<i64>,
+    /// A text field set in as many cells as its maximum length, a character a cell (`Comb`).
+    pub comb: bool,
     /// A choice field's options (`/Opt`).
     pub choices: Vec<FieldChoice>,
     /// A combo box that takes text typed beside its options (`Edit`).
@@ -320,6 +324,7 @@ fn occurrence(
         required: flags & REQUIRED != 0,
         read_only: flags & READ_ONLY != 0,
         max_length: pdf::inherited(doc, dict, b"MaxLen")?.and_then(|v| v.as_i64()),
+        comb: kind == FieldKind::Text && flags & TEXT_COMB != 0,
         choices,
         editable: kind == FieldKind::ComboBox && flags & EDIT != 0,
         button_states,
