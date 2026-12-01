@@ -442,7 +442,7 @@ impl Painter {
             Some(Object::String(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
             _ => String::new(),
         };
-        let appearance = crate::xfdf::default_appearance(&da);
+        let appearance = crate::default_appearance::read(&da);
         let contents = match annotation.get(b"Contents") {
             Some(value) => match pdf::resolved(doc, value)? {
                 Some(Object::String(bytes)) => decode_text_string(&bytes),
@@ -500,7 +500,7 @@ pub(crate) fn text_field(
         },
     };
     let appearance =
-        crate::xfdf::default_appearance(&String::from_utf8_lossy(&da.unwrap_or_default()));
+        crate::default_appearance::read(&String::from_utf8_lossy(&da.unwrap_or_default()));
     let quadding = match pdf::inherited(doc, widget, b"Q")? {
         Some(value) => value.as_i64(),
         None => acro_form.get(b"Q").and_then(Object::as_i64),

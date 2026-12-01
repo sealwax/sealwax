@@ -18,6 +18,7 @@ mod acroform;
 mod annotate;
 mod apply;
 mod create;
+mod default_appearance;
 mod draw;
 mod drawing;
 mod edit;
