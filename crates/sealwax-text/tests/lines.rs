@@ -109,6 +109,27 @@ fn a_note_call_against_a_word_stays_with_it() {
 }
 
 #[test]
+fn a_superscript_within_a_replacement_text_stays_in_its_word() {
+    // One `/ActualText` over the digit and its raised letters: one word, not two rows.
+    let doc = page(
+        "BT /F1 10 Tf 50 700 Td /Span << /ActualText (1er) >> BDC (1) Tj 4.8 Ts (er) Tj EMC \
+         0 Ts ( janvier) Tj ET",
+    );
+    assert_eq!(word_texts(&doc), ["1er", "janvier"]);
+    assert_eq!(block_lines(&doc), ["1er janvier"]);
+}
+
+#[test]
+fn small_text_under_a_large_glyph_is_not_its_word() {
+    // A heading of one letter, then a line of text starting under its end.
+    let doc = page(
+        "BT /F1 24 Tf 1 0 0 1 50 720 Tm (I) Tj /F1 10 Tf 1 0 0 1 60 704 Tm (Introduction) Tj ET",
+    );
+    assert_eq!(word_texts(&doc), ["I", "Introduction"]);
+    assert_eq!(block_lines(&doc), ["I", "Introduction"]);
+}
+
+#[test]
 fn what_does_not_follow_on_the_line_still_starts_another() {
     // Raised as a superscript is, but far to the right; then a line close below.
     let doc = page(

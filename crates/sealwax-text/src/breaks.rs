@@ -5,9 +5,13 @@ use hayro_interpret::kurbo::{Point, Vec2};
 
 use crate::TextGlyph;
 
-/// How far across the writing, in ems, a glyph that follows on the line may be drawn and stay
-/// in it: more than a superscript rises, less than the closest lines are apart.
+/// How far across the writing, in ems of the larger of two glyphs, the one that follows on the
+/// line may be drawn and stay in it: more than a superscript rises, less than two lines of one
+/// size are apart.
 const SCRIPT_SHIFT: f64 = 0.7;
+
+/// Two directions are the same writing when their unit vectors multiply to this at least.
+pub(crate) const SAME_DIRECTION: f64 = 0.995;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Placement {
@@ -37,14 +41,16 @@ impl Placement {
         let across = delta.cross(self.direction).abs();
         let em = self.size.max(next.size).max(f64::EPSILON);
         // A superscript or a subscript is raised or lowered by a third to a half of an em, and
-        // follows on the line; the next line is a whole line lower, and starts far back.
+        // follows on the line; the next line is a whole line lower, and starts far back. Under
+        // a larger glyph, a line of small text is lower than its own em: it is another line.
         let follows = (-0.5 * em..0.9 * em).contains(&along);
+        let shifted = across > SCRIPT_SHIFT * em || across > self.size.min(next.size);
         if self.annotation != next.annotation
-            || self.direction.dot(next.direction) < 0.995
+            || self.direction.dot(next.direction) < SAME_DIRECTION
             || across > 1.6 * em
         {
             Break::Block
-        } else if !follows || across > SCRIPT_SHIFT * em {
+        } else if !follows || shifted {
             Break::Line
         } else if along > 0.15 * em {
             Break::Word
@@ -68,11 +74,16 @@ mod tests {
 
     /// A glyph of 10 points written rightward from (`x`, `y`), 5 points wide.
     fn at(x: f64, y: f64) -> Placement {
+        sized(x, y, 10.0)
+    }
+
+    /// The same, of `size` points.
+    fn sized(x: f64, y: f64, size: f64) -> Placement {
         Placement {
             origin: Point::new(x, y),
             end: Point::new(x + 5.0, y),
             direction: Vec2::new(1.0, 0.0),
-            size: 10.0,
+            size,
             annotation: false,
         }
     }
@@ -109,11 +120,27 @@ mod tests {
         // Glued to the glyph before it, it stays in the word; after a blank, it starts one.
         assert_eq!(after(0.0, 0.5), Break::None);
         assert_eq!(after(0.0, -0.5), Break::None);
+        assert_eq!(after(0.0, 0.65), Break::None);
+        assert_eq!(after(0.0, 0.75), Break::Line);
         assert_eq!(after(0.3, 0.5), Break::Word);
         assert_eq!(after(0.3, -0.5), Break::Word);
         // Raised as far, a glyph that does not follow is another line.
         assert_eq!(after(1.0, 0.5), Break::Line);
         assert_eq!(after(-20.0, -0.5), Break::Line);
+    }
+
+    #[test]
+    fn small_text_a_line_under_a_larger_glyph_is_another_line() {
+        // A heading of 24 points, then text of 10 points 16 points lower, from under its end:
+        // two thirds of the heading's em, but more than the em of the text.
+        let heading = sized(0.0, 0.0, 24.0);
+        assert_eq!(heading.gap(sized(0.0, -16.0, 10.0)), Break::Line);
+        // A note call of 6 points raised by 5 stays with the 10 points it follows, and so
+        // does the text that comes back down after it.
+        let word = at(0.0, 0.0);
+        let call = sized(5.0, 5.0, 6.0);
+        assert_eq!(word.gap(call), Break::None);
+        assert_eq!(call.gap(at(10.0, 0.0)), Break::None);
     }
 
     #[test]
