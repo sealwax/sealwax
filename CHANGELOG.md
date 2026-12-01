@@ -36,6 +36,9 @@ All notable changes to sealwax are recorded here. The format follows
 - A default appearance whose font name is written against the operator before it
   (`1 0 0 rg/F1 12 Tf`, which a `/` allows) is read whole. The colour of such a field or free text
   was not found: flattening and filling drew its text black.
+- Creating a field in a form that writes its `/Helv` or `/ZaDb` font in place in its resources
+  (`/DR /Font`), not as an object of its own, keeps that font: it was replaced by plain Helvetica
+  or ZapfDingbats, for every field of the form naming it.
 - A document saved encrypted (`SaveOptions::encrypt` in Rust, `save(encryption=...)` in Python)
   with a cross-reference stream, the default, keeps its catalog out of the object streams, as qpdf
   does: readers exist that do not open an encrypted file whose catalog is compressed. The other

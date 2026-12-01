@@ -119,16 +119,8 @@ pub(crate) fn form_fonts(doc: &mut Document) -> Result<FormFonts> {
     let (mut form, location) = form(doc)?;
     let mut resources = pdf::dict(doc, form.get(b"DR"))?.unwrap_or_default();
     let mut fonts = pdf::dict(doc, resources.get(b"Font"))?.unwrap_or_default();
-    let mut font = |doc: &mut Document, name: &str, kind: Font| -> Result<ObjId> {
-        if let Some(Object::Ref(id)) = fonts.get(name.as_bytes()) {
-            return Ok(*id);
-        }
-        let id = doc.add_object(font_dict(kind))?;
-        fonts.insert(name, Object::Ref(id));
-        Ok(id)
-    };
-    font(doc, "Helv", Font::Helvetica)?;
-    let check = font(doc, "ZaDb", Font::ZapfDingbats)?;
+    named_font(doc, &mut fonts, "Helv", Font::Helvetica)?;
+    let check = named_font(doc, &mut fonts, "ZaDb", Font::ZapfDingbats)?;
     resources.insert("Font", fonts);
     form.insert("DR", resources);
     if !form.contains_key(b"DA") {
@@ -139,6 +131,18 @@ pub(crate) fn form_fonts(doc: &mut Document) -> Result<FormFonts> {
     }
     store_form(doc, form, location)?;
     Ok(FormFonts { check })
+}
+
+/// The object of the font `fonts` (a form's `/DR /Font`) names `name`: the one it has, made an
+/// object of its own when it was written in place, else `kind`, added under that name.
+fn named_font(doc: &mut Document, fonts: &mut Dict, name: &str, kind: Font) -> Result<ObjId> {
+    let id = match fonts.get(name.as_bytes()) {
+        Some(Object::Ref(id)) => return Ok(*id),
+        Some(Object::Dict(font)) => doc.add_object(Object::Dict(font.clone()))?,
+        _ => doc.add_object(font_dict(kind))?,
+    };
+    fonts.insert(name, Object::Ref(id));
+    Ok(id)
 }
 
 /// Where the form's dictionary is written.
