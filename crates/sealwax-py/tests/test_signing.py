@@ -56,10 +56,26 @@ def test_a_certification_then_an_approval_append_revisions():
     assert len(signer.digests) == 1 and len(signer.digests[0]) == 32
     approved = sealwax.sign(certified.pdf, signer, field="Approval_1")
     assert approved.pdf.startswith(certified.pdf)
+    # The document says how many of its signature fields are signed, at each revision.
+    signed = [sealwax.Document.from_bytes(pdf).metadata() for pdf in (data, certified.pdf, approved.pdf)]
+    assert [m["signed_signature_fields"] for m in signed] == [0, 1, 2]
+    assert [m["has_signatures"] for m in signed] == [False, True, True]
     with pytest.raises(sealwax.SignatureError, match="already has a field"):
         sealwax.sign(approved.pdf, signer, field="Approval_1")
     with pytest.raises(sealwax.SignatureError, match="first signature"):
         sealwax.sign(approved.pdf, signer, field="Again", certify=True)
+
+
+def test_a_blank_form_with_an_empty_signature_field_is_not_signed_until_it_is():
+    blank = sealwax.Document.from_bytes(text_page())
+    blank.add_field("Client", "signature", 0, (80, 200, 300, 260))
+    form = blank.save()
+    metadata = sealwax.Document.from_bytes(form).metadata()
+    assert (metadata["has_signatures"], metadata["signed_signature_fields"]) == (True, 0)
+    signed = sealwax.sign(form, KeySigner(), field="Advisor").pdf
+    metadata = sealwax.Document.from_bytes(signed).metadata()
+    assert (metadata["has_signatures"], metadata["signed_signature_fields"]) == (True, 1)
+    assert len(sealwax.verify_signatures(signed)) == 1
 
 
 def test_what_the_signer_raises_is_raised_as_is():

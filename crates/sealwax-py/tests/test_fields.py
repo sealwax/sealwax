@@ -55,6 +55,7 @@ def test_every_widget_is_an_occurrence_with_what_its_field_says():
         "text", "Your name", True, False, 12,
     )
     assert name["rect"] == (100, 400, 200, 420) and name["crop_box"] == (50, 70, 550, 770)
+    assert not any(f["comb"] for f in fields)
     assert fields[1]["kind"] == "checkbox" and fields[1]["button_states"] == [b"Off", b"Yes"]
     assert fields[1]["state"] == b"Off"
     assert fields[2]["kind"] == "radio" and fields[2]["button_caption"] == "l"
@@ -63,6 +64,25 @@ def test_every_widget_is_an_occurrence_with_what_its_field_says():
     assert fields[5]["button_states"] == []
     assert fields[6]["kind"] == "signature"
     assert len(document.fields(1)) == 1
+
+
+def test_a_text_field_says_whether_it_is_set_a_character_a_cell():
+    def field(name, entries):
+        return f"<< /Type /Annot /Subtype /Widget /P 3 0 R /T ({name}) /Rect [50 700 250 720] {entries} >>"
+
+    # The Comb flag (1 << 24) counts with a maximum length, on a field that is not multiline (1 << 12).
+    document = sealwax.Document.from_bytes(build([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>",
+        field("sin", "/FT /Tx /Ff 16777216 /MaxLen 9"),
+        field("plain", "/FT /Tx /MaxLen 9"),
+        field("unbounded", "/FT /Tx /Ff 16777216"),
+        field("lines", "/FT /Tx /Ff 16781312 /MaxLen 9"),
+    ]))
+    assert [(f["name"], f["comb"], f["max_length"]) for f in document.fields()] == [
+        ("sin", True, 9), ("plain", False, 9), ("unbounded", False, None), ("lines", False, 9),
+    ]
 
 
 def test_values_written_read_back_with_button_names_kept_to_the_byte():

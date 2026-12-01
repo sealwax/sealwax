@@ -8,10 +8,12 @@ use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier, Stream};
 use hayro_syntax::page::Resources;
 
 use crate::document::Document;
+pub use crate::form_census::Form;
+use crate::form_census::form;
 use crate::text::decode_text_string;
 
 /// How deep Form XObjects are followed, and how far a field or page tree is walked up or down.
-const MAX_DEPTH: usize = 16;
+pub(crate) const MAX_DEPTH: usize = 16;
 
 const STANDARD_14: [&str; 14] = [
     "Times-Roman",
@@ -76,24 +78,6 @@ pub struct Tagging {
     pub struct_tree: bool,
     /// `/Lang` is present in the catalog.
     pub lang: bool,
-}
-
-/// Interactive form facts.
-#[derive(Debug, Clone, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Form {
-    /// The catalog has an `/AcroForm`.
-    pub acroform: bool,
-    /// Terminal fields.
-    pub fields: usize,
-    /// `/NeedAppearances true`.
-    pub need_appearances: bool,
-    /// An `/XFA` entry is present.
-    pub xfa: bool,
-    /// Signature fields that hold a signature.
-    pub signed_signature_fields: usize,
-    /// Signature fields left empty.
-    pub empty_signature_fields: usize,
 }
 
 /// One distinct font.
@@ -326,53 +310,7 @@ fn font(dict: &Dict<'_>) -> Font {
     }
 }
 
-pub(crate) fn form(acroform: &Dict<'_>) -> Form {
-    let mut form = Form {
-        acroform: true,
-        need_appearances: acroform.get::<bool>(b"NeedAppearances").unwrap_or(false),
-        xfa: acroform.contains_key(b"XFA"),
-        ..Form::default()
-    };
-    if let Some(fields) = acroform.get::<Array<'_>>(b"Fields") {
-        let mut stack: Vec<(Dict<'_>, Option<String>, usize)> =
-            fields.iter::<Dict<'_>>().map(|f| (f, None, 0)).collect();
-        let mut seen = BTreeSet::new();
-        while let Some((field, inherited_type, depth)) = stack.pop() {
-            if let Some(id) = field.obj_id()
-                && !seen.insert(id)
-            {
-                continue;
-            }
-            let field_type = name(&field, b"FT").or(inherited_type);
-            let kids: Vec<Dict<'_>> = field
-                .get::<Array<'_>>(b"Kids")
-                .map(|k| {
-                    k.iter::<Dict<'_>>()
-                        .filter(|kid| kid.contains_key(b"T") || kid.contains_key(b"FT"))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if kids.is_empty() || depth >= MAX_DEPTH {
-                form.fields += 1;
-                if field_type.as_deref() == Some("Sig") {
-                    if field.contains_key(b"V") {
-                        form.signed_signature_fields += 1;
-                    } else {
-                        form.empty_signature_fields += 1;
-                    }
-                }
-            } else {
-                stack.extend(
-                    kids.into_iter()
-                        .map(|kid| (kid, field_type.clone(), depth + 1)),
-                );
-            }
-        }
-    }
-    form
-}
-
-fn name(dict: &Dict<'_>, key: &[u8]) -> Option<String> {
+pub(crate) fn name(dict: &Dict<'_>, key: &[u8]) -> Option<String> {
     dict.get::<Name<'_>>(key)
         .map(|n| String::from_utf8_lossy(n.as_ref()).into_owned())
 }

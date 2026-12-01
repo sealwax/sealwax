@@ -9,7 +9,7 @@
 use sealwax_core::{Dict, Document, ObjId, Object, Rect, Result, decode_text_string};
 
 use crate::flatten::Normal;
-use crate::{default_appearance, flatten, pdf};
+use crate::{default_appearance, draw, flatten, pdf};
 
 /// Field flags (ISO 32000-1, 12.7.3.1, 12.7.4.2, 12.7.4.4).
 const READ_ONLY: i64 = 1;
@@ -87,6 +87,10 @@ pub struct Field {
     pub read_only: bool,
     /// The maximum length of a text field (`/MaxLen`).
     pub max_length: Option<i64>,
+    /// A text field set in as many cells as its maximum length, a character a cell: its `Comb`
+    /// flag, which counts only with a maximum length, on a field that is neither multiline,
+    /// nor a password, nor a file to select.
+    pub comb: bool,
     /// A choice field's options (`/Opt`).
     pub choices: Vec<FieldChoice>,
     /// A combo box that takes text typed beside its options (`Edit`).
@@ -305,6 +309,7 @@ fn occurrence(
     let button_states = button_states(doc, dict, kind)?;
     let button_caption = button_caption(doc, dict, kind)?;
     let font_size = default_appearance::size_of(doc, acro_form, dict)?;
+    let max_length = pdf::inherited(doc, dict, b"MaxLen")?.and_then(|v| v.as_i64());
     Ok(Some(Field {
         name: widget.name,
         label,
@@ -313,19 +318,24 @@ fn occurrence(
         rect,
         crop_box,
         value,
-        state: dict
-            .get(b"AS")
-            .and_then(Object::as_name)
-            .map(<[u8]>::to_vec),
+        state: shown_state(dict),
         required: flags & REQUIRED != 0,
         read_only: flags & READ_ONLY != 0,
-        max_length: pdf::inherited(doc, dict, b"MaxLen")?.and_then(|v| v.as_i64()),
+        max_length,
+        comb: kind == FieldKind::Text && draw::combed(flags, max_length),
         choices,
         editable: kind == FieldKind::ComboBox && flags & EDIT != 0,
         button_states,
         button_caption,
         font_size,
     }))
+}
+
+/// The state the widget of a button shows (`/AS`), its bytes.
+fn shown_state(dict: &Dict) -> Option<Vec<u8>> {
+    dict.get(b"AS")
+        .and_then(Object::as_name)
+        .map(<[u8]>::to_vec)
 }
 
 /// The states of a check box or of a radio button; none for a field of another kind.

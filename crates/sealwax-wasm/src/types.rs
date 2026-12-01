@@ -70,6 +70,8 @@ export interface Field {
   required: boolean;
   readOnly: boolean;
   maxLength: number | null;
+  /** A text field set in as many cells as its maximum length, a character a cell. */
+  comb: boolean;
   /** A combo box that takes text typed beside its options. */
   editable: boolean;
   /** Text, or [export, display] pairs. */
@@ -272,9 +274,21 @@ export interface Metadata {
   encrypted: boolean;
   /** How, as PyMuPDF describes it ("Standard V5 R6 256-bit AES"); null when not encrypted. */
   encryption: string | null;
+  /**
+   * What the issuer allows who opens the document without the owner's password. `flags` is the
+   * `/P` integer, signed, a bit a permission (4 print, 8 modify, 16 copy, 32 annotate and fill
+   * forms, and from revision 3, 256 fill forms though 32 is clear, 512 extract for accessibility,
+   * 1024 assemble, 2048 print in high quality); `revision` is `/R`; `fillForms` says whether
+   * filling its form is allowed. null when the document is not encrypted, and when its
+   * `/Encrypt` dictionary or its `/P` does not read: see `encrypted`.
+   */
+  permissions: { flags: number; revision: number; fillForms: boolean } | null;
   linearized: boolean;
   hasForms: boolean;
+  /** A signature field at least, signed or not. */
   hasSignatures: boolean;
+  /** How many of its signature fields hold a signature; the signatures are not verified. */
+  signedSignatureFields: number;
   /** The part and conformance the XMP claims ("3A"). */
   pdfa: string | null;
   /** The document information's text entries, as written. */

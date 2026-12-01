@@ -12,6 +12,19 @@ use crate::document::Document;
 use crate::errors::{argument, core_error};
 use crate::values::{bytes, count, get, rect, set};
 
+/// The options of a choice field: a text, or an export value and the text shown for it.
+fn choice_array(choices: &[FieldChoice]) -> Array {
+    choices
+        .iter()
+        .map(|choice| match choice {
+            FieldChoice::Single(text) => JsValue::from(text.as_str()),
+            FieldChoice::Pair { export, display } => {
+                Array::of2(&export.as_str().into(), &display.as_str().into()).into()
+            }
+        })
+        .collect()
+}
+
 #[allow(clippy::cast_precision_loss)]
 pub(crate) fn field(field: &sealwax_annots::Field) -> Object {
     let object = Object::new();
@@ -64,17 +77,8 @@ pub(crate) fn field(field: &sealwax_annots::Field) -> Object {
             .max_length
             .map_or(JsValue::NULL, |length| JsValue::from_f64(length as f64)),
     );
-    let choices: Array = field
-        .choices
-        .iter()
-        .map(|choice| match choice {
-            FieldChoice::Single(text) => JsValue::from(text.as_str()),
-            FieldChoice::Pair { export, display } => {
-                Array::of2(&export.as_str().into(), &display.as_str().into()).into()
-            }
-        })
-        .collect();
-    set(&object, "choices", choices);
+    set(&object, "comb", field.comb);
+    set(&object, "choices", choice_array(&field.choices));
     let states: Array = field
         .button_states
         .iter()

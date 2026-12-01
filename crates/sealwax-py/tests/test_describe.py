@@ -35,16 +35,31 @@ def test_metadata_of_an_archive_and_of_a_document_encrypted_without_password():
         "version": "1.7",
         "encrypted": False,
         "encryption": None,
+        "permissions": None,
         "linearized": False,
         "has_forms": False,
         "has_signatures": False,
+        "signed_signature_fields": 0,
         "pdfa": "3A",
         "info": {"Title": "Éte", "CreationDate": "D:20240131120000Z"},
     }
     locked = sealwax.Document.from_bytes(encrypted_form()).metadata()
     assert locked["encrypted"] and locked["has_forms"] and not locked["has_signatures"]
     assert locked["encryption"] == "Standard V1 R2 40-bit RC4"
+    assert locked["permissions"] == {"flags": -4, "revision": 2, "fill_forms": True}
     assert locked["pdfa"] is None and locked["info"] == {}
+
+
+@pytest.mark.parametrize("encryption, revision", [("rc4-128", 3), ("aes-256", 6)])
+def test_an_encrypted_document_says_what_its_issuer_allows(encryption, revision):
+    document = sealwax.Document.new()
+    document.add_page()
+    # Printing and filling forms (4 | 256), printing alone, annotating (32), which lets fill too.
+    for granted, flags, fill_forms in ((4 | 256, -3644, True), (4, -3900, False), (32, -3872, True)):
+        saved = document.save(encryption=encryption, owner_password="owner", permissions=granted)
+        permissions = sealwax.Document.from_bytes(saved).metadata()["permissions"]
+        assert permissions == {"flags": flags, "revision": revision, "fill_forms": fill_forms}
+    assert document.metadata()["permissions"] is None
 
 
 def outlined() -> bytes:

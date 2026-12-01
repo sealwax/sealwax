@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use hayro_syntax::object::{Dict as HayroDict, Stream as HayroStream};
 
-use crate::census::{form, pdfa_claim};
+use crate::census::pdfa_claim;
 use crate::document::Document;
+use crate::form_census::form;
 use crate::object::{Dict, Object};
 use crate::text::decode_text_string;
 
@@ -31,6 +32,10 @@ pub struct Metadata {
     pub has_forms: bool,
     /// Its form has at least one signature field, signed or not.
     pub has_signatures: bool,
+    /// How many of its signature fields hold a signature: their value (`/V`), or the one a
+    /// parent hands down to them, is a signature dictionary. A count of what the form says: the
+    /// signatures are neither listed nor verified here.
+    pub signed_signature_fields: usize,
     /// The PDF/A part and conformance its XMP metadata claims (`pdfaid:part`, then
     /// `pdfaid:conformance`): "3A", "2B", "1" when the conformance is missing.
     pub pdfa: Option<String>,
@@ -55,9 +60,24 @@ pub struct Encryption {
     /// How the streams are encrypted: `RC4`, `AES` (128-bit `AESV2` or 256-bit `AESV3`),
     /// `None` (`Identity`, or a crypt filter that does not encrypt), `Unknown`.
     pub method: String,
+    /// What the issuer allows who opens the document without the owner's password (`/P`), as
+    /// the signed integer of 32 bits it is, however the file writes it. A bit a permission: 4
+    /// print, 8 modify, 16 copy, 32 annotate and fill forms, and from revision 3, 256 fill
+    /// forms though 32 is clear, 512 extract for accessibility, 1024 assemble, 2048 print in
+    /// high quality. `None` when the dictionary gives no number.
+    pub permissions: Option<i32>,
 }
 
 impl Encryption {
+    /// Whether the issuer lets who opens the document without the owner's password fill its
+    /// form: bit 6 (32) in every revision, or bit 9 (256) from revision 3 (ISO 32000-1, table
+    /// 22). `None` without [`permissions`](Self::permissions).
+    #[must_use]
+    pub fn allows_filling_forms(&self) -> Option<bool> {
+        let flags = self.permissions?;
+        Some(flags & 32 != 0 || (self.revision >= 3 && flags & 256 != 0))
+    }
+
     /// As PyMuPDF describes it: `Standard V5 R6 256-bit AES`.
     #[must_use]
     pub fn description(&self) -> String {
@@ -68,51 +88,62 @@ impl Encryption {
     }
 }
 
+/// The name `dict` has at `key`, `resolve` reading what it refers to.
+fn name(dict: &Dict, key: &[u8], resolve: &dyn Fn(&Object) -> Option<Object>) -> Option<String> {
+    let value = dict.get(key).and_then(resolve)?;
+    let name = value.as_name()?;
+    Some(String::from_utf8_lossy(name).into_owned())
+}
+
+/// The integer `dict` has at `key`, `resolve` reading what it refers to.
+fn integer(dict: &Dict, key: &[u8], resolve: &dyn Fn(&Object) -> Option<Object>) -> Option<i64> {
+    dict.get(key).and_then(resolve)?.as_i64()
+}
+
+/// How the streams of an encryption of version `version` are encrypted, and the length its
+/// crypt filter gives its key: from version 4, the crypt filter `/StmF` names, in `/CF`.
+fn stream_method(
+    encrypt: &Dict,
+    version: i64,
+    resolve: &dyn Fn(&Object) -> Option<Object>,
+) -> (&'static str, Option<i64>) {
+    if version < 4 {
+        return ("RC4", None);
+    }
+    let Some(stream_filter) = name(encrypt, b"StmF", resolve).filter(|name| name != "Identity")
+    else {
+        return ("None", None);
+    };
+    let crypt = encrypt.get(b"CF").and_then(resolve).and_then(|filters| {
+        filters
+            .as_dict()
+            .and_then(|filters| filters.get(stream_filter.as_bytes()))
+            .and_then(resolve)
+    });
+    let crypt = crypt.as_ref().and_then(Object::as_dict);
+    let method = match crypt
+        .and_then(|crypt| name(crypt, b"CFM", resolve))
+        .as_deref()
+    {
+        Some("V2") => "RC4",
+        Some("AESV2") => "AESV2",
+        Some("AESV3") => "AESV3",
+        Some("None") => "None",
+        _ => "Unknown",
+    };
+    let length = crypt.and_then(|crypt| integer(crypt, b"Length", resolve));
+    (method, length)
+}
+
 /// The encryption `/Encrypt` dictionary `encrypt` describes, `resolve` reading what it refers
 /// to. As PyMuPDF describes it: from 1.27.2, on documents it encrypted, and some it encrypted
 /// then changed.
 fn encryption(encrypt: &Dict, resolve: &dyn Fn(&Object) -> Option<Object>) -> Encryption {
-    let name = |dict: &Dict, key: &[u8]| {
-        dict.get(key).and_then(resolve).and_then(|value| {
-            value
-                .as_name()
-                .map(|name| String::from_utf8_lossy(name).into_owned())
-        })
-    };
-    let integer = |dict: &Dict, key: &[u8]| {
-        dict.get(key)
-            .and_then(resolve)
-            .and_then(|value| value.as_i64())
-    };
-    let version = integer(encrypt, b"V").unwrap_or(0);
-    // From version 4, streams are encrypted by the crypt filter `/StmF` names, in `/CF`.
-    let (method, filter_length) = if version >= 4 {
-        match name(encrypt, b"StmF").as_deref() {
-            None | Some("Identity") => ("None", None),
-            Some(stream_filter) => {
-                let crypt = encrypt.get(b"CF").and_then(resolve).and_then(|filters| {
-                    filters
-                        .as_dict()
-                        .and_then(|filters| filters.get(stream_filter.as_bytes()))
-                        .and_then(resolve)
-                });
-                let crypt = crypt.as_ref().and_then(Object::as_dict);
-                let method = match crypt.and_then(|crypt| name(crypt, b"CFM")).as_deref() {
-                    Some("V2") => "RC4",
-                    Some("AESV2") => "AESV2",
-                    Some("AESV3") => "AESV3",
-                    Some("None") => "None",
-                    _ => "Unknown",
-                };
-                (method, crypt.and_then(|crypt| integer(crypt, b"Length")))
-            }
-        }
-    } else {
-        ("RC4", None)
-    };
+    let version = integer(encrypt, b"V", resolve).unwrap_or(0);
+    let (method, filter_length) = stream_method(encrypt, version, resolve);
     // A crypt filter's length is in bytes, though some write bits.
     let filter_bits = filter_length.map(|length| if length <= 32 { length * 8 } else { length });
-    let length = integer(encrypt, b"Length");
+    let length = integer(encrypt, b"Length", resolve);
     let key_bits = match method {
         "AESV3" => 256,
         "AESV2" => 128,
@@ -123,16 +154,33 @@ fn encryption(encrypt: &Dict, resolve: &dyn Fn(&Object) -> Option<Object>) -> En
             .unwrap_or(if version >= 4 { 128 } else { 40 }),
     };
     Encryption {
-        filter: name(encrypt, b"Filter").unwrap_or_default(),
+        filter: name(encrypt, b"Filter", resolve).unwrap_or_default(),
         version,
-        revision: integer(encrypt, b"R").unwrap_or(0),
+        revision: integer(encrypt, b"R", resolve).unwrap_or(0),
         key_bits: u32::try_from(key_bits).unwrap_or(0),
         method: match method {
             "AESV2" | "AESV3" => "AES",
             other => other,
         }
         .to_owned(),
+        permissions: encrypt
+            .get(b"P")
+            .and_then(resolve)
+            .and_then(permission_bits),
     }
+}
+
+/// `/P` as the signed integer of 32 bits it is: the low 32 bits of the number the file gives,
+/// which some writers write unsigned, wider, or as a real number. A reader deciphering the
+/// document takes the same bits.
+fn permission_bits(value: Object) -> Option<i32> {
+    #[allow(clippy::cast_possible_truncation)]
+    let number = value.as_i64().or_else(|| {
+        let real = value.as_f64().filter(|real| real.fract() == 0.0)?;
+        (real.abs() < 9.0e15).then_some(real as i64)
+    })?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((number as u32).cast_signed())
 }
 
 impl Document {
@@ -173,31 +221,40 @@ impl Document {
                 metadata.has_forms = form.fields > 0;
                 metadata.has_signatures =
                     form.signed_signature_fields + form.empty_signature_fields > 0;
+                metadata.signed_signature_fields = form.signed_signature_fields;
             }
             metadata.pdfa = catalog
                 .get::<HayroStream<'_>>(b"Metadata")
                 .filter(|stream| self.limits().check_stream(stream).is_ok())
                 .and_then(|stream| stream.decoded().ok().and_then(|xmp| pdfa_claim(&xmp)));
         }
-        if let Some(info) = self.info_id()
-            && let Ok(Some(Object::Dict(info))) = self.object_without_data(info)
-        {
-            for (key, value) in info.iter() {
-                let value = match value {
-                    Object::Ref(id) => self.object_without_data(*id).ok().flatten(),
-                    other => Some(other.clone()),
-                };
-                let text = match &value {
-                    Some(Object::String(bytes)) => decode_text_string(bytes),
-                    Some(Object::Name(name)) => String::from_utf8_lossy(name.as_bytes()).into(),
-                    _ => continue,
-                };
-                metadata
-                    .info
-                    .insert(String::from_utf8_lossy(key.as_bytes()).into_owned(), text);
-            }
-        }
+        // After the catalog: the first read that fails repairs the cross-reference of a damaged
+        // file, and what is read after it can differ from what was read before.
+        metadata.info = self.info();
         metadata
+    }
+
+    /// The text entries of the document information dictionary, decoded.
+    fn info(&self) -> BTreeMap<String, String> {
+        let mut entries = BTreeMap::new();
+        let Some(Ok(Some(Object::Dict(info)))) =
+            self.info_id().map(|id| self.object_without_data(id))
+        else {
+            return entries;
+        };
+        for (key, value) in info.iter() {
+            let value = match value {
+                Object::Ref(id) => self.object_without_data(*id).ok().flatten(),
+                other => Some(other.clone()),
+            };
+            let text = match &value {
+                Some(Object::String(bytes)) => decode_text_string(bytes),
+                Some(Object::Name(name)) => String::from_utf8_lossy(name.as_bytes()).into(),
+                _ => continue,
+            };
+            entries.insert(String::from_utf8_lossy(key.as_bytes()).into_owned(), text);
+        }
+        entries
     }
 }
 
@@ -245,6 +302,52 @@ mod tests {
 
     fn described(encrypt: &Dict) -> String {
         encryption(encrypt, &|value: &Object| Some(value.clone())).description()
+    }
+
+    /// What a dictionary of revision `revision` whose `/P` is `written` is described as.
+    fn allowing(revision: i64, written: Option<Object>) -> super::Encryption {
+        let mut encrypt = Dict::new();
+        encrypt.insert("Filter", Name::from("Standard"));
+        encrypt.insert("V", 2);
+        encrypt.insert("R", revision);
+        if let Some(written) = written {
+            encrypt.insert("P", written);
+        }
+        encryption(&encrypt, &|value: &Object| Some(value.clone()))
+    }
+
+    #[test]
+    fn permissions_are_a_signed_integer_of_32_bits_however_they_are_written() {
+        let read = |written: Object| allowing(3, Some(written)).permissions;
+        assert_eq!(read(Object::Integer(-3904)), Some(-3904));
+        // The same bits written unsigned, wider than 32 bits, and as a real number.
+        assert_eq!(read(Object::Integer(4_294_963_392)), Some(-3904));
+        assert_eq!(read(Object::Integer(8_589_930_688)), Some(-3904));
+        assert_eq!(read(Object::Real(-3904.0)), Some(-3904));
+        assert_eq!(read(Object::Real(-3904.5)), None);
+        assert_eq!(read(Object::String(b"-3904".to_vec())), None);
+        assert_eq!(allowing(3, None).permissions, None);
+    }
+
+    #[test]
+    fn filling_forms_is_allowed_by_one_of_two_bits() {
+        // Every reserved bit set, as writers do, and the permissions named.
+        let granted = |revision: i64, bits: i64| {
+            let written = Object::Integer(-3904 | bits);
+            allowing(revision, Some(written)).allows_filling_forms()
+        };
+        assert_eq!(granted(3, 0), Some(false));
+        assert_eq!(granted(3, 4), Some(false), "printing alone");
+        assert_eq!(granted(3, 32), Some(true), "annotating and filling");
+        assert_eq!(
+            granted(3, 256),
+            Some(true),
+            "filling, though not annotating"
+        );
+        // Bit 9 means nothing before revision 3.
+        assert_eq!(granted(2, 256), Some(false));
+        assert_eq!(granted(2, 32), Some(true));
+        assert_eq!(allowing(3, None).allows_filling_forms(), None);
     }
 
     #[test]

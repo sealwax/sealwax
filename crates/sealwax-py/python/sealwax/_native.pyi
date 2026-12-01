@@ -64,6 +64,7 @@ class Field(TypedDict):
     required: bool
     read_only: bool
     max_length: int | None
+    comb: bool
     editable: bool
     choices: list[str | tuple[str, str]]
     button_states: list[bytes]
@@ -150,13 +151,20 @@ class Link(TypedDict):
     file: str | None
     name: str | None
 
+class Permissions(TypedDict):
+    flags: int
+    revision: int
+    fill_forms: bool
+
 class Metadata(TypedDict):
     version: str
     encrypted: bool
     encryption: str | None
+    permissions: Permissions | None
     linearized: bool
     has_forms: bool
     has_signatures: bool
+    signed_signature_fields: int
     pdfa: str | None
     info: dict[str, str]
 
