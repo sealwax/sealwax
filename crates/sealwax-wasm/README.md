@@ -119,7 +119,9 @@ const text = doc.glyphs(pageIndex).map((g) => g.text ?? "").join("");
 
 `words(pageIndex)` returns words with their boxes and zero-based block, line and
 word indices. `textBlocks(pageIndex)` returns the same words grouped into lines
-and blocks. `search(pageIndex, needle)` returns an array per occurrence, with
+and blocks, a line starting at a wide blank (a cell of a table row is a line).
+`textLines(pageIndex)` returns the lines as a reader sees them, a row on one
+line. `search(pageIndex, needle)` returns an array per occurrence, with
 one quad per matched line. Its four points are top-left, top-right, bottom-left
 and bottom-right relative to the writing direction. All three methods accept a
 final boolean to include annotation appearances (default `false`). They read the current

@@ -31,9 +31,11 @@ pdf, report = sealwax.isolated(sealwax.docx_to_pdf, docx, timeout=60, memory=2 <
 Licensed under MIT OR Apache-2.0, at your option.
 
 
-`Document.words`, `Document.text_blocks` and `Document.search` read the current page,
-including pending edits. They omit character boxes outside the page crop or the bounding
-boxes of active clipping paths, including form and annotation appearance boxes.
+`Document.words`, `Document.text_blocks`, `Document.text_lines` and `Document.search` read the
+current page, including pending edits. They omit character boxes outside the page crop or the
+bounding boxes of active clipping paths, including form and annotation appearance boxes.
+`text_blocks` starts a line at a wide blank (a cell of a table row is a line); `text_lines`
+gives the lines as a reader sees them, a row on one line.
 Invisible OCR text inside these bounds remains searchable.
 
 `sign`, `verify_signatures`, `add_document_timestamp` and `add_validation_data` accept

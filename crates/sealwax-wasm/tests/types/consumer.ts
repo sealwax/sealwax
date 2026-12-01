@@ -15,6 +15,7 @@ import init, {
   type Glyph,
   type Word,
   type TextBlock,
+  type TextLine,
   type TextQuad,
   type Link,
   type Attachment,
@@ -50,6 +51,7 @@ export async function use(bytes: Uint8Array): Promise<number> {
   const glyphs: Glyph[] = doc.glyphs(0);
   const words: Word[] = doc.words(0, true);
   const blocks: TextBlock[] = doc.textBlocks(0);
+  const lines: TextLine[] = doc.textLines(0, false);
   const hits: TextQuad[][] = doc.search(0, "Date");
   const text = glyphs.map((g) => g.text ?? "").join("") + (glyphs[0]?.ink?.[0] ?? 0);
   const applied: Applied = doc.applyXfdf("<xfdf/>", { flatten: false, removeAnnotations: true });
@@ -72,6 +74,6 @@ export async function use(bytes: Uint8Array): Promise<number> {
   return (
     merged.length + fields.length + (page?.width ?? 0) + changed.length + xfdf.length + boxes.length + text.length +
     (firstPage ?? 0) + (labels?.length ?? 0) + (picture?.image.length ?? 0) + (first?.length ?? 0) +
-    words.length + blocks.length + hits.length + sizes.length
+    words.length + blocks.length + lines.length + hits.length + sizes.length
   );
 }
