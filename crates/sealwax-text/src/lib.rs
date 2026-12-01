@@ -1,6 +1,7 @@
 //! Extract page text in PDF content order. [`glyphs`] reports individual painted glyphs,
 //! [`words`] and [`text_blocks`] group the visible page area into a reading sequence,
-//! and [`search`] returns oriented highlights in default PDF user space.
+//! [`text_lines`] gives its lines as a reader sees them, and [`search`] returns oriented
+//! highlights in default PDF user space.
 //!
 //! PDF/A levels a and u require that every glyph drawn maps to Unicode (ISO 19005-3, clause
 //! 6.2.11.7.2), and that a glyph mapped to the Private Use Area is covered by an `/ActualText`
@@ -22,6 +23,7 @@ mod glyphs;
 mod images;
 mod index;
 mod layout;
+mod lines;
 mod metrics;
 mod redact;
 mod scan;
@@ -33,6 +35,7 @@ pub use glyphs::{TextGlyph, glyphs};
 pub use images::{ExtractedImage, ImageFormat, PageImage, extract_image, images};
 pub use index::TextQuad;
 pub use layout::{TextBlock, TextLine, Word, search, text_blocks, words};
+pub use lines::text_lines;
 pub use redact::{ImageRedaction, PathRedaction, RedactOptions, Redacted, redact};
 
 use std::collections::{BTreeSet, HashMap, HashSet};

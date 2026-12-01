@@ -10,7 +10,8 @@
 use libfuzzer_sys::fuzz_target;
 use sealwax_core::{Document, OpenOptions, Rect, SaveOptions};
 use sealwax_text::{
-    RedactOptions, extract_image, glyphs, images, redact, search, text_blocks, text_census, words,
+    RedactOptions, extract_image, glyphs, images, redact, search, text_blocks, text_census,
+    text_lines, words,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -35,6 +36,10 @@ fuzz_target!(|data: &[u8]| {
                         .flat_map(|line| &line.words)
                         .eq(&words)
                 );
+            }
+            // The lines a reader sees hold the same words, in the same order.
+            if let Ok(lines) = text_lines(&document, page, true) {
+                assert!(lines.iter().flat_map(|line| &line.words).eq(&words));
             }
         }
         if let Ok(pictures) = images(&document, page) {

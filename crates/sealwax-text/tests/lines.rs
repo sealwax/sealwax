@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use sealwax_core::{Document, OpenOptions};
-use sealwax_text::{search, text_blocks, words};
+use sealwax_text::{search, text_blocks, text_lines, words};
 
 /// One page of 600 by 800 points drawing `content`, with /F1 Courier: each of its glyphs
 /// advances by 0.6 em.
@@ -49,6 +49,18 @@ fn block_lines(doc: &Document) -> Vec<String> {
         .unwrap()
         .into_iter()
         .flat_map(|block| block.lines)
+        .map(|line| {
+            let words: Vec<&str> = line.words.iter().map(|word| word.text.as_str()).collect();
+            words.join(" ")
+        })
+        .collect()
+}
+
+/// The lines `text_lines` reads, each as its words joined by a space.
+fn visual_lines(doc: &Document) -> Vec<String> {
+    text_lines(doc, 0, false)
+        .unwrap()
+        .into_iter()
         .map(|line| {
             let words: Vec<&str> = line.words.iter().map(|word| word.text.as_str()).collect();
             words.join(" ")
@@ -104,4 +116,75 @@ fn what_does_not_follow_on_the_line_still_starts_another() {
          1 0 0 1 50 692 Tm (dessous) Tj ET",
     );
     assert_eq!(block_lines(&doc), ["gauche", "droite", "dessous"]);
+}
+
+#[test]
+fn the_cells_of_a_row_are_one_visual_line() {
+    let doc = page(
+        "BT /F1 10 Tf 1 0 0 1 50 700 Tm (Dossier client) Tj 1 0 0 1 400 700 Tm (7 ans) Tj \
+         1 0 0 1 50 684 Tm (Registre) Tj 1 0 0 1 400 684 Tm (5 ans) Tj ET",
+    );
+    assert_eq!(
+        block_lines(&doc),
+        ["Dossier client", "7 ans", "Registre", "5 ans"]
+    );
+    assert_eq!(
+        visual_lines(&doc),
+        ["Dossier client 7 ans", "Registre 5 ans"]
+    );
+    let lines = text_lines(&doc, 0, false).unwrap();
+    // The line covers both cells, and a word says where `text_blocks` has it.
+    assert!((lines[0].bbox[0] - 50.0).abs() < 0.01 && (lines[0].bbox[2] - 430.0).abs() < 0.01);
+    let ans = &lines[0].words[3];
+    assert_eq!((ans.text.as_str(), ans.line, ans.word), ("ans", 1, 1));
+}
+
+#[test]
+fn a_value_set_lower_at_the_right_of_its_label_is_on_its_line() {
+    // The value's baseline is 0.46 em under the label's, as a taller line box sets it.
+    let doc = page(
+        "BT /F1 11 Tf 1 0 0 1 60 720 Tm (Lieu,) Tj 1 0 0 1 390 714.94 Tm (le 1) Tj 5.28 Ts (er) Tj \
+         0 Ts ( jour) Tj ET",
+    );
+    assert_eq!(block_lines(&doc), ["Lieu,", "le 1er jour"]);
+    assert_eq!(visual_lines(&doc), ["Lieu, le 1er jour"]);
+}
+
+#[test]
+fn the_words_of_a_justified_line_set_far_apart_are_one_visual_line() {
+    let doc = page(
+        "BT /F1 10 Tf 1 0 0 1 50 700 Tm (afin) Tj 1 0 0 1 110 700 Tm (de garder) Tj \
+         1 0 0 1 200 700 Tm (la) Tj 1 0 0 1 50 688 Tm (fin du texte.) Tj ET",
+    );
+    assert_eq!(
+        block_lines(&doc),
+        ["afin", "de garder", "la", "fin du texte."]
+    );
+    assert_eq!(visual_lines(&doc), ["afin de garder la", "fin du texte."]);
+}
+
+#[test]
+fn two_columns_of_prose_stay_apart_the_first_one_first() {
+    let doc = page(
+        "BT /F1 10 Tf 1 0 0 1 50 700 Tm (gauche un) Tj 1 0 0 1 50 688 Tm (gauche deux) Tj \
+         1 0 0 1 320 700 Tm (droite un) Tj 1 0 0 1 320 688 Tm (droite deux) Tj ET",
+    );
+    assert_eq!(
+        visual_lines(&doc),
+        ["gauche un", "gauche deux", "droite un", "droite deux"]
+    );
+}
+
+#[test]
+fn a_line_drawn_back_over_another_or_turned_is_not_joined() {
+    // The same place twice, as a bold made of two strokes, then a line written upward.
+    let doc = page(
+        "BT /F1 10 Tf 1 0 0 1 50 700 Tm (gras) Tj 1 0 0 1 50.3 700 Tm (gras) Tj \
+         0 1 -1 0 300 700 Tm (monte) Tj ET",
+    );
+    assert_eq!(visual_lines(&doc), ["gras", "gras", "monte"]);
+    assert!(
+        text_lines(&doc, 1, false).is_err(),
+        "a page the document lacks"
+    );
 }
