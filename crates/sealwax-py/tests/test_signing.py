@@ -66,6 +66,18 @@ def test_a_certification_then_an_approval_append_revisions():
         sealwax.sign(approved.pdf, signer, field="Again", certify=True)
 
 
+def test_a_blank_form_with_an_empty_signature_field_is_not_signed_until_it_is():
+    blank = sealwax.Document.from_bytes(text_page())
+    blank.add_field("Client", "signature", 0, (80, 200, 300, 260))
+    form = blank.save()
+    metadata = sealwax.Document.from_bytes(form).metadata()
+    assert (metadata["has_signatures"], metadata["signed_signature_fields"]) == (True, 0)
+    signed = sealwax.sign(form, KeySigner(), field="Advisor").pdf
+    metadata = sealwax.Document.from_bytes(signed).metadata()
+    assert (metadata["has_signatures"], metadata["signed_signature_fields"]) == (True, 1)
+    assert len(sealwax.verify_signatures(signed)) == 1
+
+
 def test_what_the_signer_raises_is_raised_as_is():
     class Failing(KeySigner):
         def sign_digest(self, digest: bytes) -> bytes:

@@ -51,7 +51,7 @@ function form() {
     "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /DA (/Helv 0 Tf 0 g) >> >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] /Contents 6 0 R >>",
-    "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Ff 16777216 /MaxLen 12 /Rect [100 700 300 720] /P 3 0 R /F 4 >>",
+    "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [100 700 300 720] /P 3 0 R /F 4 >>",
     "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /Rect [100 650 112 662] /P 3 0 R /F 4 " +
       "/AP << /N << /Yes 7 0 R /Off 7 0 R >> >> /AS /Off >>",
     stream("0 0 m 100 100 l S"),
@@ -91,7 +91,7 @@ test("fields are read, filled and read back", () => {
     ],
   );
   assert.deepEqual(fields[1].buttonStates, [new TextEncoder().encode("Off"), new TextEncoder().encode("Yes")]);
-  assert.deepEqual(fields.map((f) => [f.comb, f.maxLength]), [[true, 12], [false, null]]);
+  assert.deepEqual(fields.map((f) => f.comb), [false, false]);
   const filled = doc.fillFields({ name: "Élodie", agree: new TextEncoder().encode("Yes"), nobody: "x" });
   assert.deepEqual(filled, {
     occurrences: 2,
@@ -291,6 +291,24 @@ test("fields are created and a name taken is refused with its own error", () => 
   assert.deepEqual(reopened.fields().map((f) => f.fontSize), [0, 0, 12]);
 });
 
+test("a text field says whether it is set a character a cell", () => {
+  const field = (name, entries) =>
+    `<< /Type /Annot /Subtype /Widget /P 3 0 R /T (${name}) /Rect [50 700 250 720] ${entries} >>`;
+  // The Comb flag (1 << 24) counts with a maximum length, on a field that is not multiline (1 << 12).
+  const doc = Document.fromBytes(build([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R] >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>",
+    field("sin", "/FT /Tx /Ff 16777216 /MaxLen 9"),
+    field("plain", "/FT /Tx /MaxLen 9"),
+    field("unbounded", "/FT /Tx /Ff 16777216"),
+    field("lines", "/FT /Tx /Ff 16781312 /MaxLen 9"),
+  ]));
+  assert.deepEqual(doc.fields().map((f) => [f.name, f.comb, f.maxLength]), [
+    ["sin", true, 9], ["plain", false, 9], ["unbounded", false, null], ["lines", false, 9],
+  ]);
+});
+
 test("a document says how many of its signature fields are signed", () => {
   const widget = "/Type /Annot /Subtype /Widget /Rect [0 0 0 0] /P 3 0 R";
   const signed = build([
@@ -312,9 +330,8 @@ test("a document protected by its owner says what it allows", () => {
   );
   const metadata = Document.fromBytes(protectedByOwner).metadata();
   assert.equal(metadata.encrypted, true);
-  // Printing alone: no bit 256, the one that allows filling forms.
-  assert.deepEqual(metadata.permissions, { flags: -3900, revision: 4 });
-  assert.equal(metadata.permissions.flags & 256, 0);
+  // Printing alone: neither of the two bits that allow filling a form.
+  assert.deepEqual(metadata.permissions, { flags: -3900, revision: 4, fillForms: false });
 });
 
 test("a field is given another widget, on another page, one value for both", () => {

@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use hayro_syntax::object::{Dict as HayroDict, Stream as HayroStream};
 
-use crate::census::{form, pdfa_claim};
+use crate::census::pdfa_claim;
 use crate::document::Document;
+use crate::form_census::form;
 use crate::object::{Dict, Object};
 use crate::text::decode_text_string;
 
@@ -31,8 +32,9 @@ pub struct Metadata {
     pub has_forms: bool,
     /// Its form has at least one signature field, signed or not.
     pub has_signatures: bool,
-    /// How many of its signature fields hold a signature: their value (`/V`), or a parent's, is
-    /// a signature dictionary. The signatures are not verified.
+    /// How many of its signature fields hold a signature: their value (`/V`), or the one a
+    /// parent hands down to them, is a signature dictionary. A count of what the form says: the
+    /// signatures are neither listed nor verified here.
     pub signed_signature_fields: usize,
     /// The PDF/A part and conformance its XMP metadata claims (`pdfaid:part`, then
     /// `pdfaid:conformance`): "3A", "2B", "1" when the conformance is missing.
@@ -59,13 +61,23 @@ pub struct Encryption {
     /// `None` (`Identity`, or a crypt filter that does not encrypt), `Unknown`.
     pub method: String,
     /// What the issuer allows who opens the document without the owner's password (`/P`), as
-    /// the signed 32-bit integer it is, a bit a permission: 4 print, 8 modify, 16 copy, 32
-    /// annotate, and from revision 3, 256 fill forms, 512 extract for accessibility, 1024
-    /// assemble, 2048 print in high quality. `None` when the dictionary gives none.
+    /// the signed integer of 32 bits it is, however the file writes it. A bit a permission: 4
+    /// print, 8 modify, 16 copy, 32 annotate and fill forms, and from revision 3, 256 fill
+    /// forms though 32 is clear, 512 extract for accessibility, 1024 assemble, 2048 print in
+    /// high quality. `None` when the dictionary gives no number.
     pub permissions: Option<i32>,
 }
 
 impl Encryption {
+    /// Whether the issuer lets who opens the document without the owner's password fill its
+    /// form: bit 6 (32) in every revision, or bit 9 (256) from revision 3 (ISO 32000-1, table
+    /// 22). `None` without [`permissions`](Self::permissions).
+    #[must_use]
+    pub fn allows_filling_forms(&self) -> Option<bool> {
+        let flags = self.permissions?;
+        Some(flags & 32 != 0 || (self.revision >= 3 && flags & 256 != 0))
+    }
+
     /// As PyMuPDF describes it: `Standard V5 R6 256-bit AES`.
     #[must_use]
     pub fn description(&self) -> String {
@@ -151,15 +163,24 @@ fn encryption(encrypt: &Dict, resolve: &dyn Fn(&Object) -> Option<Object>) -> En
             other => other,
         }
         .to_owned(),
-        permissions: integer(encrypt, b"P", resolve).and_then(signed_32),
+        permissions: encrypt
+            .get(b"P")
+            .and_then(resolve)
+            .and_then(permission_bits),
     }
 }
 
-/// `value` as the signed integer of 32 bits `/P` is, which some writers give unsigned.
-fn signed_32(value: i64) -> Option<i32> {
-    i32::try_from(value)
-        .ok()
-        .or_else(|| u32::try_from(value).ok().map(u32::cast_signed))
+/// `/P` as the signed integer of 32 bits it is: the low 32 bits of the number the file gives,
+/// which some writers write unsigned, wider, or as a real number. A reader deciphering the
+/// document takes the same bits.
+fn permission_bits(value: Object) -> Option<i32> {
+    #[allow(clippy::cast_possible_truncation)]
+    let number = value.as_i64().or_else(|| {
+        let real = value.as_f64().filter(|real| real.fract() == 0.0)?;
+        (real.abs() < 9.0e15).then_some(real as i64)
+    })?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((number as u32).cast_signed())
 }
 
 impl Document {
@@ -192,7 +213,6 @@ impl Document {
             encrypted: self.is_encrypted(),
             encryption,
             linearized: linearized(self.data()),
-            info: self.info(),
             ..Metadata::default()
         };
         if let Some(catalog) = pdf.xref().get::<HayroDict<'_>>(pdf.xref().root_id()) {
@@ -208,6 +228,9 @@ impl Document {
                 .filter(|stream| self.limits().check_stream(stream).is_ok())
                 .and_then(|stream| stream.decoded().ok().and_then(|xmp| pdfa_claim(&xmp)));
         }
+        // After the catalog: the first read that fails repairs the cross-reference of a damaged
+        // file, and what is read after it can differ from what was read before.
+        metadata.info = self.info();
         metadata
     }
 
@@ -281,23 +304,50 @@ mod tests {
         encryption(encrypt, &|value: &Object| Some(value.clone())).description()
     }
 
+    /// What a dictionary of revision `revision` whose `/P` is `written` is described as.
+    fn allowing(revision: i64, written: Option<Object>) -> super::Encryption {
+        let mut encrypt = Dict::new();
+        encrypt.insert("Filter", Name::from("Standard"));
+        encrypt.insert("V", 2);
+        encrypt.insert("R", revision);
+        if let Some(written) = written {
+            encrypt.insert("P", written);
+        }
+        encryption(&encrypt, &|value: &Object| Some(value.clone()))
+    }
+
     #[test]
     fn permissions_are_a_signed_integer_of_32_bits_however_they_are_written() {
-        let allowed = |written: Option<i64>| {
-            let mut encrypt = Dict::new();
-            encrypt.insert("Filter", Name::from("Standard"));
-            encrypt.insert("V", 2);
-            encrypt.insert("R", 3);
-            if let Some(written) = written {
-                encrypt.insert("P", written);
-            }
-            encryption(&encrypt, &|value: &Object| Some(value.clone())).permissions
+        let read = |written: Object| allowing(3, Some(written)).permissions;
+        assert_eq!(read(Object::Integer(-3904)), Some(-3904));
+        // The same bits written unsigned, wider than 32 bits, and as a real number.
+        assert_eq!(read(Object::Integer(4_294_963_392)), Some(-3904));
+        assert_eq!(read(Object::Integer(8_589_930_688)), Some(-3904));
+        assert_eq!(read(Object::Real(-3904.0)), Some(-3904));
+        assert_eq!(read(Object::Real(-3904.5)), None);
+        assert_eq!(read(Object::String(b"-3904".to_vec())), None);
+        assert_eq!(allowing(3, None).permissions, None);
+    }
+
+    #[test]
+    fn filling_forms_is_allowed_by_one_of_two_bits() {
+        // Every reserved bit set, as writers do, and the permissions named.
+        let granted = |revision: i64, bits: i64| {
+            let written = Object::Integer(-3904 | bits);
+            allowing(revision, Some(written)).allows_filling_forms()
         };
-        assert_eq!(allowed(Some(-3904)), Some(-3904));
-        // The same bits, written unsigned as some writers do.
-        assert_eq!(allowed(Some(4_294_963_392)), Some(-3904));
-        assert_eq!(allowed(Some(1 << 40)), None);
-        assert_eq!(allowed(None), None);
+        assert_eq!(granted(3, 0), Some(false));
+        assert_eq!(granted(3, 4), Some(false), "printing alone");
+        assert_eq!(granted(3, 32), Some(true), "annotating and filling");
+        assert_eq!(
+            granted(3, 256),
+            Some(true),
+            "filling, though not annotating"
+        );
+        // Bit 9 means nothing before revision 3.
+        assert_eq!(granted(2, 256), Some(false));
+        assert_eq!(granted(2, 32), Some(true));
+        assert_eq!(allowing(3, None).allows_filling_forms(), None);
     }
 
     #[test]

@@ -154,6 +154,7 @@ class Link(TypedDict):
 class Permissions(TypedDict):
     flags: int
     revision: int
+    fill_forms: bool
 
 class Metadata(TypedDict):
     version: str

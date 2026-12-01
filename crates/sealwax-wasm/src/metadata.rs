@@ -7,6 +7,16 @@ use crate::document::Document;
 use crate::errors::core_error;
 use crate::values::{count, rect, set};
 
+/// What an encryption allows, as `metadata()` gives it: None when it gives no permissions.
+fn permissions(encryption: &sealwax_core::Encryption) -> Option<JsValue> {
+    let allowed = Object::new();
+    set(&allowed, "flags", encryption.permissions?);
+    #[allow(clippy::cast_precision_loss)]
+    set(&allowed, "revision", encryption.revision as f64);
+    set(&allowed, "fillForms", encryption.allows_filling_forms()?);
+    Some(JsValue::from(allowed))
+}
+
 #[wasm_bindgen]
 impl Document {
     /// What the document says about itself, never failing.
@@ -25,22 +35,13 @@ impl Document {
                 .as_ref()
                 .map_or(JsValue::NULL, |e| JsValue::from(e.description())),
         );
-        let permissions = metadata.encryption.as_ref().and_then(|encryption| {
-            let allowed = Object::new();
-            set(&allowed, "flags", encryption.permissions?);
-            #[allow(clippy::cast_precision_loss)]
-            set(&allowed, "revision", encryption.revision as f64);
-            Some(JsValue::from(allowed))
-        });
-        set(&object, "permissions", permissions.unwrap_or(JsValue::NULL));
+        let allowed = metadata.encryption.as_ref().and_then(permissions);
+        set(&object, "permissions", allowed.unwrap_or(JsValue::NULL));
         set(&object, "linearized", metadata.linearized);
         set(&object, "hasForms", metadata.has_forms);
         set(&object, "hasSignatures", metadata.has_signatures);
-        set(
-            &object,
-            "signedSignatureFields",
-            crate::values::count(metadata.signed_signature_fields),
-        );
+        let signed = count(metadata.signed_signature_fields);
+        set(&object, "signedSignatureFields", signed);
         set(
             &object,
             "pdfa",

@@ -164,7 +164,6 @@ fn metadata_reads_the_claims_the_form_and_the_information_as_written() {
     assert_eq!(metadata.version, "1.7");
     assert!(!metadata.encrypted && !metadata.linearized);
     assert!(metadata.has_forms && metadata.has_signatures);
-    assert_eq!(metadata.signed_signature_fields, 0, "the field is empty");
     assert_eq!(metadata.pdfa.as_deref(), Some("3A"));
     let info: Vec<(&str, &str)> = metadata
         .info
@@ -183,50 +182,51 @@ fn metadata_reads_the_claims_the_form_and_the_information_as_written() {
     );
 }
 
-#[test]
-fn a_signature_field_is_signed_when_it_or_a_parent_holds_a_signature() {
-    let widget = "/Type /Annot /Subtype /Widget /Rect [0 0 0 0] /P 3 0 R";
-    let objects = [
-        (
-            1,
-            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R 11 0 R 12 0 R 14 0 R \
-             15 0 R] /SigFlags 3 >> >>"
-                .to_owned(),
-        ),
-        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
-        (
-            3,
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
-        ),
-        // Empty, then signed.
-        (10, format!("<< {widget} /FT /Sig /T (empty) >>")),
-        (11, format!("<< {widget} /FT /Sig /T (signed) /V 20 0 R >>")),
-        // The type and the signature on a parent are its child's.
-        (
-            12,
-            "<< /FT /Sig /T (group) /V 20 0 R /Kids [13 0 R] >>".to_owned(),
-        ),
-        (13, format!("<< {widget} /T (child) /Parent 12 0 R >>")),
-        // A value that is no signature dictionary, and a text field's value, sign nothing.
-        (
-            14,
-            format!("<< {widget} /FT /Sig /T (text) /V (not a signature) >>"),
-        ),
-        (15, format!("<< {widget} /FT /Tx /T (name) /V (Ada) >>")),
+/// How many signature fields a form of the `fields` given (object number, dictionary) says are
+/// signed, and whether it has any; object 20 is a signature dictionary.
+fn signed(top: &str, fields: &[(u32, &str)]) -> (usize, bool) {
+    let catalog = format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{top}] >> >>");
+    let mut objects = vec![
+        (1, catalog.as_str()),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>"),
         (
             20,
-            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
-             /ByteRange [0 0 0 0] /Contents <00> >>"
-                .to_owned(),
+            "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 0 0 0] /Contents <00> >>",
         ),
     ];
-    let objects: Vec<(u32, &str)> = objects
-        .iter()
-        .map(|(n, body)| (*n, body.as_str()))
-        .collect();
+    objects.extend_from_slice(fields);
     let metadata = open(common::pdf(&objects, false)).metadata();
-    assert!(metadata.has_forms && metadata.has_signatures);
-    assert_eq!(metadata.signed_signature_fields, 2);
+    (metadata.signed_signature_fields, metadata.has_signatures)
+}
+
+#[test]
+fn a_signature_field_is_signed_when_its_value_is_a_signature() {
+    let widget = "/Type /Annot /Subtype /Widget /Rect [0 0 0 0] /P 3 0 R";
+    let field = |entries: &str| format!("<< {widget} {entries} >>");
+    let empty = field("/FT /Sig /T (s)");
+    assert_eq!(signed("10 0 R", &[(10, &empty)]), (0, true));
+    let held = field("/FT /Sig /T (s) /V 20 0 R");
+    assert_eq!(signed("10 0 R", &[(10, &held)]), (1, true));
+    // A value that is no signature dictionary signs nothing, nor does a text field's value.
+    let text = field("/FT /Sig /T (s) /V (not a signature)");
+    assert_eq!(signed("10 0 R", &[(10, &text)]), (0, true));
+    let name = field("/FT /Tx /T (name) /V (Ada)");
+    assert_eq!(signed("10 0 R", &[(10, &name)]), (0, false));
+}
+
+#[test]
+fn the_type_and_the_signature_of_a_parent_are_its_childs_unless_it_has_its_own() {
+    let widget = "/Type /Annot /Subtype /Widget /Rect [0 0 0 0] /P 3 0 R";
+    let parent = "<< /FT /Sig /T (group) /V 20 0 R /Kids [11 0 R] >>";
+    let child = format!("<< {widget} /T (child) /Parent 10 0 R >>");
+    assert_eq!(signed("10 0 R", &[(10, parent), (11, &child)]), (1, true));
+    // The child's own value replaces its parent's.
+    let unsigned = format!("<< {widget} /T (child) /Parent 10 0 R /V (none) >>");
+    assert_eq!(
+        signed("10 0 R", &[(10, parent), (11, &unsigned)]),
+        (0, true)
+    );
 }
 
 #[test]

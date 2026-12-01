@@ -9,6 +9,23 @@ use pyo3::types::PyDict;
 use crate::document::Document;
 use crate::errors::run;
 
+/// What an encryption allows, as `metadata()` gives it: None when it gives no permissions.
+fn permissions<'py>(
+    py: Python<'py>,
+    encryption: &pdf::Encryption,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let (Some(flags), Some(fill_forms)) =
+        (encryption.permissions, encryption.allows_filling_forms())
+    else {
+        return Ok(None);
+    };
+    let allowed = PyDict::new(py);
+    allowed.set_item("flags", flags)?;
+    allowed.set_item("revision", encryption.revision)?;
+    allowed.set_item("fill_forms", fill_forms)?;
+    Ok(Some(allowed))
+}
+
 #[pymethods]
 impl Document {
     /// Replace the outline (bookmarks) by `entries`, (level, title, page number from 1 or None)
@@ -110,9 +127,11 @@ impl Document {
     /// out): `version` ("1.7"), `encrypted` (also when no password is needed to open it),
     /// `encryption` (how, as PyMuPDF describes it: "Standard V5 R6 256-bit AES"; None when not
     /// encrypted), `permissions` (what the issuer allows who opens it without the owner's
-    /// password: a dict of `flags`, the `/P` integer, signed, a bit a permission, 256 for
-    /// filling forms from revision 3, and `revision`, `/R`; None when not encrypted or without
-    /// `/P`),
+    /// password: a dict of `flags`, the `/P` integer, signed, a bit a permission; `revision`,
+    /// `/R`, which gives the bits their meaning; and `fill_forms`, whether filling its form is
+    /// allowed, by bit 32 in every revision or bit 256 from revision 3. None when the document
+    /// is not encrypted, and when its `/Encrypt` dictionary or its `/P` does not read: see
+    /// `encrypted`),
     /// `linearized`, `has_forms` (a field at least), `has_signatures` (a signature field, signed
     /// or not), `signed_signature_fields` (how many of them hold a signature, not verified),
     /// `pdfa` (the part and conformance its XMP claims, "3A", or None), and `info`, the
@@ -127,20 +146,11 @@ impl Document {
             "encryption",
             metadata.encryption.as_ref().map(|e| e.description()),
         )?;
-        let permissions = metadata.encryption.as_ref().and_then(|encryption| {
-            encryption
-                .permissions
-                .map(|flags| (flags, encryption.revision))
-        });
-        match permissions {
-            Some((flags, revision)) => {
-                let allowed = PyDict::new(py);
-                allowed.set_item("flags", flags)?;
-                allowed.set_item("revision", revision)?;
-                dict.set_item("permissions", allowed)?;
-            }
-            None => dict.set_item("permissions", py.None())?,
-        }
+        let allowed = match metadata.encryption.as_ref() {
+            Some(encryption) => permissions(py, encryption)?,
+            None => None,
+        };
+        dict.set_item("permissions", allowed)?;
         dict.set_item("linearized", metadata.linearized)?;
         dict.set_item("has_forms", metadata.has_forms)?;
         dict.set_item("has_signatures", metadata.has_signatures)?;

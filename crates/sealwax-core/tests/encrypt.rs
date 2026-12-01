@@ -205,9 +205,13 @@ fn what_the_issuer_allows_reads_back_as_the_signed_integer_it_is() {
             let options = SaveOptions::default().encrypt(encrypt);
             let saved = document().save(&options).unwrap();
             let read = open(&saved, Some("")).unwrap();
-            let allowed = read.metadata().encryption.and_then(|e| e.permissions);
-            assert_eq!(allowed, Some(flags), "{cipher:?}");
-            assert_eq!(flags & 256 != 0, granted & 256 != 0, "filling forms");
+            let encryption = read.metadata().encryption.unwrap();
+            assert_eq!(encryption.permissions, Some(flags), "{cipher:?}");
+            assert_eq!(
+                encryption.allows_filling_forms(),
+                Some(granted & 256 != 0),
+                "{cipher:?}"
+            );
         }
     }
     assert_eq!(document().metadata().encryption, None);

@@ -30,7 +30,6 @@ All notable changes to sealwax are recorded here. The format follows
   Helvetica before its colour. A field holding a value is drawn again, in Helvetica as filling
   draws it. A form whose fields are fitted (`0 Tf`) can so be given a fixed size before it is
   filled, which viewers that do not keep a value typed into a fitted field need.
-
 - A page is read line by line as a reader sees it (`text_lines` in Rust and in Python, `textLines`
   in WebAssembly): the lines of `text_blocks`, each joined to the one just before it in the content
   when it continues it at its height. `text_blocks` gives one line per cell of a table row, per
@@ -44,23 +43,15 @@ All notable changes to sealwax are recorded here. The format follows
   anchor puts the point at the start, the middle or the end of each line's baseline, the middle
   and the end for Helvetica and Courier, whose widths are known. Without them, what is drawn is
   what it was, byte for byte.
-
-### Changed
-
-- In Rust, `Field` has one more public field, `font_size`: code that builds a `Field` itself has to
-  give it.
-- In Rust, `Shape::Text` has three more fields (`angle`, `opacity`, `anchor`): code that builds one
-  gives them, `0.0`, `1.0` and `TextAnchor::Start` for a text drawn as before.
 - A text field says whether it is set a character a cell, in as many cells as its maximum length
-  (`Field::comb` in Rust, `comb` in Python's and WebAssembly's `fields()`): the `Comb` flag of the
-  field, its parents' when they carry it.
-
+  (`Field::comb` in Rust, `comb` in Python's and WebAssembly's `fields()`): its `Comb` flag, or its
+  parents', which counts only with a maximum length, on a field that is neither multiline, nor a
+  password, nor a file to select. Drawing a field's value follows the same rule.
 - An encrypted document says what its issuer allows who opens it without the owner's password
-  (`Encryption::permissions` in Rust; `permissions` in Python's and WebAssembly's `metadata()`,
-  with the revision that gives its bits their meaning): the `/P` integer, signed, as the file
-  writes it. A caller can tell a form its issuer lets be filled (bit 256, from revision 3) from
-  one it does not.
-
+  (`Encryption::permissions` and `Encryption::allows_filling_forms` in Rust; `permissions` in
+  Python's and WebAssembly's `metadata()`): the `/P` integer, signed, however the file writes it,
+  the revision that gives its bits their meaning, and whether filling its form is allowed, which
+  bit 32 says in every revision and bit 256 from revision 3.
 - A document says how many of its signature fields are signed (`Metadata::signed_signature_fields`
   in Rust, `signed_signature_fields` in Python's `metadata()`, `signedSignatureFields` in
   WebAssembly's): `has_signatures` is true for a blank form with an empty signature field too. A
@@ -71,6 +62,8 @@ All notable changes to sealwax are recorded here. The format follows
 
 - In Rust, `Field` has two more public fields, `font_size` and `comb`: code that builds a `Field`
   itself has to give them.
+- In Rust, `Shape::Text` has three more fields (`angle`, `opacity`, `anchor`): code that builds one
+  gives them, `0.0`, `1.0` and `TextAnchor::Start` for a text drawn as before.
 - In Rust, `Encryption` has one more public field, `permissions`, and `Metadata` one,
   `signed_signature_fields`.
 
@@ -82,16 +75,16 @@ All notable changes to sealwax are recorded here. The format follows
   which a style sheet's `super` does (0.48 em): `words` gave `1` and `er`, `text_blocks` three
   lines. It now stays in the line up to 0.7 em, and no further than the em of the smaller of the
   two glyphs: small text a line under a large letter is still another line.
-- A signature field whose signature is on a parent is counted as signed, and one whose value is not
-  a signature dictionary as empty, in the census of a document's form (`sealwax census`, and the
-  refusal to optimize a signed document): only a value on the field itself was looked at, of any
-  type.
 - A default appearance whose font name is written against the operator before it
   (`1 0 0 rg/F1 12 Tf`, which a `/` allows) is read whole. The colour of such a field or free text
   was not found: flattening and filling drew its text black.
 - Creating a field in a form that writes its `/Helv` or `/ZaDb` font in place in its resources
   (`/DR /Font`), not as an object of its own, keeps that font: it was replaced by plain Helvetica
   or ZapfDingbats, for every field of the form naming it.
+- A signature field whose signature is on a parent is counted as signed, and one whose value is not
+  a signature dictionary as empty, in the census of a document's form (`sealwax census`, and the
+  refusal to optimize a signed document): only a value on the field itself was looked at, of any
+  type.
 - A document saved encrypted (`SaveOptions::encrypt` in Rust, `save(encryption=...)` in Python)
   with a cross-reference stream, the default, keeps its catalog out of the object streams, as qpdf
   does: readers exist that do not open an encrypted file whose catalog is compressed. The other
