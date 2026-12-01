@@ -91,13 +91,7 @@ pub(crate) fn flatten(doc: &mut Document) -> Result<Flattened> {
 
 /// Flatten the annotations `scope` names, and take the form out.
 pub(crate) fn flatten_scope(doc: &mut Document, scope: Scope) -> Result<Flattened> {
-    let catalog_id = doc.catalog_id();
-    let acro_form = match doc.object(catalog_id)? {
-        Some(Object::Dict(catalog)) => {
-            pdf::dict(doc, catalog.get(b"AcroForm"))?.unwrap_or_default()
-        }
-        _ => Dict::new(),
-    };
+    let acro_form = pdf::acro_form(doc)?;
     let need_appearances = acro_form.get(b"NeedAppearances") == Some(&Object::Bool(true));
     let mut painter = Painter {
         acro_form,
@@ -156,6 +150,7 @@ pub(crate) fn flatten_scope(doc: &mut Document, scope: Scope) -> Result<Flattene
     }
     // The catalog is rewritten only when it has something to lose: on a damaged file, the one
     // read now can differ from the one the pages were found from.
+    let catalog_id = doc.catalog_id();
     if let Some(Object::Dict(mut catalog)) = doc.object(catalog_id)?
         && (catalog.contains_key(b"AcroForm") || catalog.contains_key(b"Perms"))
     {

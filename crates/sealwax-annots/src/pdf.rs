@@ -30,6 +30,14 @@ pub(crate) fn dict(doc: &Document, value: Option<&Object>) -> Result<Option<Dict
     })
 }
 
+/// The form's dictionary (`/AcroForm` of the catalog), empty when the document has none.
+pub(crate) fn acro_form(doc: &Document) -> Result<Dict> {
+    Ok(match doc.object(doc.catalog_id())? {
+        Some(Object::Dict(catalog)) => dict(doc, catalog.get(b"AcroForm"))?.unwrap_or_default(),
+        _ => Dict::new(),
+    })
+}
+
 /// `key` in `node` or in the nearest of its parents (`/Parent` chain) that has it, resolved.
 pub(crate) fn inherited(doc: &Document, node: &Dict, key: &[u8]) -> Result<Option<Object>> {
     let mut current = node.clone();

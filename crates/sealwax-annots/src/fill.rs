@@ -184,12 +184,7 @@ pub fn fill_fields_with(
         );
         accepted.insert(name, value);
     }
-    let acro_form = match doc.object(doc.catalog_id())? {
-        Some(Object::Dict(catalog)) => {
-            pdf::dict(doc, catalog.get(b"AcroForm"))?.unwrap_or_default()
-        }
-        _ => Dict::new(),
-    };
+    let acro_form = pdf::acro_form(doc)?;
     let mut font: Option<ObjId> = None;
     for page in doc.page_ids().into_iter().flatten() {
         doc.check_time()?;
