@@ -150,6 +150,77 @@ def test_fields_of_every_kind_and_their_retouches_read_back():
         document.set_field_label("nobody", "x")
 
 
+PAGE_LINES = [f"Ligne {number} du texte de la page" for number in range(1, 9)]
+
+
+def watermarked(width, height, turns=0, crop=None):
+    """A page shown 600 by 800 whatever its rotation and crop box: lines of text, and a watermark across them."""
+    document = sealwax.Document.new()
+    page = document.add_page(width, height)
+    if crop:
+        document.set_crop_box(page, crop)
+    if turns:
+        document.rotate_pages([(page, turns)])
+    for number, line in enumerate(PAGE_LINES):
+        document.insert_text(page, (150, 330 + 20 * number), line, size=14)
+    replaced = document.insert_text(
+        page, (300, 400), "Copie de travail", font="Helvetica-Bold", size=40, color=(0.33, 0.21, 0.54),
+        angle=45, opacity=0.35, anchor="center",
+    )
+    assert replaced == 0
+    return document
+
+
+def test_a_watermark_is_turned_centred_and_painted_through_whatever_the_page():
+    straight = watermarked(600, 800)
+    turned = watermarked(800, 600, turns=1)
+    cropped = watermarked(880, 680, turns=3, crop=(40, 40, 840, 640))
+    width, height, pixels = straight.render_rgba(0, 1.0)
+    assert (width, height) == (600, 800)
+    # Violet and light where the watermark is alone on the white page; where it crosses a letter
+    # of the page, the black shows through it and the pixel is dark.
+    violet = [
+        (i // 4 % width, i // 4 // width, pixels[i])
+        for i in range(0, len(pixels), 4)
+        if pixels[i + 2] > pixels[i + 1] + 20 and pixels[i + 1] > 150
+    ]
+    # Painted through: the violet (84 of red) at 35 % on white is 195, the shade most of it has.
+    reds = [red for _, _, red in violet]
+    assert 190 <= max(set(reds), key=reds.count) <= 200
+    # Centred on (300, 400), along the diagonal that rises to the right.
+    left = sum(1 for x, _, _ in violet if x < 300)
+    assert abs(left - len(violet) / 2) < 0.06 * len(violet), (left, len(violet))
+    assert all(abs((x - 300) + (y - 400)) < 60 for x, y, _ in violet)
+    # The page turned, and turned with its crop box moved, shows the same image.
+    for other in (turned, cropped):
+        other_width, other_height, other_pixels = other.render_rgba(0, 1.0)
+        assert (other_width, other_height) == (width, height)
+        differing = sum(1 for i in range(0, len(pixels), 4) if abs(pixels[i] - other_pixels[i]) > 24)
+        assert differing < 0.002 * width * height, differing
+    # The lines of the page are read whole under the watermark, and the watermark after them.
+    for document in (straight, turned, cropped):
+        lines = [
+            " ".join(word["text"] for word in line["words"])
+            for block in document.text_blocks(0) for line in block["lines"]
+        ]
+        assert lines == [*PAGE_LINES, "Copie de travail"], lines
+        assert [word["text"] for word in document.words(0)][-3:] == ["Copie", "de", "travail"]
+
+
+def test_a_text_laid_as_it_cannot_be_is_refused():
+    document = sealwax.Document.new()
+    page = document.add_page(600, 800)
+    before = document.save()
+    for laid in (
+        {"opacity": 1.5}, {"opacity": -0.1}, {"angle": float("nan")}, {"anchor": "middle"},
+        {"anchor": "center", "font": "Times-Roman"}, {"anchor": "end", "font": "tibo"},
+    ):
+        with pytest.raises(ValueError):
+            document.insert_text(page, (100, 100), "x", **laid)
+    assert document.save() == before
+    assert document.insert_text(page, (100, 100), "x", font="Times-Roman", angle=30, opacity=0.5) == 0
+
+
 def test_the_size_of_a_fields_text_is_set_read_back_and_refused_for_what_takes_none():
     document = sealwax.Document.new()
     page = document.add_page(600, 800)

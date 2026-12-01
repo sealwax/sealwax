@@ -37,6 +37,7 @@ mod redactions;
 mod stamp;
 mod template;
 mod text;
+mod text_layout;
 mod widget;
 pub mod xfdf;
 
@@ -45,7 +46,7 @@ use sealwax_core::Document;
 pub use annotate::{AnnotationKind, NewAnnotation, add_annotation};
 pub use apply::{Applied, ApplyOptions, apply_xfdf, apply_xfdf_described, apply_xfdf_with};
 pub use create::{FIELD_FONT_SIZES, NewField, NewFieldKind, add_field};
-pub use drawing::{Shape, add_link, draw_shapes};
+pub use drawing::{Shape, TextAnchor, add_link, draw_shapes};
 pub use edit::{
     remove_field_appearances, rename_button_state, set_field_font_size, set_field_label,
 };

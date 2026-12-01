@@ -389,6 +389,9 @@ class Document:
         font: str = "Helvetica",
         size: float = 11.0,
         color: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        angle: float = 0.0,
+        opacity: float = 1.0,
+        anchor: str = "start",
     ) -> int: ...
     def draw_line(
         self,

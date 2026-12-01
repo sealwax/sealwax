@@ -38,11 +38,19 @@ All notable changes to sealwax are recorded here. The format follows
   for a row, a value aligned to the right with its label, and the whole line of a justified
   paragraph. Only a line and the next one in the content are joined: columns of prose written one
   after the other stay apart, and the cells of a table written column by column do too.
+- Text drawn on a page can be turned, painted through and anchored (`angle`, `opacity` and
+  `anchor` of `insert_text` in Python, of `Shape::Text` in Rust): a watermark across a page is one
+  call. The angle turns the text around its point, counter-clockwise on the page as it shows; the
+  anchor puts the point at the start, the middle or the end of each line's baseline, the middle
+  and the end for Helvetica and Courier, whose widths are known. Without them, what is drawn is
+  what it was, byte for byte.
 
 ### Changed
 
 - In Rust, `Field` has one more public field, `font_size`: code that builds a `Field` itself has to
   give it.
+- In Rust, `Shape::Text` has three more fields (`angle`, `opacity`, `anchor`): code that builds one
+  gives them, `0.0`, `1.0` and `TextAnchor::Start` for a text drawn as before.
 
 ### Fixed
 

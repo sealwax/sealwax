@@ -1,6 +1,7 @@
 //! Text, lines and rectangles drawn on a page, and links to addresses: what test fixtures put on
 //! pages. Positions are given on the page as it shows (turned by its rotation, from the top-left
-//! corner of its crop box, y down, in points), as fields are; text reads upright as it shows.
+//! corner of its crop box, y down, in points), as fields are; text reads upright as it shows,
+//! unless it is turned.
 //!
 //! Each call draws a form XObject after the page's content. Text is set in a standard font,
 //! not embedded, in `WinAnsiEncoding`; a line of text is the font's height (from its descent to
@@ -15,38 +16,30 @@ use crate::acroform::{shown_matrix, shown_to_user};
 use crate::annotate;
 use crate::page::{self, Placed};
 use crate::pdf;
-use crate::text::{encode, literal};
+use crate::text::{encode, literal, number};
+pub use crate::text_layout::TextAnchor;
+use crate::text_layout::{Laid, face};
 use crate::{Error, Result};
-
-/// The standard fonts text is drawn in, with their height in em (ascent to descent), and the
-/// short names PyMuPDF knows them by.
-const TEXT_FONTS: [(&str, &str, f64); 12] = [
-    ("Helvetica", "helv", 1.374),
-    ("Helvetica-Bold", "hebo", 1.377),
-    ("Helvetica-Oblique", "heit", 1.354),
-    ("Helvetica-BoldOblique", "hebi", 1.382),
-    ("Times-Roman", "tiro", 1.334),
-    ("Times-Bold", "tibo", 1.385),
-    ("Times-Italic", "tiit", 1.221),
-    ("Times-BoldItalic", "tibi", 1.296),
-    ("Courier", "cour", 1.249),
-    ("Courier-Bold", "cobo", 1.4),
-    ("Courier-Oblique", "coit", 1.237),
-    ("Courier-BoldOblique", "cobi", 1.39),
-];
 
 /// What [`draw_shapes`] draws.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
-    /// Text whose first line's baseline starts at `at`; `\n` starts the next line. `font` is a
-    /// standard font other than Symbol and ZapfDingbats, by its name (`Helvetica-Bold`) or
-    /// PyMuPDF's (`hebo`); `color` fills it (RGB, 0 to 1).
+    /// Text whose first line's baseline passes through `at`, and starts at it unless `anchor`
+    /// says otherwise; `\n` starts the next line. `font` is a standard font other than Symbol
+    /// and ZapfDingbats, by its name (`Helvetica-Bold`) or PyMuPDF's (`hebo`); `color` fills it
+    /// (RGB, 0 to 1). `angle` turns it around `at`, in degrees, counter-clockwise on the page as
+    /// it shows; `opacity` (0 to 1) lets the page show through it. `anchor` says where `at` is
+    /// on each line's baseline: its start, or its middle or its end, which take a font whose
+    /// widths are held here (Helvetica and Courier, in every weight and slant, not Times).
     Text {
         at: [f64; 2],
         text: String,
         font: String,
         size: f64,
         color: [f64; 3],
+        angle: f64,
+        opacity: f64,
+        anchor: TextAnchor,
     },
     /// A straight line, `width` points wide.
     Line {
@@ -65,14 +58,6 @@ pub enum Shape {
     },
 }
 
-/// The standard font named `name` (its name or PyMuPDF's), and its height in em.
-fn text_font(name: &str) -> Option<(&'static str, f64)> {
-    TEXT_FONTS
-        .iter()
-        .find(|(full, short, _)| *full == name || *short == name)
-        .map(|(full, _, height)| (*full, *height))
-}
-
 fn invalid(what: &'static str) -> Error {
     Error::Pdf(sealwax_core::Error::InvalidArgument { what })
 }
@@ -86,19 +71,6 @@ fn color(color: [f64; 3]) -> Result<String> {
         return Err(invalid("color"));
     }
     Ok(color.map(number).join(" "))
-}
-
-/// A number as a content stream writes it: four decimals at most, no trailing zeros.
-fn number(value: f64) -> String {
-    let mut text = format!("{value:.4}");
-    if text.contains('.') {
-        let trimmed = text.trim_end_matches('0').trim_end_matches('.').len();
-        text.truncate(trimmed);
-    }
-    if text == "-0" {
-        text = "0".to_owned();
-    }
-    text
 }
 
 /// The page object and geometry of page `page_index`.
@@ -117,6 +89,8 @@ struct Drawn {
     /// Bytes: text is in WinAnsiEncoding.
     content: Vec<u8>,
     fonts: Vec<&'static str>,
+    /// The opacities text is painted at, each a graphics state (`/GS0`, `/GS1`... in that order).
+    opacities: Vec<f64>,
     replaced: usize,
 }
 
@@ -132,6 +106,22 @@ impl Drawn {
         }
     }
 
+    /// The operator that paints at `opacity`, with the space after it: none for an opaque paint.
+    fn paint_through(&mut self, opacity: f64) -> Result<String> {
+        if !(0.0..=1.0).contains(&opacity) {
+            return Err(invalid("opacity"));
+        }
+        if opacity >= 1.0 {
+            return Ok(String::new());
+        }
+        let known = self.opacities.iter().position(|o| *o == opacity);
+        let index = known.unwrap_or_else(|| {
+            self.opacities.push(opacity);
+            self.opacities.len() - 1
+        });
+        Ok(format!("/GS{index} gs "))
+    }
+
     fn text(
         &mut self,
         at: [f64; 2],
@@ -139,33 +129,73 @@ impl Drawn {
         font: &str,
         size: f64,
         fill: [f64; 3],
+        laid: Laid,
     ) -> Result<()> {
-        let (font, height) = text_font(font).ok_or_else(|| invalid("font"))?;
+        let face = face(font).ok_or_else(|| invalid("font"))?;
         if !finite(&at) || !(size.is_finite() && size > 0.0 && size <= 1000.0) {
             return Err(invalid("text"));
         }
-        let index = self.font_index(font);
+        if !laid.angle.is_finite() {
+            return Err(invalid("angle"));
+        }
+        if laid.anchor != TextAnchor::Start && face.line_width(b"", size).is_none() {
+            return Err(invalid("anchor of a font whose widths are not known"));
+        }
+        let index = self.font_index(face.name);
+        let through = self.paint_through(laid.opacity)?;
         let _ = write!(
             self.content,
-            "q {} rg BT /F{index} {} Tf",
+            "q {through}{} rg BT /F{index} {} Tf",
             color(fill)?,
             number(size)
         );
         for (line, content) in text.split('\n').enumerate() {
+            let encoded = encode(content.trim_end_matches('\r'), &mut self.replaced);
             #[allow(clippy::cast_precision_loss)]
-            let y = at[1] + line as f64 * size * height;
-            let shown = literal(&encode(content.trim_end_matches('\r'), &mut self.replaced));
-            let _ = write!(
-                self.content,
-                "\n1 0 0 -1 {} {} Tm ",
-                number(at[0]),
-                number(y)
-            );
-            self.content.extend_from_slice(&shown);
+            let down = line as f64 * size * face.height;
+            let width = face.line_width(&encoded, size).unwrap_or(0.0);
+            let matrix = laid.matrix(at, down, width);
+            let _ = write!(self.content, "\n{} Tm ", matrix.map(number).join(" "));
+            self.content.extend_from_slice(&literal(&encoded));
             self.content.extend_from_slice(b" Tj");
         }
         self.content.extend_from_slice(b" ET Q\n");
         Ok(())
+    }
+
+    /// Write `shape` after what is drawn.
+    fn shape(&mut self, shape: &Shape) -> Result<()> {
+        match shape {
+            Shape::Text {
+                at,
+                text,
+                font,
+                size,
+                color,
+                angle,
+                opacity,
+                anchor,
+            } => {
+                let laid = Laid {
+                    angle: *angle,
+                    opacity: *opacity,
+                    anchor: *anchor,
+                };
+                self.text(*at, text, font, *size, *color, laid)
+            }
+            Shape::Line {
+                from,
+                to,
+                width,
+                color,
+            } => self.line(*from, *to, *width, *color),
+            Shape::Rectangle {
+                rect,
+                width,
+                color,
+                fill,
+            } => self.rectangle(*rect, *width, *color, *fill),
+        }
     }
 
     fn line(&mut self, from: [f64; 2], to: [f64; 2], width: f64, stroke: [f64; 3]) -> Result<()> {
@@ -220,16 +250,11 @@ impl Drawn {
     }
 }
 
-/// The form XObject of `content`: it covers the page as it shows, and names the standard `fonts`
-/// in the order text used them.
-fn shapes_form(
-    content: Vec<u8>,
-    fonts: &[&'static str],
-    crop_box: Rect,
-    rotation: sealwax_core::Rotation,
-) -> Object {
+/// The form XObject of what is `drawn`: it covers the page as it shows, and names the standard
+/// fonts and the opacities in the order text used them.
+fn shapes_form(drawn: Drawn, crop_box: Rect, rotation: sealwax_core::Rotation) -> Object {
     let mut font_resources = Dict::new();
-    for (index, font) in fonts.iter().enumerate() {
+    for (index, font) in drawn.fonts.iter().enumerate() {
         let mut dict = Dict::new();
         dict.insert("Type", Name::from("Font"));
         dict.insert("Subtype", Name::from("Type1"));
@@ -240,6 +265,13 @@ fn shapes_form(
     let mut resources = Dict::new();
     if !font_resources.is_empty() {
         resources.insert("Font", font_resources);
+    }
+    if !drawn.opacities.is_empty() {
+        let mut states = Dict::new();
+        for (index, opacity) in drawn.opacities.iter().enumerate() {
+            states.insert(format!("GS{index}").as_str(), pdf::opacity_state(*opacity));
+        }
+        resources.insert("ExtGState", states);
     }
     // The form covers the page as it shows, in the units it is drawn in.
     let (width, height) = if rotation.degrees() % 180 == 90 {
@@ -257,7 +289,7 @@ fn shapes_form(
     dict.insert("Resources", resources);
     Object::Stream(Stream {
         dict,
-        data: content,
+        data: drawn.content,
     })
 }
 
@@ -267,45 +299,27 @@ fn shapes_form(
 /// # Errors
 /// [`sealwax_core::Error::InvalidArgument`] for a page the document does not have, a value
 /// that is not a number, a font that is not one of the standard fonts text is drawn in, a
-/// size not between 0 and 1,000 points, a color component not between 0 and 1, a negative
-/// width, a rectangle neither stroked nor filled; nothing is drawn then.
+/// size not between 0 and 1,000 points, a color component or an opacity not between 0 and 1, a
+/// text anchored by its middle or its end in a font whose widths are not held (Times), a
+/// negative width, a rectangle neither stroked nor filled; nothing is drawn then.
 pub fn draw_shapes(doc: &mut Document, page_index: usize, shapes: &[Shape]) -> Result<usize> {
     let (page_id, crop_box, rotation) = page(doc, page_index)?;
     let mut drawn = Drawn::default();
     for shape in shapes {
-        match shape {
-            Shape::Text {
-                at,
-                text,
-                font,
-                size,
-                color,
-            } => drawn.text(*at, text, font, *size, *color)?,
-            Shape::Line {
-                from,
-                to,
-                width,
-                color,
-            } => drawn.line(*from, *to, *width, *color)?,
-            Shape::Rectangle {
-                rect,
-                width,
-                color,
-                fill,
-            } => drawn.rectangle(*rect, *width, *color, *fill)?,
-        }
+        drawn.shape(shape)?;
     }
+    let replaced = drawn.replaced;
     if drawn.content.is_empty() {
-        return Ok(drawn.replaced);
+        return Ok(replaced);
     }
-    let form = doc.add_object(shapes_form(drawn.content, &drawn.fonts, crop_box, rotation))?;
+    let form = doc.add_object(shapes_form(drawn, crop_box, rotation))?;
     let placed = [Placed {
         xobject: form,
         matrix: shown_matrix(crop_box, rotation),
         alt: None,
     }];
     page::draw(doc, page_id, &placed, &mut pdf::HandedDown::default())?;
-    Ok(drawn.replaced)
+    Ok(replaced)
 }
 
 /// Add a link to `uri` over `rect` (x1, y1, x2, y2) on page `page_index` (from 0), without a
