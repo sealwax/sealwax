@@ -77,6 +77,11 @@ export interface Field {
   /** The names of a button's appearances, their bytes as the document spells them. */
   buttonStates: Uint8Array[];
   buttonCaption: string | null;
+  /**
+   * The size of its text in points, as its `/DA`, its parents' or the form's sets it; 0 when a
+   * viewer fits the text to the widget, or nothing sets one.
+   */
+  fontSize: number;
 }
 
 export interface Written {

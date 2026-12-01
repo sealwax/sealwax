@@ -204,6 +204,7 @@ def test_fields_are_created_on_a_flat_page_and_a_name_taken_is_refused():
     document.add_field("agree", "checkbox", 0, (100, 150, 114, 164))
     document.add_field("sized", "text", 0, (300, 50, 480, 70), font_size=12)
     assert b"/DA (/Helv 12 Tf 0 g)" in document.save(xref="table")
+    assert {f["name"]: f["font_size"] for f in document.fields()} == {"name": 0, "when": 0, "agree": 0, "sized": 12}
     for font_size in (0, 1001, float("nan")):
         try:
             document.add_field("bad", "text", 0, (10, 200, 50, 220), font_size=font_size)

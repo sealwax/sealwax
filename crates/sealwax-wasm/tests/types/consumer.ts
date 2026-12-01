@@ -33,6 +33,7 @@ export async function use(bytes: Uint8Array): Promise<number> {
   const saved: Uint8Array = doc.save();
   const merged: Uint8Array = mergeBytes([saved, withOptions.save()]);
   const fields: Field[] = doc.fields();
+  const sizes: number[] = fields.map((field) => field.fontSize);
   const page: RenderedPage | null = doc.renderRgba(0, 1);
   const drawn: Drawings = doc.drawings(0, true);
   const links: Link[] = doc.links(0);
@@ -70,6 +71,6 @@ export async function use(bytes: Uint8Array): Promise<number> {
   return (
     merged.length + fields.length + (page?.width ?? 0) + changed.length + xfdf.length + boxes.length + text.length +
     (firstPage ?? 0) + (labels?.length ?? 0) + (picture?.image.length ?? 0) + (first?.length ?? 0) +
-    words.length + blocks.length + hits.length
+    words.length + blocks.length + hits.length + sizes.length
   );
 }

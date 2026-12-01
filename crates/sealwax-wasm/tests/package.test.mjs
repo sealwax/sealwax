@@ -285,6 +285,7 @@ test("fields are created and a name taken is refused with its own error", () => 
     ["agree", "checkbox", [100, 636, 114, 650]],
     ["sized", "text", [100, 580, 280, 600]],
   ]);
+  assert.deepEqual(reopened.fields().map((f) => f.fontSize), [0, 0, 12]);
 });
 
 test("a field is given another widget, on another page, one value for both", () => {

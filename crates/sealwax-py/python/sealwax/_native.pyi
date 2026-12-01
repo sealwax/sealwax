@@ -68,6 +68,7 @@ class Field(TypedDict):
     choices: list[str | tuple[str, str]]
     button_states: list[bytes]
     button_caption: str | None
+    font_size: float
 
 class Glyph(TypedDict):
     text: str | None

@@ -9,7 +9,7 @@
 use sealwax_core::{Dict, Document, ObjId, Object, Rect, Result, decode_text_string};
 
 use crate::flatten::Normal;
-use crate::{flatten, pdf};
+use crate::{default_appearance, flatten, pdf};
 
 /// Field flags (ISO 32000-1, 12.7.3.1, 12.7.4.2, 12.7.4.4).
 const READ_ONLY: i64 = 1;
@@ -96,6 +96,10 @@ pub struct Field {
     pub button_states: Vec<Vec<u8>>,
     /// A button's caption (`/MK /CA`).
     pub button_caption: Option<String>,
+    /// The size of the field's text in points, as its default appearance sets it (`/DA`: the
+    /// widget's own, else the field's or its parents', else the form's). 0 when a viewer fits
+    /// the text to the widget, and when nothing sets a size.
+    pub font_size: f64,
 }
 
 /// A widget of a page, and the field it belongs to.
@@ -253,6 +257,7 @@ pub fn fields(doc: &Document, page_index: Option<usize>) -> Result<Vec<Field>> {
         }
         None => (0..pages.len()).collect(),
     };
+    let acro_form = pdf::acro_form(doc)?;
     let mut found = Vec::new();
     for index in indexes {
         doc.check_time()?;
@@ -261,7 +266,8 @@ pub fn fields(doc: &Document, page_index: Option<usize>) -> Result<Vec<Field>> {
             continue;
         };
         for widget in widgets(doc, *page)? {
-            if let Some(field) = occurrence(doc, widget, index, page_geometry.crop_box)? {
+            let crop_box = page_geometry.crop_box;
+            if let Some(field) = occurrence(doc, &acro_form, widget, index, crop_box)? {
                 found.push(field);
             }
         }
@@ -270,10 +276,11 @@ pub fn fields(doc: &Document, page_index: Option<usize>) -> Result<Vec<Field>> {
 }
 
 /// The occurrence `widget` is of its field, on page `page_index` (from 0) whose crop box is
-/// `crop_box`: what the widget says and what it inherits from the field. None for a widget
-/// without a rectangle.
+/// `crop_box`: what the widget says and what it inherits from the field and from the form
+/// `acro_form`. None for a widget without a rectangle.
 fn occurrence(
     doc: &Document,
+    acro_form: &Dict,
     widget: Widget,
     page_index: usize,
     crop_box: Rect,
@@ -295,7 +302,9 @@ fn occurrence(
         None => None,
     };
     let choices = choices(doc, dict)?;
+    let button_states = button_states(doc, dict, kind)?;
     let button_caption = button_caption(doc, dict, kind)?;
+    let font_size = font_size(doc, acro_form, dict)?;
     Ok(Some(Field {
         name: widget.name,
         label,
@@ -313,13 +322,25 @@ fn occurrence(
         max_length: pdf::inherited(doc, dict, b"MaxLen")?.and_then(|v| v.as_i64()),
         choices,
         editable: kind == FieldKind::ComboBox && flags & EDIT != 0,
-        button_states: if matches!(kind, FieldKind::CheckBox | FieldKind::Radio) {
-            states(doc, dict)?
-        } else {
-            Vec::new()
-        },
+        button_states,
         button_caption,
+        font_size,
     }))
+}
+
+/// The states of a check box or of a radio button; none for a field of another kind.
+fn button_states(doc: &Document, dict: &Dict, kind: FieldKind) -> Result<Vec<Vec<u8>>> {
+    if matches!(kind, FieldKind::CheckBox | FieldKind::Radio) {
+        states(doc, dict)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// The size the default appearance of a widget sets, 0 when it sets none.
+fn font_size(doc: &Document, acro_form: &Dict, dict: &Dict) -> Result<f64> {
+    let da = default_appearance::of(doc, acro_form, dict)?.unwrap_or_default();
+    Ok(default_appearance::read(&da).size.unwrap_or(0.0))
 }
 
 /// The choices a field offers (`/Opt`, inherited): each a text, or an export value and the text

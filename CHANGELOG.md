@@ -18,6 +18,11 @@ All notable changes to sealwax are recorded here. The format follows
   `font_dirs` and the system's: a host without the document's fonts installed can supply them.
   With `system_fonts=False`, the system's fonts are left out, and a document converts the same on
   every machine.
+- The fields of a form give the size of their text (`Field::font_size` in Rust, `font_size` in
+  Python's `fields()`, `fontSize` in WebAssembly's): the one the default appearance of the widget
+  sets (`/DA`), else the field's or its parents', else the form's. It is 0 when a viewer fits the
+  text to the widget, and when nothing sets a size. In Rust, `Field` has one more public field: code
+  that builds a `Field` itself has to give it.
 
 ### Fixed
 

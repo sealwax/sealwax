@@ -55,6 +55,7 @@ fn field_dict<'py>(py: Python<'py>, field: &pdf::annots::Field) -> PyResult<Boun
         .collect();
     dict.set_item("button_states", states)?;
     dict.set_item("button_caption", &field.button_caption)?;
+    dict.set_item("font_size", field.font_size)?;
     Ok(dict)
 }
 
@@ -68,7 +69,8 @@ impl Document {
     /// (text, a list for several selections, or None), `state` (a button's `/AS`, bytes),
     /// `required`, `read_only`, `max_length`, `choices` (text, or (export, display) pairs),
     /// `button_states` (the names of its appearances, bytes as the document spells them),
-    /// `button_caption`.
+    /// `button_caption`, `font_size` (the size of its text in points, as its `/DA`, its
+    /// parents' or the form's sets it; 0 when a viewer fits the text, or nothing sets one).
     #[pyo3(signature = (page_index=None))]
     fn fields<'py>(
         &self,
