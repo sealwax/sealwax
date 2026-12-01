@@ -38,6 +38,31 @@ pub(crate) fn helvetica(size: f64) -> Vec<u8> {
     format!("/Helv {} Tf 0 g", number(size)).into_bytes()
 }
 
+/// `da` with `size` as the size of each font it sets (`/Name size Tf`), the rest byte for byte.
+/// None when the last `Tf` of `da` is not written so, or when it has none: it sets no font.
+pub(crate) fn sized(da: &[u8], size: f64) -> Option<Vec<u8>> {
+    let words: Vec<(usize, &[u8])> = placed_words(da).collect();
+    let last = words.iter().rposition(|(_, word)| *word == b"Tf")?;
+    let size = number(size);
+    let mut out = Vec::with_capacity(da.len() + size.len());
+    let mut copied = 0;
+    let mut last_sized = false;
+    for (index, window) in words.windows(3).enumerate() {
+        let [(_, name), (at, old), (_, operator)] = window else {
+            continue;
+        };
+        if *operator == b"Tf" && name.len() > 1 && name.starts_with(b"/") && operand(old).is_some()
+        {
+            out.extend_from_slice(&da[copied..*at]);
+            out.extend_from_slice(size.as_bytes());
+            copied = at + old.len();
+            last_sized |= index + 2 == last;
+        }
+    }
+    out.extend_from_slice(&da[copied..]);
+    last_sized.then_some(out)
+}
+
 /// What `da` says. Of several `Tf`, the last one counts, as for a viewer running them.
 pub(crate) fn read(da: &[u8]) -> DefaultAppearance {
     let mut found = DefaultAppearance::default();
@@ -74,8 +99,18 @@ pub(crate) fn read(da: &[u8]) -> DefaultAppearance {
 
 /// The words of `da`, in order.
 fn words(da: &[u8]) -> impl Iterator<Item = &[u8]> {
+    placed_words(da).map(|(_, word)| word)
+}
+
+/// The words of `da`, in order, each with where it starts.
+fn placed_words(da: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
+    let mut next = 0;
     da.split(|byte| WHITE_SPACE.contains(byte))
-        .filter(|word| !word.is_empty())
+        .filter_map(move |word| {
+            let start = next;
+            next += word.len() + 1;
+            (!word.is_empty()).then_some((start, word))
+        })
 }
 
 /// The finite number `word` writes.
@@ -112,6 +147,48 @@ mod tests {
         assert_eq!(read(b"/Helv 12 Tf /F2 8 Tf").size, Some(8.0));
         assert_eq!(read(b"0 g").size, None);
         assert_eq!(read(b"/Helv inf Tf").size, None);
+    }
+
+    #[test]
+    fn a_size_replaces_the_one_of_each_font_and_nothing_else() {
+        let cases: [(&[u8], f64, &[u8]); 3] = [
+            (
+                b"0.2 0.4 0.6 rg /TiRo 12 Tf",
+                9.0,
+                b"0.2 0.4 0.6 rg /TiRo 9 Tf",
+            ),
+            (
+                b" /F1\t0  Tf\n1 0 0 rg  2 Tc ",
+                10.5,
+                b" /F1\t10.5  Tf\n1 0 0 rg  2 Tc ",
+            ),
+            (
+                b"/Helv 12 Tf /F2 8.25 Tf 0 g",
+                0.0,
+                b"/Helv 0 Tf /F2 0 Tf 0 g",
+            ),
+        ];
+        for (da, size, expected) in cases {
+            let sized = sized(da, size).unwrap_or_default();
+            assert_eq!(sized, expected, "{}", String::from_utf8_lossy(da));
+            assert_eq!(read(&sized).size, Some(size));
+        }
+    }
+
+    #[test]
+    fn a_default_appearance_setting_no_font_takes_no_size() {
+        for da in [
+            &b""[..],
+            b"0 g",
+            b"Tf",
+            b"12 Tf",
+            b"/Helv Tf",
+            b"12 /Helv Tf",
+            b"/ 12 Tf",
+            b"/Helv 12 Tf 0 g 14 Tf",
+        ] {
+            assert_eq!(sized(da, 9.0), None, "{}", String::from_utf8_lossy(da));
+        }
     }
 
     #[test]

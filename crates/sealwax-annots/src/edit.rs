@@ -1,10 +1,13 @@
-//! Retouches of fields a form already has, as test fixtures make them: the name shown to users
-//! changed, a check box's state renamed, appearances taken away.
+//! Retouches of fields a form already has: the name shown to users changed, the size of a
+//! field's text set, a check box's state renamed, appearances taken away.
 
-use sealwax_core::{Dict, Document, Name, ObjId, Object};
+use sealwax_core::{Dict, Document, Name, ObjId, Object, decode_text_string};
 
+use crate::acroform::form_fonts;
+use crate::create::FIELD_FONT_SIZES;
 use crate::fields::{FieldKind, field_kind, widgets};
-use crate::{Error, Result};
+use crate::fill::draw_text_widget;
+use crate::{Error, Result, default_appearance, pdf};
 
 fn invalid(what: &'static str) -> Error {
     Error::Pdf(sealwax_core::Error::InvalidArgument { what })
@@ -53,6 +56,86 @@ pub fn set_field_label(doc: &mut Document, name: &str, label: Option<&str>) -> R
             }
         }
         doc.set_object(field, Object::Dict(dict));
+    }
+    Ok(())
+}
+
+/// Set the size of the text of the field named `name` (its full name), in points; 0 lets a
+/// viewer fit the text to each widget. The field is a text field, a combo box or a list box.
+///
+/// Only the size changes. The field is given the default appearance it takes today (`/DA`: its
+/// own, its parents', else the form's) with the new size, font and colour as they were, and a
+/// widget with a default appearance of its own has its size changed the same way. A default
+/// appearance that sets no font, or none at all, becomes black Helvetica, which the form is
+/// given. The widgets of a field holding a value are drawn again at the new size; those of an
+/// empty field keep their appearance.
+///
+/// # Errors
+/// [`sealwax_core::Error::InvalidArgument`] for a size that is neither 0 nor within
+/// [`FIELD_FONT_SIZES`], when no widget of the document belongs to a field of that name, and for
+/// a field of another kind (a button, a signature); the document is then left as it was.
+pub fn set_field_font_size(doc: &mut Document, name: &str, size: f64) -> Result<()> {
+    if size != 0.0 && !FIELD_FONT_SIZES.contains(&size) {
+        return Err(invalid("font size"));
+    }
+    let widgets = widgets_of(doc, name)?;
+    for (_, dict, _) in &widgets {
+        let kind = field_kind(doc, dict)?;
+        if !matches!(
+            kind,
+            FieldKind::Text | FieldKind::ComboBox | FieldKind::ListBox
+        ) {
+            return Err(invalid("field kind"));
+        }
+    }
+    let acro_form = pdf::acro_form(doc)?;
+    let mut helvetica = false;
+    let mut fields: Vec<ObjId> = Vec::new();
+    for (id, dict, field) in &widgets {
+        if !fields.contains(field) {
+            fields.push(*field);
+            helvetica |= resize(doc, &acro_form, *field, size)?;
+        }
+        if id != field && dict.contains_key(b"DA") {
+            helvetica |= resize(doc, &acro_form, *id, size)?;
+        }
+    }
+    if helvetica {
+        form_fonts(doc)?;
+    }
+    redraw_filled(doc, &widgets)
+}
+
+/// Write on object `id` (a field, or a widget) the default appearance it takes, with `size`;
+/// says whether that had to be Helvetica, for want of one setting a font.
+fn resize(doc: &mut Document, acro_form: &Dict, id: ObjId, size: f64) -> Result<bool> {
+    let Some(Object::Dict(mut dict)) = doc.object(id)? else {
+        return Ok(false);
+    };
+    let sized = default_appearance::of(doc, acro_form, &dict)?
+        .and_then(|taken| default_appearance::sized(&taken, size));
+    let helvetica = sized.is_none();
+    let da = sized.unwrap_or_else(|| default_appearance::helvetica(size));
+    dict.insert("DA", Object::String(da));
+    doc.set_object(id, Object::Dict(dict));
+    Ok(helvetica)
+}
+
+/// Draw again, as the form now says, each of `widgets` whose field holds a value.
+fn redraw_filled(doc: &mut Document, widgets: &[(ObjId, Dict, ObjId)]) -> Result<()> {
+    let acro_form = pdf::acro_form(doc)?;
+    let mut font = None;
+    for (id, dict, _) in widgets {
+        let filled = match pdf::inherited(doc, dict, b"V")? {
+            Some(Object::String(text)) => !decode_text_string(&text).is_empty(),
+            Some(Object::Array(items)) => !items.is_empty(),
+            Some(Object::Name(_)) => true,
+            _ => false,
+        };
+        if filled {
+            let choice = field_kind(doc, dict)? != FieldKind::Text;
+            draw_text_widget(doc, &acro_form, *id, choice, &mut font)?;
+        }
     }
     Ok(())
 }

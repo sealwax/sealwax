@@ -112,6 +112,20 @@ impl Document {
         })
     }
 
+    /// Set the size of the text of the field named `name` (its full name) to `size` points (1
+    /// to 1000); 0 lets a viewer fit the text to each widget. The field is a text field, a
+    /// combo box or a list box. Only the size changes in its default appearance (`/DA`): the
+    /// font and the colour stay, and a widget with a default appearance of its own follows. A
+    /// field holding a value is drawn again at the new size. `fields()` gives the size back as
+    /// `font_size`. `ValueError` for a size out of range, when no widget belongs to a field of
+    /// that name, or for a field of another kind (a button, a signature): nothing is written.
+    fn set_field_font_size(&mut self, py: Python<'_>, name: &str, size: f64) -> PyResult<()> {
+        let inner = &mut self.inner;
+        run(py, || {
+            Ok(pdf::annots::set_field_font_size(inner, name, size)?)
+        })
+    }
+
     /// Rename the state that checks the check box named `name` to `state`, a name given as its
     /// bytes (b"Fran\xe7ais" is written `/Fran#E7ais`): in its appearances, its widgets' state
     /// and its value when checked. `ValueError` when no check box has that name, or for a state
