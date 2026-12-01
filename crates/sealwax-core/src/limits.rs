@@ -366,6 +366,7 @@ impl<'a> Walker<'a> {
         self.content(data, resources)
     }
 
+    #[expect(clippy::too_many_lines)]
     fn content(&mut self, data: &[u8], resources: &Resources<'a>) -> Result<u64> {
         let mut cost = 0;
         let mut operators: u64 = 0;

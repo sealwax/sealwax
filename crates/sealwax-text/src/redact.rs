@@ -1045,6 +1045,7 @@ impl<'a> Walker<'a, '_> {
 
     /// Place the codes `shown` shows, from text matrix `tm`, and note those under the areas.
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines)]
     fn show(
         &mut self,
         source: Source,
@@ -1475,6 +1476,7 @@ fn flate(mut dict: Dict, data: &[u8]) -> Object {
 
 /// Write the plan: the page's content anew where it loses text, and a copy of each form drawn
 /// where a drawing loses text, its `Do` pointing to the copy under a name of its own.
+#[expect(clippy::too_many_lines)]
 fn write(
     doc: &mut Document,
     page: ObjId,
@@ -1696,6 +1698,7 @@ fn effective_resources(
 
 /// The content of `source` with its text-showing operators written again and its `Do`s of
 /// copied forms drawing the copies, and its resources naming them.
+#[expect(clippy::too_many_lines)]
 fn rewrite_content(
     doc: &mut Document,
     plan: &Plan,

@@ -107,6 +107,7 @@ impl<'a> Source<'a> {
     }
 }
 
+#[expect(clippy::too_many_lines)]
 pub(crate) fn full(doc: &Document, options: &SaveOptions) -> Result<Vec<u8>> {
     doc.check_time()?;
     // Readers refuse a file without pages, hayro included: it could not be read back.

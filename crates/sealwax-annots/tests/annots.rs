@@ -911,6 +911,7 @@ fn each_stamp_goes_to_its_page_and_the_page_content_stays() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines)]
 fn a_stamp_it_cannot_place_is_refused_and_nothing_changes() {
     let small = black(4, 4);
     let cases = [

@@ -10,6 +10,7 @@ use crate::serialize;
 use crate::serialize::SameRefs;
 use crate::trailer::XrefKind;
 
+#[expect(clippy::too_many_lines)]
 pub(crate) fn incremental(doc: &Document) -> Result<Vec<u8>> {
     doc.check_time()?;
     let base = doc.base_trailer();

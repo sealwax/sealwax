@@ -57,6 +57,7 @@ pub fn run(paths: &[PathBuf], out: &Path, jobs: usize) -> std::io::Result<usize>
 }
 
 /// Markdown summary of a run.
+#[expect(clippy::too_many_lines)]
 pub fn report(results: &Path) -> std::io::Result<String> {
     let mut rows: BTreeMap<String, Row> = BTreeMap::new();
     for line in std::io::BufReader::new(std::fs::File::open(results)?)

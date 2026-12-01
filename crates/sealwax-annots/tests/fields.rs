@@ -50,6 +50,7 @@ fn stream(dict: &str, data: &str) -> String {
 /// - `sign`, a signature field; `go`, a push button with a caption.
 ///
 /// Page 1 also holds a link and a text annotation (a comment).
+#[expect(clippy::too_many_lines)]
 fn form() -> Document {
     let on = stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",

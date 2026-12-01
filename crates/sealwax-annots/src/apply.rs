@@ -201,6 +201,7 @@ pub fn apply_xfdf_with(
     })
 }
 
+#[expect(clippy::too_many_lines)]
 fn apply_prepared(
     doc: &mut Document,
     prepared: Vec<(ObjId, Prepared)>,

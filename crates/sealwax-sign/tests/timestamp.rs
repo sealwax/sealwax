@@ -151,6 +151,7 @@ impl Authority {
         Trust::new(std::slice::from_ref(&self.root), &[]).unwrap()
     }
 
+    #[expect(clippy::too_many_lines)]
     fn respond(&self, request: &[u8], behaviour: Behaviour) -> Vec<u8> {
         if behaviour.status > 1 {
             return TimeStampResp {

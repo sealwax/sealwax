@@ -19,6 +19,7 @@ fn be32(out: &mut Vec<u8>, value: u32) {
 
 /// A TrueType program named `name` whose glyph `i + 1` is a box of width `500 + 10 i` for
 /// `characters[i]`, glyph 0 its `.notdef`. Advances differ, so that widths tell glyphs apart.
+#[expect(clippy::too_many_lines)]
 fn program(name: &str, characters: &[char]) -> Vec<u8> {
     let mut unique: Vec<char> = Vec::new();
     for c in characters {

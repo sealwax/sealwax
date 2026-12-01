@@ -479,6 +479,7 @@ fn form_fonts<'a>(
 /// its font (`/F`: an index into the fonts returned; -1 for none known, then `/FS`, the fonts of
 /// a form drawing with several), with the form's `/StructParents` (`/SP`) or `/StructParent`
 /// (`/SE`); and those fonts, read by `reader`.
+#[expect(clippy::too_many_lines)]
 fn instrument<'a>(
     content: &[u8],
     resources: &Resources<'a>,
@@ -722,6 +723,7 @@ impl<'a> Device<'a> for Collector<'_, '_> {
 
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
 
+    #[expect(clippy::too_many_lines)]
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
         if self.error.is_some() {
             return;

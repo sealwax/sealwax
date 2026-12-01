@@ -51,6 +51,7 @@ impl Document {
     /// # Errors
     /// [`Error::InvalidArgument`] for a first entry not at level 1, a level more than one
     /// deeper than the entry before, or a page the document does not have.
+    #[expect(clippy::too_many_lines)]
     pub fn set_outline(&mut self, entries: &[NewOutlineEntry]) -> Result<()> {
         let pages = self.page_ids();
         let mut previous = 0;

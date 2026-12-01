@@ -309,6 +309,7 @@ fn essential_certificate<'a>(value: &tlv::Element<'a>, v2: bool) -> Option<(Hash
 /// A token checked over `imprint`: what it says, that its authority signed it, and, with
 /// `trust`, that the authority is trusted. Without, the authority's certificate is the token's
 /// own and the chain returned holds it alone: the token is intact, nothing more is said.
+#[expect(clippy::too_many_lines)]
 pub(crate) fn check_token(
     token: &[u8],
     imprint: Imprint<'_>,

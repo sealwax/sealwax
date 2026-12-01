@@ -246,6 +246,7 @@ pub(crate) struct Cff<'a> {
 impl<'a> Cff<'a> {
     /// Parse `data`. `None` for what this module does not handle: a CID-keyed font, several
     /// faces, Type 1 charstrings, or damage.
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn parse(data: &'a [u8]) -> Option<Self> {
         let header_size = usize::from(*data.get(2)?);
         if *data.first()? != 1 || header_size < 4 {

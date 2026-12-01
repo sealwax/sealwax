@@ -279,6 +279,7 @@ impl EmbeddedFont {
     ///
     /// # Errors
     /// What [`Document::add_object`] returns.
+    #[expect(clippy::too_many_lines)]
     pub fn write(&self, doc: &mut Document) -> sealwax_core::Result<bool> {
         let drawn = self.drawn.borrow();
         let program = &self.program;

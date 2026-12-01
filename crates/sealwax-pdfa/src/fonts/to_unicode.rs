@@ -47,6 +47,7 @@ struct Run {
 /// A CMap mapping each code of `width` bytes (1 or 2) to its text. `mappings` are sorted by
 /// code. Runs of codes and texts counting up together go in `bfrange` blocks, the rest in
 /// `bfchar` blocks.
+#[expect(clippy::too_many_lines)]
 pub(crate) fn cmap(width: usize, mappings: &[(u32, String)]) -> Vec<u8> {
     let mut runs: Vec<Run> = Vec::new();
     let mut singles: Vec<(u32, &str)> = Vec::new();

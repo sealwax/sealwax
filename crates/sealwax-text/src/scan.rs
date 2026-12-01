@@ -280,6 +280,7 @@ pub(crate) enum Operand {
 }
 
 /// The operands of `data`, the bytes before an operator.
+#[expect(clippy::too_many_lines)]
 pub(crate) fn operands(data: &[u8]) -> Vec<Operand> {
     let mut at = 0;
     let mut stack: Vec<Vec<Operand>> = vec![Vec::new()];

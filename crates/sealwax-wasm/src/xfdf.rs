@@ -19,6 +19,7 @@ use crate::values::{count, get, set};
 /// empty rectangle, a picture that is not a PNG, a name refused); a `RangeError` for a missing or
 /// bad entry.
 #[wasm_bindgen(js_name = xfdfFor)]
+#[expect(clippy::too_many_lines)]
 pub fn xfdf_for(
     #[wasm_bindgen(unchecked_param_type = "SignedMark[]")] marks: JsValue,
     #[wasm_bindgen(unchecked_optional_param_type = "{ deleted?: [number, string][] }")]

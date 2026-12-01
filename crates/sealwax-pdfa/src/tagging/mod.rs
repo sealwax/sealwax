@@ -211,6 +211,7 @@ fn tie(
 /// Tie what is not tied yet in a document that has a tree (content drawn after it was tagged:
 /// flattened annotations, stamps): new elements at the end of its top element, in page and
 /// reading order, the parent tree extended.
+#[expect(clippy::too_many_lines)]
 fn complete(doc: &mut Document, catalog: &Location, report: &mut Report) -> Result<()> {
     let pages = prepare(doc, false, report)?;
     if pages.is_empty() {

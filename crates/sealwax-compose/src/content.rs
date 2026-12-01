@@ -222,6 +222,7 @@ impl<'a, 'f> Writer<'a, 'f> {
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines)]
     fn item(&mut self, item: &Item, depth: usize) -> Result<(), Error> {
         match item {
             Item::Group(items) => {

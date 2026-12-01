@@ -205,6 +205,7 @@ fn current(this: u64, next: Option<u64>, now: u64) -> bool {
 /// The OCSP response `response` checked for `cert`, issued by `issuer`, at `now`: the delegated
 /// responder's certificate when one signed it and it is not exempt from revocation checking
 /// (`id-pkix-ocsp-nocheck`), as it then needs revocation information of its own.
+#[expect(clippy::too_many_lines)]
 pub(crate) fn check_ocsp(
     response: &[u8],
     cert: &Cert,

@@ -64,6 +64,7 @@ pub(super) fn lacks_program(doc: &Document, location: &Location) -> Result<bool>
 
 /// Give the composite font at `location` the program of the standard font that stands in for
 /// it, its glyphs in the order of the font's CIDs.
+#[expect(clippy::too_many_lines)]
 pub(super) fn embed(
     doc: &mut Document,
     location: &Location,

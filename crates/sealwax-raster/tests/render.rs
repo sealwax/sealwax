@@ -327,6 +327,7 @@ fn a_clipped_part_is_that_part_of_the_whole_page_to_rounding() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines)]
 fn a_clip_is_within_the_page_and_its_own_pixels_are_bounded() {
     let doc = drawing(90);
     let whole = render(&doc, 0, &RenderOptions::new(1.0), &|| false)
@@ -590,6 +591,7 @@ fn a_photo_turned_by_its_exif_data_shows_upright() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines)]
 fn annotations_made_show_as_drawn_and_stay_when_flattened() {
     // A black bar under the highlight, which must show through it.
     let mut doc = open(document(

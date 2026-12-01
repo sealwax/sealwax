@@ -134,6 +134,7 @@ pub struct PageFacts {
 
 impl Document {
     /// Survey the document. Never fails: what cannot be read is left out.
+    #[expect(clippy::too_many_lines)]
     pub fn census(&self) -> Census {
         let pdf = &self.pdf;
         let data: &[u8] = pdf.data().as_ref();

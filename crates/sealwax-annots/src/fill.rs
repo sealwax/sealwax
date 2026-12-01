@@ -141,6 +141,7 @@ pub fn fill_fields(doc: &mut Document, values: &HashMap<String, FillValue>) -> R
 ///
 /// # Errors
 /// As [`fill_fields`].
+#[expect(clippy::too_many_lines)]
 pub fn fill_fields_with(
     doc: &mut Document,
     values: &HashMap<String, FillValue>,
