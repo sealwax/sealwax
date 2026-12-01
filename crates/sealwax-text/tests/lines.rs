@@ -209,3 +209,47 @@ fn a_line_drawn_back_over_another_or_turned_is_not_joined() {
         "a page the document lacks"
     );
 }
+
+/// A table of two rows and two columns turned by `degrees` around the middle of the page, its
+/// cells drawn in the order `cells` gives (row, column).
+fn turned_table(degrees: f64, cells: [(usize, usize); 4]) -> Document {
+    let texts = [
+        ["Dossier client de la societe anonyme", "7 ans"],
+        ["Registre des incidents de securite x", "5 ans"],
+    ];
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let mut content = "BT /F1 10 Tf".to_owned();
+    for (row, column) in cells {
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (column as f64 * 300.0 - 260.0, row as f64 * -14.0);
+        content += &format!(
+            " {cos:.6} {sin:.6} {:.6} {cos:.6} {:.3} {:.3} Tm ({}) Tj",
+            -sin,
+            300.0 + x * cos - y * sin,
+            400.0 + x * sin + y * cos,
+            texts[row][column]
+        );
+    }
+    page(&(content + " ET"))
+}
+
+#[test]
+fn turned_lines_are_joined_along_their_writing_not_along_the_page() {
+    let rows = [
+        "Dossier client de la societe anonyme 7 ans",
+        "Registre des incidents de securite x 5 ans",
+    ];
+    // A scan a few degrees off, a slanted title, text written up the page.
+    for degrees in [0.0, 3.0, 30.0, 60.0, 90.0, 183.0] {
+        // Row by row, each cell continues the one before it.
+        let by_row = turned_table(degrees, [(0, 0), (0, 1), (1, 0), (1, 1)]);
+        assert_eq!(visual_lines(&by_row), rows, "{degrees} degrees");
+        // Column by column, the second row's first cell is not on the first row's line, though
+        // the boxes of two long lines turned on the page overlap.
+        let by_column = turned_table(degrees, [(0, 0), (1, 0), (0, 1), (1, 1)]);
+        assert_eq!(visual_lines(&by_column).len(), 4, "{degrees} degrees");
+    }
+    // Near a diagonal a box no longer tells a line's length from its height: nothing is joined.
+    let diagonal = turned_table(45.0, [(0, 0), (0, 1), (1, 0), (1, 1)]);
+    assert_eq!(visual_lines(&diagonal).len(), 4);
+}

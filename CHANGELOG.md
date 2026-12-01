@@ -32,11 +32,12 @@ All notable changes to sealwax are recorded here. The format follows
   filled, which viewers that do not keep a value typed into a fitted field need.
 
 - A page is read line by line as a reader sees it (`text_lines` in Rust and in Python, `textLines`
-  in WebAssembly): the lines of `text_blocks`, each joined to the lines that continue it at its
-  height. `text_blocks` gives one line per cell of a table row, per part of a line a wide blank
-  separates, as MuPDF does; `text_lines` gives `Dossier client 7 ans` for a row, a value aligned to
-  the right with its label, and the whole line of a justified paragraph. Columns of prose stay
-  apart, the first one first.
+  in WebAssembly): the lines of `text_blocks`, each joined to the one just before it in the content
+  when it continues it at its height. `text_blocks` gives one line per cell of a table row, per
+  part of a line a wide blank separates, as MuPDF does; `text_lines` gives `Dossier client 7 ans`
+  for a row, a value aligned to the right with its label, and the whole line of a justified
+  paragraph. Only a line and the next one in the content are joined: columns of prose written one
+  after the other stay apart, and the cells of a table written column by column do too.
 
 ### Changed
 
@@ -49,7 +50,8 @@ All notable changes to sealwax are recorded here. The format follows
   against it: `1er janvier` is read as two words on one line, and `search` finds it. A glyph that
   followed on the line was taken for another line once it was raised or lowered by more than 0.4 em,
   which a style sheet's `super` does (0.48 em): `words` gave `1` and `er`, `text_blocks` three
-  lines. It now stays in the line up to 0.7 em.
+  lines. It now stays in the line up to 0.7 em, and no further than the em of the smaller of the
+  two glyphs: small text a line under a large letter is still another line.
 - A default appearance whose font name is written against the operator before it
   (`1 0 0 rg/F1 12 Tf`, which a `/` allows) is read whole. The colour of such a field or free text
   was not found: flattening and filling drew its text black.

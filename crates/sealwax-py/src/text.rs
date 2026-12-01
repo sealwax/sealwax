@@ -195,11 +195,16 @@ impl Document {
     }
 
     /// The lines of the page as a reader sees them, in content order: the lines of `text_blocks`,
-    /// each joined to the lines that follow it in the content when they continue it, starting
-    /// after its end and at its height. The cells of a table row, a value aligned to the right of
-    /// its label and the words of a justified line set far apart are one line each; columns of
-    /// prose stay apart, the first one first. Each line is as a line of `text_blocks` (`direction`,
-    /// `bbox`, `words`), and each word keeps the indices it has there.
+    /// each joined to the one just before it in the content when it continues it, starting after
+    /// its end and at its height. The cells of a table row written one after the other, a value
+    /// aligned to the right of its label and the words of a justified line set far apart are one
+    /// line each. Only a line and the next one in the content are joined: two columns of prose
+    /// stay apart, the first one first, as long as the second starts higher than the first
+    /// ends; content written row by row comes out row by row, and the cells of a table written
+    /// column by column stay apart. With `annotations`, the text of an annotation continues the
+    /// page's like any other. A line written near a diagonal is never joined. Each line
+    /// is as a line of `text_blocks` (`direction`, `bbox`, `words`), and each word keeps the
+    /// indices it has there.
     #[pyo3(signature = (page_index, annotations = false))]
     fn text_lines<'py>(
         &self,
