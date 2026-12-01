@@ -5,6 +5,10 @@ use hayro_interpret::kurbo::{Point, Vec2};
 
 use crate::TextGlyph;
 
+/// How far across the writing, in ems, a glyph that follows on the line may be drawn and stay
+/// in it: more than a superscript rises, less than the closest lines are apart.
+const SCRIPT_SHIFT: f64 = 0.7;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Placement {
     pub(crate) origin: Point,
@@ -32,12 +36,15 @@ impl Placement {
         let along = delta.dot(self.direction);
         let across = delta.cross(self.direction).abs();
         let em = self.size.max(next.size).max(f64::EPSILON);
+        // A superscript or a subscript is raised or lowered by a third to a half of an em, and
+        // follows on the line; the next line is a whole line lower, and starts far back.
+        let follows = (-0.5 * em..0.9 * em).contains(&along);
         if self.annotation != next.annotation
             || self.direction.dot(next.direction) < 0.995
             || across > 1.6 * em
         {
             Break::Block
-        } else if across > 0.4 * em || !(-0.5 * em..0.9 * em).contains(&along) {
+        } else if !follows || across > SCRIPT_SHIFT * em {
             Break::Line
         } else if along > 0.15 * em {
             Break::Word
@@ -91,10 +98,22 @@ mod tests {
     #[test]
     fn the_offset_across_the_writing_makes_a_line_then_a_block() {
         assert_eq!(after(0.0, 0.3), Break::None);
-        assert_eq!(after(0.0, 0.5), Break::Line);
+        assert_eq!(after(0.0, 0.8), Break::Line);
         // The next line of a paragraph, then one too far below to belong to it.
         assert_eq!(after(-20.0, -1.2), Break::Line);
         assert_eq!(after(-20.0, -1.7), Break::Block);
+    }
+
+    #[test]
+    fn a_glyph_raised_or_lowered_that_follows_on_the_line_stays_in_it() {
+        // Glued to the glyph before it, it stays in the word; after a blank, it starts one.
+        assert_eq!(after(0.0, 0.5), Break::None);
+        assert_eq!(after(0.0, -0.5), Break::None);
+        assert_eq!(after(0.3, 0.5), Break::Word);
+        assert_eq!(after(0.3, -0.5), Break::Word);
+        // Raised as far, a glyph that does not follow is another line.
+        assert_eq!(after(1.0, 0.5), Break::Line);
+        assert_eq!(after(-20.0, -0.5), Break::Line);
     }
 
     #[test]

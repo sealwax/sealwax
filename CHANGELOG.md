@@ -38,6 +38,11 @@ All notable changes to sealwax are recorded here. The format follows
 
 ### Fixed
 
+- A superscript, a subscript or a note call stays in its line, and in its word when it is written
+  against it: `1er janvier` is read as two words on one line, and `search` finds it. A glyph that
+  followed on the line was taken for another line once it was raised or lowered by more than 0.4 em,
+  which a style sheet's `super` does (0.48 em): `words` gave `1` and `er`, `text_blocks` three
+  lines. It now stays in the line up to 0.7 em.
 - A default appearance whose font name is written against the operator before it
   (`1 0 0 rg/F1 12 Tf`, which a `/` allows) is read whole. The colour of such a field or free text
   was not found: flattening and filling drew its text black.
