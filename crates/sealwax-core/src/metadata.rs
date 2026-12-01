@@ -68,51 +68,62 @@ impl Encryption {
     }
 }
 
+/// The name `dict` has at `key`, `resolve` reading what it refers to.
+fn name(dict: &Dict, key: &[u8], resolve: &dyn Fn(&Object) -> Option<Object>) -> Option<String> {
+    let value = dict.get(key).and_then(resolve)?;
+    let name = value.as_name()?;
+    Some(String::from_utf8_lossy(name).into_owned())
+}
+
+/// The integer `dict` has at `key`, `resolve` reading what it refers to.
+fn integer(dict: &Dict, key: &[u8], resolve: &dyn Fn(&Object) -> Option<Object>) -> Option<i64> {
+    dict.get(key).and_then(resolve)?.as_i64()
+}
+
+/// How the streams of an encryption of version `version` are encrypted, and the length its
+/// crypt filter gives its key: from version 4, the crypt filter `/StmF` names, in `/CF`.
+fn stream_method(
+    encrypt: &Dict,
+    version: i64,
+    resolve: &dyn Fn(&Object) -> Option<Object>,
+) -> (&'static str, Option<i64>) {
+    if version < 4 {
+        return ("RC4", None);
+    }
+    let Some(stream_filter) = name(encrypt, b"StmF", resolve).filter(|name| name != "Identity")
+    else {
+        return ("None", None);
+    };
+    let crypt = encrypt.get(b"CF").and_then(resolve).and_then(|filters| {
+        filters
+            .as_dict()
+            .and_then(|filters| filters.get(stream_filter.as_bytes()))
+            .and_then(resolve)
+    });
+    let crypt = crypt.as_ref().and_then(Object::as_dict);
+    let method = match crypt
+        .and_then(|crypt| name(crypt, b"CFM", resolve))
+        .as_deref()
+    {
+        Some("V2") => "RC4",
+        Some("AESV2") => "AESV2",
+        Some("AESV3") => "AESV3",
+        Some("None") => "None",
+        _ => "Unknown",
+    };
+    let length = crypt.and_then(|crypt| integer(crypt, b"Length", resolve));
+    (method, length)
+}
+
 /// The encryption `/Encrypt` dictionary `encrypt` describes, `resolve` reading what it refers
 /// to. As PyMuPDF describes it: from 1.27.2, on documents it encrypted, and some it encrypted
 /// then changed.
 fn encryption(encrypt: &Dict, resolve: &dyn Fn(&Object) -> Option<Object>) -> Encryption {
-    let name = |dict: &Dict, key: &[u8]| {
-        dict.get(key).and_then(resolve).and_then(|value| {
-            value
-                .as_name()
-                .map(|name| String::from_utf8_lossy(name).into_owned())
-        })
-    };
-    let integer = |dict: &Dict, key: &[u8]| {
-        dict.get(key)
-            .and_then(resolve)
-            .and_then(|value| value.as_i64())
-    };
-    let version = integer(encrypt, b"V").unwrap_or(0);
-    // From version 4, streams are encrypted by the crypt filter `/StmF` names, in `/CF`.
-    let (method, filter_length) = if version >= 4 {
-        match name(encrypt, b"StmF").as_deref() {
-            None | Some("Identity") => ("None", None),
-            Some(stream_filter) => {
-                let crypt = encrypt.get(b"CF").and_then(resolve).and_then(|filters| {
-                    filters
-                        .as_dict()
-                        .and_then(|filters| filters.get(stream_filter.as_bytes()))
-                        .and_then(resolve)
-                });
-                let crypt = crypt.as_ref().and_then(Object::as_dict);
-                let method = match crypt.and_then(|crypt| name(crypt, b"CFM")).as_deref() {
-                    Some("V2") => "RC4",
-                    Some("AESV2") => "AESV2",
-                    Some("AESV3") => "AESV3",
-                    Some("None") => "None",
-                    _ => "Unknown",
-                };
-                (method, crypt.and_then(|crypt| integer(crypt, b"Length")))
-            }
-        }
-    } else {
-        ("RC4", None)
-    };
+    let version = integer(encrypt, b"V", resolve).unwrap_or(0);
+    let (method, filter_length) = stream_method(encrypt, version, resolve);
     // A crypt filter's length is in bytes, though some write bits.
     let filter_bits = filter_length.map(|length| if length <= 32 { length * 8 } else { length });
-    let length = integer(encrypt, b"Length");
+    let length = integer(encrypt, b"Length", resolve);
     let key_bits = match method {
         "AESV3" => 256,
         "AESV2" => 128,
@@ -123,9 +134,9 @@ fn encryption(encrypt: &Dict, resolve: &dyn Fn(&Object) -> Option<Object>) -> En
             .unwrap_or(if version >= 4 { 128 } else { 40 }),
     };
     Encryption {
-        filter: name(encrypt, b"Filter").unwrap_or_default(),
+        filter: name(encrypt, b"Filter", resolve).unwrap_or_default(),
         version,
-        revision: integer(encrypt, b"R").unwrap_or(0),
+        revision: integer(encrypt, b"R", resolve).unwrap_or(0),
         key_bits: u32::try_from(key_bits).unwrap_or(0),
         method: match method {
             "AESV2" | "AESV3" => "AES",
@@ -165,6 +176,7 @@ impl Document {
             encrypted: self.is_encrypted(),
             encryption,
             linearized: linearized(self.data()),
+            info: self.info(),
             ..Metadata::default()
         };
         if let Some(catalog) = pdf.xref().get::<HayroDict<'_>>(pdf.xref().root_id()) {
@@ -179,25 +191,30 @@ impl Document {
                 .filter(|stream| self.limits().check_stream(stream).is_ok())
                 .and_then(|stream| stream.decoded().ok().and_then(|xmp| pdfa_claim(&xmp)));
         }
-        if let Some(info) = self.info_id()
-            && let Ok(Some(Object::Dict(info))) = self.object_without_data(info)
-        {
-            for (key, value) in info.iter() {
-                let value = match value {
-                    Object::Ref(id) => self.object_without_data(*id).ok().flatten(),
-                    other => Some(other.clone()),
-                };
-                let text = match &value {
-                    Some(Object::String(bytes)) => decode_text_string(bytes),
-                    Some(Object::Name(name)) => String::from_utf8_lossy(name.as_bytes()).into(),
-                    _ => continue,
-                };
-                metadata
-                    .info
-                    .insert(String::from_utf8_lossy(key.as_bytes()).into_owned(), text);
-            }
-        }
         metadata
+    }
+
+    /// The text entries of the document information dictionary, decoded.
+    fn info(&self) -> BTreeMap<String, String> {
+        let mut entries = BTreeMap::new();
+        let Some(Ok(Some(Object::Dict(info)))) =
+            self.info_id().map(|id| self.object_without_data(id))
+        else {
+            return entries;
+        };
+        for (key, value) in info.iter() {
+            let value = match value {
+                Object::Ref(id) => self.object_without_data(*id).ok().flatten(),
+                other => Some(other.clone()),
+            };
+            let text = match &value {
+                Some(Object::String(bytes)) => decode_text_string(bytes),
+                Some(Object::Name(name)) => String::from_utf8_lossy(name.as_bytes()).into(),
+                _ => continue,
+            };
+            entries.insert(String::from_utf8_lossy(key.as_bytes()).into_owned(), text);
+        }
+        entries
     }
 }
 
