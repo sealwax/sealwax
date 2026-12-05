@@ -4,7 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use sealwax_annots::{FieldKind, fields, remove_signatures};
-use sealwax_core::{Cipher, Dict, Document, Encrypt, Object, OpenOptions, SaveOptions, XrefFormat};
+use sealwax_core::{
+    Cipher, Dict, Document, Encrypt, ObjId, Object, OpenOptions, SaveOptions, XrefFormat,
+};
 
 /// The value of the signatures of these documents: written in hexadecimal, `OLD-SIGNATURE`.
 const VALUE: &str = "<4F4C442D5349474E4154555245>";
@@ -336,6 +338,11 @@ fn a_tagged_document_keeps_nothing_of_the_widget_its_structure_reached() {
     );
     let mut doc = open(data);
     assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
+    // Whatever may still reach them, the widget and its value hold nothing of the signature.
+    let widget = doc.object(ObjId::new(5)).unwrap().unwrap();
+    let widget = widget.as_dict().unwrap();
+    assert!(!widget.contains_key(b"V") && !widget.contains_key(b"AP"));
+    assert_eq!(doc.object(ObjId::new(6)).unwrap(), Some(Object::Null));
     let pdf = saved(&doc);
     assert!(
         !holds_value(&pdf),

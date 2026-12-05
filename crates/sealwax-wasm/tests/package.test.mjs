@@ -240,6 +240,7 @@ test("what goes with a flattening another engine makes", () => {
     "<< /Type /StructTreeRoot /K [6 0 R] /ParentTree << /Nums [0 6 0 R] >> >>",
     "<< /Type /StructElem /S /Annot /P 5 0 R /K << /Type /OBJR /Obj 4 0 R >> >>",
   ]));
+  assert.equal(new TextDecoder().decode(untied.save({ xref: "table" })).includes("REMOVEDNOTE"), true);
   assert.equal(untied.untieRemovedAnnotations(), 1);
   assert.equal(new TextDecoder().decode(untied.save({ xref: "table" })).includes("REMOVEDNOTE"), false);
 });
