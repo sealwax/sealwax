@@ -312,9 +312,9 @@ fn release_certification(doc: &mut Document, values: &HashSet<ObjId>) -> Result<
     Ok(())
 }
 
-/// Empty the fields and widgets taken out, which a structure tree may still reach (a widget's
-/// `/OBJR`): their values and appearances taken out of them, each value that is an object of its
-/// own written over with null.
+/// Empty the fields and widgets taken out, for anything that may still reach them once the pages,
+/// the form and the structure tree no longer do: their values and appearances taken out of them,
+/// each value that is an object of its own written over with null.
 fn empty_removed(doc: &mut Document, removed: &[Removed]) -> Result<()> {
     for node in removed {
         doc.check_time()?;

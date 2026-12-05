@@ -1,5 +1,6 @@
-//! Flattening: fields and annotations drawn into their pages, and the template a form leaves
-//! once what was filled is taken away.
+//! Flattening: fields and annotations drawn into their pages, the template a form leaves once
+//! what was filled is taken away, and what annotations taken out of pages leave in the structure
+//! tree.
 
 use std::collections::BTreeMap;
 
@@ -153,7 +154,8 @@ impl Document {
     /// already do it. Returns how many references were taken out.
     ///
     /// # Errors
-    /// A `PdfError` when the document cannot be read, a `PdfTimeoutError` past its deadline.
+    /// A `PdfError`: a `PdfLimitError` for a structure tree past what sealwax walks (rather than
+    /// references left behind), a `PdfTimeoutError` past the document's deadline.
     #[wasm_bindgen(js_name = untieRemovedAnnotations)]
     pub fn untie_removed_annotations(&mut self) -> Result<usize, JsValue> {
         self.inner

@@ -74,7 +74,7 @@ impl Document {
     /// After another engine flattened the form, take out what it left: the widgets it did not
     /// paint because they are hidden (`Hidden` or `NoView`), then the form itself (`/AcroForm`,
     /// which still holds the fields' values), and what ties a tagged document's structure tree
-    /// to the widgets no page lists any more, those the engine took out included
+    /// to annotations no page lists any more, the widgets the engine took out included
     /// ([`Document::untie_removed_annotations`]). A full save then leaves out what nothing reaches
     /// any more. Returns the widgets taken out.
     ///

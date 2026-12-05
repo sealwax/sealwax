@@ -1,5 +1,6 @@
-//! Flattening: fields and annotations drawn into their pages, and the template a form leaves
-//! once what was filled is taken away.
+//! Flattening: fields and annotations drawn into their pages, the template a form leaves once
+//! what was filled is taken away, and what annotations taken out of pages leave in the structure
+//! tree.
 
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
@@ -108,7 +109,9 @@ impl Document {
     /// them, the elements that leaves without kids, and their entries in the parent tree. A full
     /// save then leaves the annotations out, and what they hold. sealwax's own operations
     /// (flattening, redaction, `clear_template`, `remove_signatures`, `clear_flattened_form`)
-    /// already do it. Returns how many references were taken out.
+    /// already do it. Returns how many references were taken out. `PdfLimitError` for a structure
+    /// tree past what sealwax walks (rather than references left behind), `PdfTimeoutError` past
+    /// the document's deadline.
     fn untie_removed_annotations(&mut self, py: Python<'_>) -> PyResult<usize> {
         let inner = &mut self.inner;
         run(py, || Ok(inner.untie_removed_annotations()?))
