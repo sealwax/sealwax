@@ -6,6 +6,12 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `Document::untie_removed_annotations` (`untie_removed_annotations` in Python,
+  `untieRemovedAnnotations` in WebAssembly): what ties a tagged document's structure tree to
+  annotations no page lists any more goes, for a caller that took annotations out by other means.
+
 ### Fixed
 
 - In a tagged document, an annotation taken out of its page stayed reachable from the structure

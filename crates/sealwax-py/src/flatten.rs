@@ -102,6 +102,17 @@ impl Document {
         let inner = &mut self.inner;
         run(py, || Ok(inner.clear_flattened_form()?))
     }
+
+    /// Take out of a tagged document's structure tree what ties it to annotations no page lists
+    /// any more, after they were taken out by other means than sealwax's: the references to
+    /// them, the elements that leaves without kids, and their entries in the parent tree. A full
+    /// save then leaves the annotations out, and what they hold. sealwax's own operations
+    /// (flattening, redaction, `clear_template`, `remove_signatures`, `clear_flattened_form`)
+    /// already do it. Returns how many references were taken out.
+    fn untie_removed_annotations(&mut self, py: Python<'_>) -> PyResult<usize> {
+        let inner = &mut self.inner;
+        run(py, || Ok(inner.untie_removed_annotations()?))
+    }
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

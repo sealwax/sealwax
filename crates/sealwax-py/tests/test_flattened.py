@@ -50,6 +50,22 @@ def test_the_form_left_after_a_flattening_goes_and_a_visible_widget_is_refused()
     assert not visible.is_modified
 
 
+def test_annotations_taken_out_by_other_means_are_untied_from_the_structure_tree():
+    # Another tool took the comment 4 out of the page; the structure tree (5, 6) still ties it.
+    document = sealwax.Document.from_bytes(build([
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        "<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /Contents (REMOVEDNOTE) /StructParent 0 >>",
+        "<< /Type /StructTreeRoot /K [6 0 R] /ParentTree << /Nums [0 6 0 R] >> >>",
+        "<< /Type /StructElem /S /Annot /P 5 0 R /K << /Type /OBJR /Obj 4 0 R >> >>",
+    ]))
+    assert b"REMOVEDNOTE" in document.save(xref="table")
+    assert document.untie_removed_annotations() == 1
+    assert document.untie_removed_annotations() == 0
+    assert b"REMOVEDNOTE" not in document.save(xref="table")
+
+
 def test_a_redacted_copy_is_rebuilt_of_its_pages_alone():
     assert sealwax.has_redaction_marks(widget_page(4, redact=True))
     assert not sealwax.has_redaction_marks(widget_page(4))

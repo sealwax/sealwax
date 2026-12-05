@@ -144,4 +144,20 @@ impl Document {
             .clear_flattened_form()
             .map_err(|error| core_error(&error))
     }
+
+    /// Take out of a tagged document's structure tree what ties it to annotations no page lists
+    /// any more, after they were taken out by other means than sealwax's: the references to
+    /// them, the elements that leaves without kids, and their entries in the parent tree. A full
+    /// save then leaves the annotations out, and what they hold. sealwax's own operations
+    /// (flattening, redaction, `clearTemplate`, `removeSignatures`, `clearFlattenedForm`)
+    /// already do it. Returns how many references were taken out.
+    ///
+    /// # Errors
+    /// A `PdfError` when the document cannot be read, a `PdfTimeoutError` past its deadline.
+    #[wasm_bindgen(js_name = untieRemovedAnnotations)]
+    pub fn untie_removed_annotations(&mut self) -> Result<usize, JsValue> {
+        self.inner
+            .untie_removed_annotations()
+            .map_err(|error| core_error(&error))
+    }
 }
