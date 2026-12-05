@@ -104,6 +104,7 @@ fn apply_marks(
         applied.marks += marks.len();
         applied.pages += 1;
     }
+    doc.untie_removed_annotations()?;
     Ok(applied)
 }
 

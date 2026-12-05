@@ -46,9 +46,11 @@ struct Removed {
 /// The signatures taken out are still in the bytes the document was opened from: save it in
 /// full ([`Document::save`]), which writes only what is still reached. An incremental save, which
 /// would keep them, is refused from then on ([`Document::mark_redacted`]). A tagged document's
-/// structure tree may still reach the fields and widgets taken out: their values (each signature
-/// dictionary written over with null) and their appearances are taken out of them. An encrypted
-/// document is saved decrypted, unless its save options encrypt it again.
+/// structure tree no longer reaches the widgets taken out
+/// ([`Document::untie_removed_annotations`]); their values (each signature dictionary written
+/// over with null) and their appearances are taken out of them as well, for anything else that
+/// may still reach them. An encrypted document is saved decrypted, unless its save options
+/// encrypt it again.
 ///
 /// A signature of another name stays in the document, but the full save rewrites the bytes it
 /// signed: `verify_signatures` (sealwax-sign) then finds it broken, and signing the document
@@ -76,6 +78,7 @@ pub fn remove_signatures(doc: &mut Document, prefix: &str) -> Result<usize> {
         .collect();
     let values: HashSet<ObjId> = removed.iter().filter_map(|node| node.value).collect();
     remove_widgets(doc, &widgets)?;
+    doc.untie_removed_annotations()?;
     release_certification(doc, &values)?;
     empty_removed(doc, &removed)?;
     forget_signatures(doc)?;

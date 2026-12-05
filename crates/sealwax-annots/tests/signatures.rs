@@ -309,25 +309,29 @@ fn an_encrypted_document_loses_them_and_saves_decrypted() {
 }
 
 #[test]
-fn a_tagged_document_keeps_neither_the_value_nor_the_look_its_structure_reaches() {
+fn a_tagged_document_keeps_nothing_of_the_widget_its_structure_reached() {
     let sig = signature();
     let look = "BT (Signed by the signer) Tj ET";
     let appearance = format!(
         "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] /Length {} >>\nstream\n{look}\nendstream",
         look.len()
     );
-    // The widget, object 5, is reached from the structure tree (8 and 9) through its `/OBJR`.
+    // The widget, object 5, is reached from the structure tree (8) through the `/OBJR` of the
+    // element 9, which the parent tree gives for its key 0; the element 10 holds the page's
+    // text, which the parent tree gives for the page's key 1.
     let data = document(
         "/AcroForm 4 0 R /StructTreeRoot 8 0 R /MarkInfo << /Marked true >>",
-        "/Annots [5 0 R] /StructParents 0",
+        "/Annots [5 0 R] /StructParents 1",
         &[
             "<< /Fields [5 0 R] /SigFlags 3 >>",
             "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Seal_1) /V 6 0 R /AP << /N 7 0 R >> \
              /Rect [10 10 110 30] /P 3 0 R /StructParent 0 >>",
             &sig,
             &appearance,
-            "<< /Type /StructTreeRoot /K 9 0 R /ParentTree << /Nums [0 9 0 R] >> >>",
-            "<< /Type /StructElem /S /Form /P 8 0 R /K << /Type /OBJR /Obj 5 0 R /Pg 3 0 R >> >>",
+            "<< /Type /StructTreeRoot /K [9 0 R 10 0 R] /ParentTree << /Nums [0 9 0 R 1 [10 0 R]] >> >>",
+            "<< /Type /StructElem /S /Form /P 8 0 R /Alt (Signature box) \
+             /K << /Type /OBJR /Obj 5 0 R /Pg 3 0 R >> >>",
+            "<< /Type /StructElem /S /P /P 8 0 R /Pg 3 0 R /K 0 >>",
         ],
     );
     let mut doc = open(data);
@@ -337,14 +341,27 @@ fn a_tagged_document_keeps_neither_the_value_nor_the_look_its_structure_reaches(
         !holds_value(&pdf),
         "the signature's value is still in the file"
     );
+    for left in [&b"Signed by the signer"[..], b"(Seal_1)", b"Signature box"] {
+        assert!(
+            !holds(&pdf, left),
+            "{} is still in the file",
+            String::from_utf8_lossy(left)
+        );
+    }
     let doc = open(pdf);
-    let element = resolved(&doc, catalog(&doc).get(b"StructTreeRoot"))
-        .and_then(|root| resolved(&doc, root.as_dict().unwrap().get(b"K")))
-        .unwrap();
-    let reference = element.as_dict().unwrap().get(b"K").unwrap().clone();
-    let widget = resolved(&doc, reference.as_dict().unwrap().get(b"Obj")).unwrap();
-    let widget = widget.as_dict().unwrap();
-    assert!(!widget.contains_key(b"V") && !widget.contains_key(b"AP"));
+    let root = resolved(&doc, catalog(&doc).get(b"StructTreeRoot")).unwrap();
+    let root = root.as_dict().unwrap();
+    let Some(Object::Array(kids)) = resolved(&doc, root.get(b"K")) else {
+        panic!("the root lost its kids");
+    };
+    assert_eq!(kids.len(), 1);
+    let text = resolved(&doc, kids.first()).unwrap();
+    assert_eq!(
+        text.as_dict().unwrap().get(b"S").and_then(Object::as_name),
+        Some(&b"P"[..])
+    );
+    let tree = resolved(&doc, root.get(b"ParentTree")).unwrap();
+    assert_eq!(count(&doc, tree.as_dict().unwrap(), b"Nums"), 2);
     assert_eq!(count(&doc, &page(&doc), b"Annots"), 0);
 }
 
