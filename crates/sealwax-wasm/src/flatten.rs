@@ -1,5 +1,6 @@
-//! Flattening: fields and annotations drawn into their pages, and the template a form leaves
-//! once what was filled is taken away.
+//! Flattening: fields and annotations drawn into their pages, the template a form leaves once
+//! what was filled is taken away, and what annotations taken out of pages leave in the structure
+//! tree.
 
 use std::collections::BTreeMap;
 
@@ -142,6 +143,23 @@ impl Document {
     pub fn clear_flattened_form(&mut self) -> Result<usize, JsValue> {
         self.inner
             .clear_flattened_form()
+            .map_err(|error| core_error(&error))
+    }
+
+    /// Take out of a tagged document's structure tree what ties it to annotations no page lists
+    /// any more, after they were taken out by other means than sealwax's: the references to
+    /// them, the elements that leaves without kids, and their entries in the parent tree. A full
+    /// save then leaves the annotations out, and what they hold. sealwax's own operations
+    /// (flattening, redaction, `clearTemplate`, `removeSignatures`, `clearFlattenedForm`)
+    /// already do it. Returns how many references were taken out.
+    ///
+    /// # Errors
+    /// A `PdfError`: a `PdfLimitError` for a structure tree past what sealwax walks (rather than
+    /// references left behind), a `PdfTimeoutError` past the document's deadline.
+    #[wasm_bindgen(js_name = untieRemovedAnnotations)]
+    pub fn untie_removed_annotations(&mut self) -> Result<usize, JsValue> {
+        self.inner
+            .untie_removed_annotations()
             .map_err(|error| core_error(&error))
     }
 }

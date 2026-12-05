@@ -157,6 +157,7 @@ pub fn clear_template(doc: &mut Document, options: &TemplateOptions) -> Result<C
             annotations_removed += remove_added(doc, page)?;
         }
     }
+    doc.untie_removed_annotations()?;
     let (mut acro_form, location) = form(doc)?;
     if acro_form.remove(b"XFA").is_some() {
         store_form(doc, acro_form, location)?;

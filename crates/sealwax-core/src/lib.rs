@@ -29,11 +29,13 @@ mod limits;
 mod links;
 mod merge;
 mod metadata;
+mod number_tree;
 mod object;
 mod optimize;
 mod outline;
 mod save;
 mod serialize;
+mod structure;
 mod text;
 mod trailer;
 

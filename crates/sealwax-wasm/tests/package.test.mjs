@@ -231,6 +231,18 @@ test("what goes with a flattening another engine makes", () => {
   assert.equal(new TextDecoder().decode(rebuilt.save({ xref: "table" })).includes("FIELDVALUE"), false);
   const flattened = Document.fromBytes(marked);
   assert.equal(flattened.clearFlattenedForm(), 1);
+  // Another tool took the comment 4 out of the page; the structure tree (5, 6) still ties it.
+  const untied = Document.fromBytes(build([
+    "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+    "<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /Contents (REMOVEDNOTE) /StructParent 0 >>",
+    "<< /Type /StructTreeRoot /K [6 0 R] /ParentTree << /Nums [0 6 0 R] >> >>",
+    "<< /Type /StructElem /S /Annot /P 5 0 R /K << /Type /OBJR /Obj 4 0 R >> >>",
+  ]));
+  assert.equal(new TextDecoder().decode(untied.save({ xref: "table" })).includes("REMOVEDNOTE"), true);
+  assert.equal(untied.untieRemovedAnnotations(), 1);
+  assert.equal(new TextDecoder().decode(untied.save({ xref: "table" })).includes("REMOVEDNOTE"), false);
 });
 
 test("pages render to canvas pixels, turned, and a cancelled rendering draws nothing", () => {

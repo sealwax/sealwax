@@ -6,6 +6,24 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `Document::untie_removed_annotations` (`untie_removed_annotations` in Python,
+  `untieRemovedAnnotations` in WebAssembly): what ties a tagged document's structure tree to
+  annotations no page lists any more goes, for a caller that took annotations out by other means.
+
+### Fixed
+
+- In a tagged document, an annotation taken out of its page stayed reachable from the structure
+  tree (its `/OBJR`), so a full save kept it and what it held: a field's value, a comment's text
+  and author, a link's address. Flattening, redaction, `clear_template`, `apply_xfdf_with` with
+  `remove_annotations`, `remove_signatures` and `clear_flattened_form` now take its reference out
+  of the tree, the elements that leaves without kids (each written over with null, the root
+  kept), and its entry in the parent tree. The annotations the pages still list keep theirs. Each
+  of these operations unties every annotation no page lists, those taken out before it included,
+  and refuses (`LimitExceeded`) a structure tree or parent tree past what it walks rather than
+  leave references behind.
+
 ## [0.11.1] - 2026-12-05
 
 ### Fixed

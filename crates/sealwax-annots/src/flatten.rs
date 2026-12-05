@@ -160,6 +160,7 @@ pub(crate) fn flatten_scope(doc: &mut Document, scope: Scope) -> Result<Flattene
         catalog.remove(b"Perms");
         doc.set_object(catalog_id, Object::Dict(catalog));
     }
+    doc.untie_removed_annotations()?;
     Ok(painter.report)
 }
 
@@ -245,6 +246,7 @@ pub(crate) fn remove_annotations(doc: &mut Document) -> Result<usize> {
         catalog.remove(b"Perms");
         doc.set_object(catalog_id, Object::Dict(catalog));
     }
+    doc.untie_removed_annotations()?;
     Ok(removed)
 }
 
