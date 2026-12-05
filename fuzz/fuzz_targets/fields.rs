@@ -1,7 +1,7 @@
 #![no_main]
 //! Whatever the bytes: reading the fields of a form, setting the size of the text of its text
-//! and choice fields and filling them never panic, and the document saves into a file that opens
-//! again with the same pages.
+//! and choice fields, filling them and taking its signature fields out never panic, and the
+//! document saves into a file that opens again with the same pages.
 //!
 //!     cargo +nightly fuzz run fields fuzz/corpus/fields corpus/public -- -max_len=1048576
 
@@ -32,6 +32,9 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     if sealwax_annots::fill_fields(&mut document, &values).is_err() {
+        return;
+    }
+    if sealwax_annots::remove_signatures(&mut document, "").is_err() {
         return;
     }
     let Ok(saved) = document.save(&SaveOptions::default()) else {

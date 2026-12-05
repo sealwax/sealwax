@@ -373,6 +373,25 @@ test("the size of a field's text is set, read back, and refused for what takes n
   assert.equal(doc.fields()[0].fontSize, 0);
 });
 
+test("signature fields named so go with their certification, and the save leaves them behind", () => {
+  const signed = build([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R /Perms << /DocMDP 6 0 R >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [5 0 R] >>",
+    "<< /Fields [5 0 R] /SigFlags 3 >>",
+    "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Seal_1) /V 6 0 R /Rect [0 0 0 0] /P 3 0 R >>",
+    "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 30] /Contents (OLD-SIGNATURE) >>",
+  ]);
+  const doc = Document.fromBytes(signed);
+  assert.equal(doc.removeSignatures("Visa"), 0);
+  assert.equal(doc.removeSignatures("Seal_"), 1);
+  assert.deepEqual(doc.fields(), []);
+  assert.throws(() => doc.saveIncremental(), PdfError);
+  const saved = new TextDecoder().decode(doc.save({ xref: "table" }));
+  assert.ok(!saved.includes("OLD-SIGNATURE") && !saved.includes("/DocMDP") && !saved.includes("/SigFlags"));
+  assert.equal(doc.removeSignatures(""), 0);
+});
+
 test("an existing page accepts a fitted or stretched image within its pixel budget", () => {
   const png = new Uint8Array(readFileSync(new URL("../../sealwax-annots/tests/data/photo-12x10-alpha.png", import.meta.url)));
   const pdf = build([

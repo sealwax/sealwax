@@ -382,7 +382,7 @@ impl Document {
     /// Mark content as taken out of the document (redacted): [`Document::save_incremental`]
     /// refuses it from then on, since the bytes it was opened from, which an incremental save
     /// keeps, still hold that content. Save it whole instead. `sealwax_text::redact` marks the
-    /// documents it changes.
+    /// documents it changes, and so does `sealwax_annots::remove_signatures`.
     pub fn mark_redacted(&mut self) {
         self.redacted = true;
     }
@@ -414,8 +414,8 @@ impl Document {
     pub fn save_incremental(&self) -> Result<Vec<u8>> {
         if self.redacted {
             return Err(Error::Unsupported {
-                what: "an incremental save of a redacted document, which would keep what was \
-                       taken out: save it whole",
+                what: "an incremental save of a document content was taken out of (redacted, \
+                       or signatures removed), which would keep it: save it whole",
             });
         }
         save::incremental(self)

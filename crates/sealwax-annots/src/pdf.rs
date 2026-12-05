@@ -30,6 +30,25 @@ pub(crate) fn dict(doc: &Document, value: Option<&Object>) -> Result<Option<Dict
     })
 }
 
+/// `list` (an array, or a reference to one) changed by `change`: the array to write in its place
+/// when it is written in place; a referred array is written over, and `None` returned.
+pub(crate) fn changed_array(
+    doc: &mut Document,
+    list: Option<&Object>,
+    change: impl FnOnce(Vec<Object>) -> Vec<Object>,
+) -> Result<Option<Object>> {
+    Ok(match list {
+        Some(Object::Ref(id)) => {
+            if let Some(Object::Array(items)) = doc.object(*id)? {
+                doc.set_object(*id, Object::Array(change(items)));
+            }
+            None
+        }
+        Some(Object::Array(items)) => Some(Object::Array(change(items.clone()))),
+        _ => None,
+    })
+}
+
 /// The form's dictionary (`/AcroForm` of the catalog), empty when the document has none.
 pub(crate) fn acro_form(doc: &Document) -> Result<Dict> {
     Ok(match doc.object(doc.catalog_id())? {

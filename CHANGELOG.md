@@ -6,6 +6,21 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Signature fields can be taken out of a document by name (`remove_signatures` in Rust's
+  `sealwax-annots` and in Python, `removeSignatures` in WebAssembly): the fields whose full name
+  starts with a prefix, signed or empty, with their widgets, the certification's lock
+  (`/Perms /DocMDP`) when one of them set it, and, once no field is left signed, the validation
+  data (`/DSS`) and the form's signature flags. It returns how many fields were taken out. A
+  document changed after it was signed can so be signed again in fields of the same names: saved
+  in full, it no longer holds the signatures taken out, and an incremental save, which would keep
+  them, is refused; the fields and widgets taken out lose their values and appearances, which a
+  tagged document's structure tree may still reach. A signature of another name stays, but the
+  full save rewrites the bytes it signed: `verify_signatures` then finds it broken, and signing
+  the document again is refused; `/DSS` stays with it, with the certificates and revocation data
+  gathered for the signatures taken out.
+
 ## [0.10.0] - 2026-12-01
 
 ### Added

@@ -226,16 +226,7 @@ fn replaced(
             })
             .collect()
     };
-    Ok(match list {
-        Some(Object::Ref(id)) => {
-            if let Some(Object::Array(items)) = doc.object(*id)? {
-                doc.set_object(*id, Object::Array(swap(items)));
-            }
-            None
-        }
-        Some(Object::Array(items)) => Some(Object::Array(swap(items.clone()))),
-        _ => None,
-    })
+    Ok(pdf::changed_array(doc, list, swap)?)
 }
 
 /// `widget` added to the `/Kids` of `field`.

@@ -149,4 +149,21 @@ impl Document {
             Ok(pdf::annots::remove_field_appearances(inner, name)?)
         })
     }
+
+    /// Take out of the form the signature fields whose full name starts with `prefix`, signed
+    /// or empty, with their widgets; the certification's lock (`/Perms /DocMDP`) when one of
+    /// them set it; and, once no field is left signed, the validation data (`/DSS`) and the
+    /// form's signature flags. Returns how many fields were taken out: 0 when none has such a
+    /// name, the document then left as it was. An empty prefix takes every signature field out.
+    ///
+    /// The signatures taken out are still in the bytes the document was opened from: save it
+    /// with `save()`, which writes only what is still reached; `save_incremental()` is refused
+    /// from then on. A signature of another name stays, but `save()` rewrites the bytes it
+    /// signed: `verify_signatures` then finds it broken, and `sign` refuses the document (unless
+    /// `allow_broken_signatures`; a certification, which must come first, whatever). `/DSS`
+    /// stays with it, with the certificates and revocation data gathered for those taken out.
+    fn remove_signatures(&mut self, py: Python<'_>, prefix: &str) -> PyResult<usize> {
+        let inner = &mut self.inner;
+        run(py, || Ok(pdf::annots::remove_signatures(inner, prefix)?))
+    }
 }

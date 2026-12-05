@@ -248,17 +248,7 @@ fn remove_added(doc: &mut Document, page: sealwax_core::ObjId) -> Result<usize> 
         .enumerate()
         .filter_map(|(index, item)| (!added.contains(&index)).then_some(item))
         .collect();
-    let Some(Object::Dict(mut dict)) = doc.object(page)? else {
-        return Ok(0);
-    };
-    match dict.get(b"Annots") {
-        // An array of its own: written there, the page left as it is.
-        Some(Object::Ref(id)) => doc.set_object(*id, Object::Array(kept)),
-        _ => {
-            dict.insert("Annots", Object::Array(kept));
-            doc.set_object(page, Object::Dict(dict));
-        }
-    }
+    crate::page::store_annotations(doc, page, kept)?;
     Ok(added.len())
 }
 

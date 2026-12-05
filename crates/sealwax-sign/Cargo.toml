@@ -25,6 +25,7 @@ ring = "0.17.14"
 thiserror = { workspace = true }
 
 [dev-dependencies]
+sealwax-annots.workspace = true
 x509-cert = { version = "0.2.5", features = ["std"] }
 
 [lints]
