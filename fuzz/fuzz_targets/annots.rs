@@ -31,9 +31,8 @@ fuzz_target!(|data: &[u8]| {
     };
     let pages = document.page_count();
     let geometry = document.geometry();
-    if document.untie_removed_annotations().is_err() {
-        return;
-    }
+    // Refused past its limits, the untie leaves flattening to be fuzzed all the same.
+    let _ = document.untie_removed_annotations();
     // The stamp may fall off a page that is not Letter: then nothing changes.
     if sealwax_annots::apply_xfdf(&mut document, &xfdf(), true).is_err()
         && sealwax_annots::flatten(&mut document).is_err()

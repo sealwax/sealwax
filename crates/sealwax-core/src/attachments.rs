@@ -142,7 +142,7 @@ impl NewAttachment {
 }
 
 /// An entry of a name tree: its key as written, and its value.
-type NameTreeEntry = (Vec<u8>, Object);
+pub(crate) type NameTreeEntry = (Vec<u8>, Object);
 
 /// A file specification found, and where.
 struct Found {
@@ -478,7 +478,7 @@ impl Document {
     /// node or a list of them is not what the tree holds (a key that is no string, a value
     /// missing, a kid that is no dictionary). Reading takes what it can; rewriting the tree
     /// must not lose the rest.
-    fn name_tree_entries(&self, root: Dict) -> Result<(Vec<NameTreeEntry>, bool)> {
+    pub(crate) fn name_tree_entries(&self, root: Dict) -> Result<(Vec<NameTreeEntry>, bool)> {
         let mut entries = Vec::new();
         let mut whole = true;
         let mut seen = HashSet::new();
