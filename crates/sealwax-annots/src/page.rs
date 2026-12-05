@@ -72,6 +72,26 @@ pub(crate) fn store(doc: &mut Document, page_id: ObjId, mut page: Dict) {
     doc.set_object(page_id, Object::Dict(page));
 }
 
+/// Write `kept` as the annotations of the page `page_id`: over the array its `/Annots` refers to,
+/// the page then left as it is, else in the page, stored as [`store`] does.
+pub(crate) fn store_annotations(
+    doc: &mut Document,
+    page_id: ObjId,
+    kept: Vec<Object>,
+) -> Result<()> {
+    let Some(Object::Dict(mut page)) = doc.object(page_id)? else {
+        return Ok(());
+    };
+    match page.get(b"Annots") {
+        Some(Object::Ref(id)) => doc.set_object(*id, Object::Array(kept)),
+        _ => {
+            page.insert("Annots", Object::Array(kept));
+            store(doc, page_id, page);
+        }
+    }
+    Ok(())
+}
+
 /// A rectangle as the geometry reads it: normalized, at the `f32` precision hayro-syntax reads.
 fn read_rect(value: Option<&Object>) -> Option<Rect> {
     let values = pdf::number_array(value?)?;
