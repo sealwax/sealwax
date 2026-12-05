@@ -1,4 +1,4 @@
-//! Form fields created, and the size of a field's text set.
+//! Form fields created, the size of a field's text set, and signature fields taken out.
 
 use js_sys::Array;
 use wasm_bindgen::prelude::*;
@@ -106,6 +106,25 @@ impl Document {
     #[wasm_bindgen(js_name = setFieldFontSize)]
     pub fn set_field_font_size(&mut self, name: &str, size: f64) -> Result<(), JsValue> {
         sealwax_annots::set_field_font_size(&mut self.inner, name, size)
+            .map_err(|error| annots_error(&error))
+    }
+
+    /// Take out of the form the signature fields whose full name starts with `prefix`, signed or
+    /// empty, with their widgets; the certification's lock (`/Perms /DocMDP`) when one of them
+    /// set it; and, once no field is left signed, the validation data (`/DSS`) and the form's
+    /// signature flags. Returns how many fields were taken out: 0 when none has such a name, the
+    /// document then left as it was. An empty prefix takes every signature field out.
+    ///
+    /// The signatures taken out are still in the bytes the document was opened from: save it
+    /// with `save()`, which writes only what is still reached; `saveIncremental()` is refused
+    /// from then on. A signature of another name stays, but `save()` rewrites the bytes it
+    /// signed: a verification then finds it changed.
+    ///
+    /// # Errors
+    /// A `PdfError` when the document cannot be read (a `PdfTimeoutError` past its deadline).
+    #[wasm_bindgen(js_name = removeSignatures)]
+    pub fn remove_signatures(&mut self, prefix: &str) -> Result<usize, JsValue> {
+        sealwax_annots::remove_signatures(&mut self.inner, prefix)
             .map_err(|error| annots_error(&error))
     }
 }
