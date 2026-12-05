@@ -6,6 +6,13 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `remove_signatures` (0.11.0) left a signature in the file when a parent field held it and handed
+  it down to the field taken out: the parent stayed in the form, with its value. A parent the
+  fields taken out leave without kids now goes with them, with its value; a parent that keeps
+  other kids keeps its value, which they still hold.
+
 ## [0.11.0] - 2026-12-05
 
 ### Added

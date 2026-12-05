@@ -163,7 +163,7 @@ fn a_certification_goes_with_its_widget_its_lock_and_the_validation_data() {
 }
 
 #[test]
-fn a_field_under_a_parent_with_two_widgets_and_one_without_any_go() {
+fn a_field_under_a_parent_with_two_widgets_and_one_without_any_go_and_the_parent_with_them() {
     let sig = signature();
     // Object 5, the parent `Group`; 6, its signature field with the widgets 7 and 8; 9, a
     // signature field no page shows; 10, the page's annotations, an array of its own.
@@ -188,12 +188,8 @@ fn a_field_under_a_parent_with_two_widgets_and_one_without_any_go() {
     assert!(!holds_value(&pdf));
     let doc = open(pdf);
     let form = form(&doc);
-    // The parent stays, without kids.
-    assert_eq!(count(&doc, &form, b"Fields"), 1);
-    let group = resolved(&doc, form.get(b"Fields"))
-        .and_then(|fields| resolved(&doc, fields.as_array().unwrap().first()))
-        .unwrap();
-    assert_eq!(count(&doc, group.as_dict().unwrap(), b"Kids"), 0);
+    // The parent, left without kids, goes with its field.
+    assert_eq!(count(&doc, &form, b"Fields"), 0);
     assert_eq!(count(&doc, &page(&doc), b"Annots"), 0);
     assert!(!form.contains_key(b"SigFlags"));
 }
@@ -386,4 +382,72 @@ fn a_signature_field_without_a_name_of_its_own_counts_and_goes_with_an_empty_pre
     let form = form(&doc);
     assert_eq!(count(&doc, &form, b"Fields"), 0);
     assert!(!form.contains_key(b"SigFlags"));
+}
+
+#[test]
+fn a_signature_a_parent_hands_down_goes_with_the_last_field_that_holds_it() {
+    let sig = signature();
+    // Object 6, `Group.Seal`, holds the certification its only kid, the field `_1` (7), holds
+    // through it; `Group` (5) has no other kid.
+    let data = document(
+        "/AcroForm 4 0 R /Perms << /DocMDP 8 0 R >> /DSS 9 0 R",
+        "/Annots [7 0 R]",
+        &[
+            "<< /Fields [5 0 R] /SigFlags 3 >>",
+            "<< /T (Group) /Kids [6 0 R] >>",
+            "<< /T (Seal) /FT /Sig /Parent 5 0 R /V 8 0 R /Kids [7 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /T (_1) /Parent 6 0 R /Rect [10 10 110 30] \
+             /P 3 0 R >>",
+            &sig,
+            "<< /Type /DSS /Certs [] >>",
+        ],
+    );
+    let mut doc = open(data);
+    assert_eq!(remove_signatures(&mut doc, "Group.Seal._").unwrap(), 1);
+    let pdf = saved(&doc);
+    assert!(
+        !holds_value(&pdf),
+        "the signature handed down is still in the file"
+    );
+    let doc = open(pdf);
+    let catalog = catalog(&doc);
+    assert!(!catalog.contains_key(b"Perms") && !catalog.contains_key(b"DSS"));
+    let form = form(&doc);
+    assert_eq!(count(&doc, &form, b"Fields"), 0);
+    assert!(!form.contains_key(b"SigFlags"));
+    assert_eq!(count(&doc, &page(&doc), b"Annots"), 0);
+}
+
+#[test]
+fn a_parent_that_keeps_other_kids_keeps_the_signature_it_hands_down() {
+    let sig = signature();
+    // `Seal` (5) hands its value down to `_1` (6) and `_2` (7).
+    let data = document(
+        "/AcroForm 4 0 R /DSS 9 0 R",
+        "/Annots [6 0 R 7 0 R]",
+        &[
+            "<< /Fields [5 0 R] /SigFlags 3 >>",
+            "<< /T (Seal) /FT /Sig /V 8 0 R /Kids [6 0 R 7 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /T (_1) /Parent 5 0 R /Rect [10 10 110 30] \
+             /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Widget /T (_2) /Parent 5 0 R /Rect [10 40 110 60] \
+             /P 3 0 R >>",
+            &sig,
+            "<< /Type /DSS /Certs [] >>",
+        ],
+    );
+    let mut doc = open(data);
+    assert_eq!(remove_signatures(&mut doc, "Seal._1").unwrap(), 1);
+    let pdf = saved(&doc);
+    // `_2` still holds the signature: it stays, with the validation data and the flags.
+    assert!(holds_value(&pdf));
+    let doc = open(pdf);
+    assert!(catalog(&doc).contains_key(b"DSS"));
+    let form = form(&doc);
+    assert_eq!(form.get(b"SigFlags").and_then(Object::as_i64), Some(3));
+    let parent = resolved(&doc, form.get(b"Fields"))
+        .and_then(|fields| resolved(&doc, fields.as_array().unwrap().first()))
+        .unwrap();
+    assert_eq!(count(&doc, parent.as_dict().unwrap(), b"Kids"), 1);
+    assert_eq!(count(&doc, &page(&doc), b"Annots"), 1);
 }

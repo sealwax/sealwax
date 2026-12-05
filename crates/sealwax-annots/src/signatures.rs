@@ -19,28 +19,29 @@ struct SignatureField {
     dict: Dict,
 }
 
-/// A signature field to take out.
-struct Named {
-    field: ObjId,
-    /// Its parent in the field tree, when it has one.
-    parent: Option<ObjId>,
-    /// Its widgets: itself when merged with its widget, its kids that are no field.
+/// A node taken out of the field tree: a signature field named, or a parent it left without
+/// kids.
+struct Removed {
+    id: ObjId,
+    /// Its widgets: itself when merged with its widget, its kids that are widgets.
     widgets: Vec<ObjId>,
-    /// Its value, the signature dictionary, when that is an object of its own.
+    /// Its value, a signature dictionary, when that is an object of its own.
     value: Option<ObjId>,
 }
 
 /// Take out of the form the signature fields whose full name starts with `prefix`, signed or
 /// empty (document timestamps included): each field, from its parent's `/Kids` or the form's
-/// `/Fields`, and its widgets, from the pages. The certification's lock (`/Perms /DocMDP`) goes
-/// when one of them set it; a lock another signature set stays. When no signature field is left
-/// signed, the validation data (`/DSS`) goes, and the form's `/SigFlags` then says only that
-/// signature fields exist, or goes with the last of them. Returns how many fields were taken
-/// out: 0 when no signature field has such a name, the document then left as it was.
+/// `/Fields`, and its widgets, from the pages. A parent they leave without kids goes the same
+/// way, with the value it hands down, a signature included; a parent that keeps other kids keeps
+/// its value, which they still hold. The certification's lock (`/Perms /DocMDP`) goes when one of
+/// the values taken out is the certification; a lock another signature set stays. When no
+/// signature field is left signed, the validation data (`/DSS`) goes, and the form's `/SigFlags`
+/// then says only that signature fields exist, or goes with the last of them. Returns how many
+/// signature fields were taken out, the parents gone with them not counted: 0 when no signature
+/// field has such a name, the document then left as it was.
 ///
 /// The name is the caller's to give: which signatures are its own is not guessed. An empty
 /// prefix takes every signature field out, those without a partial name of their own included.
-/// A parent left without kids stays in the field tree.
 ///
 /// The signatures taken out are still in the bytes the document was opened from: save it in
 /// full ([`Document::save`]), which writes only what is still reached. An incremental save, which
@@ -58,24 +59,28 @@ struct Named {
 /// # Errors
 /// [`crate::Error::Pdf`] when the document cannot be read, or past its deadline.
 pub fn remove_signatures(doc: &mut Document, prefix: &str) -> Result<usize> {
-    let named = named(doc, prefix)?;
-    if named.is_empty() {
+    let mut removed = named(doc, prefix)?;
+    let count = removed.len();
+    if count == 0 {
         return Ok(0);
     }
-    let fields: HashSet<ObjId> = named.iter().map(|field| field.field).collect();
-    let parents: HashSet<ObjId> = named.iter().filter_map(|field| field.parent).collect();
-    let widgets: HashSet<ObjId> = named
+    let fields: HashSet<ObjId> = removed.iter().map(|node| node.id).collect();
+    for parent in detach(doc, &fields)? {
+        if let Some(Object::Dict(dict)) = doc.object(parent)? {
+            removed.push(removal(doc, parent, &dict)?);
+        }
+    }
+    let widgets: HashSet<ObjId> = removed
         .iter()
-        .flat_map(|field| field.widgets.clone())
+        .flat_map(|node| node.widgets.clone())
         .collect();
-    let values: HashSet<ObjId> = named.iter().filter_map(|field| field.value).collect();
-    detach(doc, &fields, &parents)?;
+    let values: HashSet<ObjId> = removed.iter().filter_map(|node| node.value).collect();
     remove_widgets(doc, &widgets)?;
     release_certification(doc, &values)?;
-    empty_removed(doc, &named)?;
+    empty_removed(doc, &removed)?;
     forget_signatures(doc)?;
     doc.mark_redacted();
-    Ok(named.len())
+    Ok(count)
 }
 
 /// The signature fields of the form, as the census of `sealwax-core` counts them: the nodes of
@@ -137,24 +142,27 @@ fn has_field_kids(doc: &Document, node: &Dict) -> Result<bool> {
 }
 
 /// The signature fields of the form whose full name starts with `prefix`.
-fn named(doc: &Document, prefix: &str) -> Result<Vec<Named>> {
+fn named(doc: &Document, prefix: &str) -> Result<Vec<Removed>> {
     let mut found = Vec::new();
     for field in signature_fields(doc)? {
-        if !field.name.starts_with(prefix) {
-            continue;
+        if field.name.starts_with(prefix) {
+            found.push(removal(doc, field.id, &field.dict)?);
         }
-        found.push(Named {
-            field: field.id,
-            parent: field.dict.get(b"Parent").and_then(Object::as_ref_id),
-            widgets: widgets(doc, field.id, &field.dict)?,
-            value: field.dict.get(b"V").and_then(Object::as_ref_id),
-        });
     }
     Ok(found)
 }
 
-/// The widgets of the signature field `id` (`field`): itself when merged with its widget, and
-/// its kids, none of which is a field.
+/// What goes with the node `id` (`node`) of the field tree: its widgets and its value.
+fn removal(doc: &Document, id: ObjId, node: &Dict) -> Result<Removed> {
+    Ok(Removed {
+        id,
+        widgets: widgets(doc, id, node)?,
+        value: node.get(b"V").and_then(Object::as_ref_id),
+    })
+}
+
+/// The widgets of the node `id` (`field`) of the field tree: itself when merged with its widget,
+/// and its kids that are widgets.
 fn widgets(doc: &Document, id: ObjId, field: &Dict) -> Result<Vec<ObjId>> {
     let mut found = Vec::new();
     if field.get(b"Subtype").and_then(Object::as_name) == Some(b"Widget") {
@@ -181,32 +189,73 @@ fn names(item: &Object, ids: &HashSet<ObjId>) -> bool {
     item.as_ref_id().is_some_and(|id| ids.contains(&id))
 }
 
-/// Take `fields` out of the form's `/Fields` and calculation order, and out of the `/Kids` of
-/// `parents`.
-fn detach(doc: &mut Document, fields: &HashSet<ObjId>, parents: &HashSet<ObjId>) -> Result<()> {
+/// Take `fields` out of the field tree: out of their parents' `/Kids`, and out of the form's
+/// `/Fields` and calculation order. A parent they leave without kids goes the same way, and so on
+/// up the tree. Returns those parents.
+fn detach(doc: &mut Document, fields: &HashSet<ObjId>) -> Result<Vec<ObjId>> {
+    let mut gone = fields.clone();
+    let mut emptied = Vec::new();
+    let mut level = fields.clone();
+    // Each round takes out only nodes not yet gone: a loop of `/Parent` ends.
+    while !level.is_empty() {
+        let mut next = HashSet::new();
+        for parent in parents(doc, &level)? {
+            if !gone.contains(&parent) && leave_kids(doc, parent, &gone)? {
+                next.insert(parent);
+            }
+        }
+        gone.extend(&next);
+        emptied.extend(next.iter().copied());
+        level = next;
+    }
+    leave_form(doc, &gone)?;
+    Ok(emptied)
+}
+
+/// The parents (`/Parent`) of `nodes` in the field tree.
+fn parents(doc: &Document, nodes: &HashSet<ObjId>) -> Result<HashSet<ObjId>> {
+    let mut found = HashSet::new();
+    for &node in nodes {
+        doc.check_time()?;
+        if let Some(Object::Dict(dict)) = doc.object(node)?
+            && let Some(parent) = dict.get(b"Parent").and_then(Object::as_ref_id)
+        {
+            found.insert(parent);
+        }
+    }
+    Ok(found)
+}
+
+/// Take `gone` out of the `/Kids` of `parent`: whether it had one of them, and is left without
+/// kids.
+fn leave_kids(doc: &mut Document, parent: ObjId, gone: &HashSet<ObjId>) -> Result<bool> {
+    let Some(Object::Dict(mut dict)) = doc.object(parent)? else {
+        return Ok(false);
+    };
+    if !kids(doc, &dict)?.iter().any(|kid| names(kid, gone)) {
+        return Ok(false);
+    }
+    if let Some(list) = pdf::changed_array(doc, dict.get(b"Kids"), |items| without(items, gone))? {
+        dict.insert("Kids", list);
+        doc.set_object(parent, Object::Dict(dict.clone()));
+    }
+    Ok(kids(doc, &dict)?.is_empty())
+}
+
+/// Take `gone` out of the form's `/Fields` and calculation order.
+fn leave_form(doc: &mut Document, gone: &HashSet<ObjId>) -> Result<()> {
     let (mut form, location) = form(doc)?;
     let mut changed = false;
     for key in ["Fields", "CO"] {
-        if let Some(list) = pdf::changed_array(doc, form.get(key.as_bytes()), |items| {
-            without(items, fields)
-        })? {
+        if let Some(list) =
+            pdf::changed_array(doc, form.get(key.as_bytes()), |items| without(items, gone))?
+        {
             form.insert(key, list);
             changed = true;
         }
     }
     if changed {
         store_form(doc, form, location)?;
-    }
-    for &parent in parents {
-        let Some(Object::Dict(mut dict)) = doc.object(parent)? else {
-            continue;
-        };
-        if let Some(kids) =
-            pdf::changed_array(doc, dict.get(b"Kids"), |items| without(items, fields))?
-        {
-            dict.insert("Kids", kids);
-            doc.set_object(parent, Object::Dict(dict));
-        }
     }
     Ok(())
 }
@@ -263,14 +312,14 @@ fn release_certification(doc: &mut Document, values: &HashSet<ObjId>) -> Result<
 /// Empty the fields and widgets taken out, which a structure tree may still reach (a widget's
 /// `/OBJR`): their values and appearances taken out of them, each value that is an object of its
 /// own written over with null.
-fn empty_removed(doc: &mut Document, named: &[Named]) -> Result<()> {
-    for field in named {
+fn empty_removed(doc: &mut Document, removed: &[Removed]) -> Result<()> {
+    for node in removed {
         doc.check_time()?;
-        strip(doc, field.field, &[b"V", b"AP"])?;
-        for &widget in &field.widgets {
+        strip(doc, node.id, &[b"V", b"AP"])?;
+        for &widget in &node.widgets {
             strip(doc, widget, &[b"AP"])?;
         }
-        if let Some(value) = field.value {
+        if let Some(value) = node.value {
             doc.set_object(value, Object::Null);
         }
     }
