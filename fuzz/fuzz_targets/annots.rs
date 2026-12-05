@@ -1,7 +1,8 @@
 #![no_main]
-//! Whatever the bytes: flattening the annotations and applying an XFDF of a signing page (a PNG
-//! stamp and a free text on the first page) never panic, and the document saves into a file that
-//! opens again with the same pages and geometry.
+//! Whatever the bytes: untying the structure tree from annotations no page lists, flattening the
+//! annotations and applying an XFDF of a signing page (a PNG stamp and a free text on the first
+//! page) never panic, and the document saves into a file that opens again with the same pages and
+//! geometry.
 //!
 //!     cargo +nightly fuzz run annots fuzz/corpus/annots corpus/public -- -max_len=1048576
 
@@ -30,6 +31,9 @@ fuzz_target!(|data: &[u8]| {
     };
     let pages = document.page_count();
     let geometry = document.geometry();
+    if document.untie_removed_annotations().is_err() {
+        return;
+    }
     // The stamp may fall off a page that is not Letter: then nothing changes.
     if sealwax_annots::apply_xfdf(&mut document, &xfdf(), true).is_err()
         && sealwax_annots::flatten(&mut document).is_err()
