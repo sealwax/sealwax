@@ -128,7 +128,7 @@ fn holds_value(pdf: &[u8]) -> bool {
 #[test]
 fn a_certification_goes_with_its_widget_its_lock_and_the_validation_data() {
     let sig = signature();
-    let field = merged("AATL_Signature_1", Some(6));
+    let field = merged("Seal_1", Some(6));
     let data = document(
         "/AcroForm 4 0 R /Perms << /DocMDP 6 0 R >> /DSS 7 0 R",
         "/Annots [5 0 R 8 0 R]",
@@ -142,7 +142,7 @@ fn a_certification_goes_with_its_widget_its_lock_and_the_validation_data() {
     );
     assert!(holds_value(&data));
     let mut doc = open(data);
-    assert_eq!(remove_signatures(&mut doc, "AATL_Signature_").unwrap(), 1);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
     // The bytes it was opened from still hold the signature: an incremental save is refused.
     assert!(doc.save_incremental().is_err());
     let pdf = saved(&doc);
@@ -173,20 +173,17 @@ fn a_field_under_a_parent_with_two_widgets_and_one_without_any_go() {
         &[
             "<< /Fields [5 0 R 9 0 R] /SigFlags 3 >>",
             "<< /T (Group) /Kids [6 0 R] >>",
-            "<< /T (AATL_Signature_2) /FT /Sig /Parent 5 0 R /Kids [7 0 R 8 0 R] /V 11 0 R >>",
+            "<< /T (Seal_2) /FT /Sig /Parent 5 0 R /Kids [7 0 R 8 0 R] /V 11 0 R >>",
             "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [10 10 90 40] /P 3 0 R >>",
             "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [10 50 90 80] /P 3 0 R >>",
-            "<< /T (AATL_Signature_3) /FT /Sig >>",
+            "<< /T (Seal_3) /FT /Sig >>",
             "[7 0 R 8 0 R]",
             &sig,
         ],
     );
     let mut doc = open(data);
-    assert_eq!(
-        remove_signatures(&mut doc, "Group.AATL_Signature_").unwrap(),
-        1
-    );
-    assert_eq!(remove_signatures(&mut doc, "AATL_Signature_").unwrap(), 1);
+    assert_eq!(remove_signatures(&mut doc, "Group.Seal_").unwrap(), 1);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
     let pdf = saved(&doc);
     assert!(!holds_value(&pdf));
     let doc = open(pdf);
@@ -204,7 +201,7 @@ fn a_field_under_a_parent_with_two_widgets_and_one_without_any_go() {
 #[test]
 fn a_signature_of_another_name_keeps_its_field_its_lock_and_the_validation_data() {
     let sig = signature();
-    let ours = merged("AATL_Signature_1", Some(7));
+    let ours = merged("Seal_1", Some(7));
     let theirs = merged("Visa", Some(8));
     // The certification is `Visa`'s, and `/Perms` an object of its own.
     let data = document(
@@ -221,7 +218,7 @@ fn a_signature_of_another_name_keeps_its_field_its_lock_and_the_validation_data(
         ],
     );
     let mut doc = open(data);
-    assert_eq!(remove_signatures(&mut doc, "AATL_Signature_").unwrap(), 1);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
     let doc = open(saved(&doc));
     let catalog = catalog(&doc);
     let perms = resolved(&doc, catalog.get(b"Perms")).unwrap();
@@ -238,7 +235,7 @@ fn a_signature_of_another_name_keeps_its_field_its_lock_and_the_validation_data(
 #[test]
 fn an_empty_signature_field_left_keeps_the_flag_that_says_so() {
     let sig = signature();
-    let ours = merged("AATL_Signature_1", Some(7));
+    let ours = merged("Seal_1", Some(7));
     let empty = merged("Witness", None);
     // `/Fields` is an array of its own.
     let data = document(
@@ -254,7 +251,7 @@ fn an_empty_signature_field_left_keeps_the_flag_that_says_so() {
         ],
     );
     let mut doc = open(data);
-    assert_eq!(remove_signatures(&mut doc, "AATL_").unwrap(), 1);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
     let doc = open(saved(&doc));
     assert!(!catalog(&doc).contains_key(b"DSS"));
     let form = form(&doc);
@@ -273,13 +270,13 @@ fn no_signature_field_of_that_name_leaves_the_document_as_it_was() {
         &[
             "<< /Fields [5 0 R 6 0 R] /SigFlags 3 >>",
             &theirs,
-            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (AATL_Signature_note) \
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Seal_note) \
              /Rect [10 10 90 40] /P 3 0 R >>",
             &sig,
         ],
     );
     let mut doc = open(data.clone());
-    assert_eq!(remove_signatures(&mut doc, "AATL_Signature_").unwrap(), 0);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 0);
     assert_eq!(doc.save_incremental().unwrap(), data);
     let mut plain = open(document("", "", &[]));
     assert_eq!(remove_signatures(&mut plain, "").unwrap(), 0);
@@ -288,7 +285,7 @@ fn no_signature_field_of_that_name_leaves_the_document_as_it_was() {
 #[test]
 fn an_encrypted_document_loses_them_and_saves_decrypted() {
     let sig = signature();
-    let field = merged("AATL_Signature_1", Some(6));
+    let field = merged("Seal_1", Some(6));
     let data = document(
         "/AcroForm 4 0 R /Perms << /DocMDP 6 0 R >>",
         "/Annots [5 0 R]",
@@ -306,11 +303,87 @@ fn an_encrypted_document_loses_them_and_saves_decrypted() {
         .unwrap();
     let mut doc = open(encrypted);
     assert!(doc.is_encrypted());
-    assert_eq!(remove_signatures(&mut doc, "AATL_Signature_").unwrap(), 1);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
     let pdf = saved(&doc);
     assert!(!holds_value(&pdf));
     let doc = open(pdf);
     assert!(!doc.is_encrypted());
     assert!(!catalog(&doc).contains_key(b"Perms"));
     assert!(fields(&doc, None).unwrap().is_empty());
+}
+
+#[test]
+fn a_tagged_document_keeps_neither_the_value_nor_the_look_its_structure_reaches() {
+    let sig = signature();
+    let look = "BT (Signed by the signer) Tj ET";
+    let appearance = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] /Length {} >>\nstream\n{look}\nendstream",
+        look.len()
+    );
+    // The widget, object 5, is reached from the structure tree (8 and 9) through its `/OBJR`.
+    let data = document(
+        "/AcroForm 4 0 R /StructTreeRoot 8 0 R /MarkInfo << /Marked true >>",
+        "/Annots [5 0 R] /StructParents 0",
+        &[
+            "<< /Fields [5 0 R] /SigFlags 3 >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Seal_1) /V 6 0 R /AP << /N 7 0 R >> \
+             /Rect [10 10 110 30] /P 3 0 R /StructParent 0 >>",
+            &sig,
+            &appearance,
+            "<< /Type /StructTreeRoot /K 9 0 R /ParentTree << /Nums [0 9 0 R] >> >>",
+            "<< /Type /StructElem /S /Form /P 8 0 R /K << /Type /OBJR /Obj 5 0 R /Pg 3 0 R >> >>",
+        ],
+    );
+    let mut doc = open(data);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
+    let pdf = saved(&doc);
+    assert!(
+        !holds_value(&pdf),
+        "the signature's value is still in the file"
+    );
+    let doc = open(pdf);
+    let element = resolved(&doc, catalog(&doc).get(b"StructTreeRoot"))
+        .and_then(|root| resolved(&doc, root.as_dict().unwrap().get(b"K")))
+        .unwrap();
+    let reference = element.as_dict().unwrap().get(b"K").unwrap().clone();
+    let widget = resolved(&doc, reference.as_dict().unwrap().get(b"Obj")).unwrap();
+    let widget = widget.as_dict().unwrap();
+    assert!(!widget.contains_key(b"V") && !widget.contains_key(b"AP"));
+    assert_eq!(count(&doc, &page(&doc), b"Annots"), 0);
+}
+
+#[test]
+fn a_signature_field_without_a_name_of_its_own_counts_and_goes_with_an_empty_prefix() {
+    let sig = signature();
+    let ours = merged("Seal_1", Some(7));
+    // Object 6: a signed signature field merged with its widget, without `/T`.
+    let data = document(
+        "/AcroForm 4 0 R /DSS 9 0 R",
+        "/Annots [5 0 R 6 0 R]",
+        &[
+            "<< /Fields [5 0 R 6 0 R] /SigFlags 3 >>",
+            &ours,
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /V 8 0 R /Rect [0 0 0 0] /P 3 0 R >>",
+            &sig,
+            &sig,
+            "<< /Type /DSS /Certs [] >>",
+        ],
+    );
+    let mut doc = open(data);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
+    // The field without a name is still signed: the validation data and the flags stay.
+    let kept = open(saved(&doc));
+    assert!(catalog(&kept).contains_key(b"DSS"));
+    assert_eq!(
+        form(&kept).get(b"SigFlags").and_then(Object::as_i64),
+        Some(3)
+    );
+    assert_eq!(remove_signatures(&mut doc, "").unwrap(), 1);
+    let pdf = saved(&doc);
+    assert!(!holds_value(&pdf));
+    let doc = open(pdf);
+    assert!(!catalog(&doc).contains_key(b"DSS"));
+    let form = form(&doc);
+    assert_eq!(count(&doc, &form, b"Fields"), 0);
+    assert!(!form.contains_key(b"SigFlags"));
 }

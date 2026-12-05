@@ -118,7 +118,8 @@ impl Document {
     /// The signatures taken out are still in the bytes the document was opened from: save it
     /// with `save()`, which writes only what is still reached; `saveIncremental()` is refused
     /// from then on. A signature of another name stays, but `save()` rewrites the bytes it
-    /// signed: a verification then finds it changed.
+    /// signed: a verification then finds it changed. `/DSS` stays with it, with the certificates
+    /// and revocation data gathered for those taken out.
     ///
     /// # Errors
     /// A `PdfError` when the document cannot be read (a `PdfTimeoutError` past its deadline).

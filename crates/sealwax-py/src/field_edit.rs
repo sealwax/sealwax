@@ -160,7 +160,8 @@ impl Document {
     /// with `save()`, which writes only what is still reached; `save_incremental()` is refused
     /// from then on. A signature of another name stays, but `save()` rewrites the bytes it
     /// signed: `verify_signatures` then finds it broken, and `sign` refuses the document (unless
-    /// `allow_broken_signatures`; a certification, which must come first, whatever).
+    /// `allow_broken_signatures`; a certification, which must come first, whatever). `/DSS`
+    /// stays with it, with the certificates and revocation data gathered for those taken out.
     fn remove_signatures(&mut self, py: Python<'_>, prefix: &str) -> PyResult<usize> {
         let inner = &mut self.inner;
         run(py, || Ok(pdf::annots::remove_signatures(inner, prefix)?))

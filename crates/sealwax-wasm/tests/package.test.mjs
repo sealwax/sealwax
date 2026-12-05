@@ -379,12 +379,12 @@ test("signature fields named so go with their certification, and the save leaves
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [5 0 R] >>",
     "<< /Fields [5 0 R] /SigFlags 3 >>",
-    "<< /Type /Annot /Subtype /Widget /FT /Sig /T (AATL_Signature_1) /V 6 0 R /Rect [0 0 0 0] /P 3 0 R >>",
+    "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Seal_1) /V 6 0 R /Rect [0 0 0 0] /P 3 0 R >>",
     "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 30] /Contents (OLD-SIGNATURE) >>",
   ]);
   const doc = Document.fromBytes(signed);
   assert.equal(doc.removeSignatures("Visa"), 0);
-  assert.equal(doc.removeSignatures("AATL_Signature_"), 1);
+  assert.equal(doc.removeSignatures("Seal_"), 1);
   assert.deepEqual(doc.fields(), []);
   assert.throws(() => doc.saveIncremental(), PdfError);
   const saved = new TextDecoder().decode(doc.save({ xref: "table" }));

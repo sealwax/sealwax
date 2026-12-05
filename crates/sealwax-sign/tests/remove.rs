@@ -36,7 +36,7 @@ fn changed(pdf: Vec<u8>) -> Vec<u8> {
 #[test]
 fn a_certified_document_changed_is_certified_again_once_its_certification_is_out() {
     let signer = TestSigner::new();
-    let options = Options::new("AATL_Signature_1", Kind::certification());
+    let options = Options::new("Seal_1", Kind::certification());
     let certified = sign(&document(), &signer, &options, None).unwrap().pdf;
     let old = signatures(&certified, signer.public_key())
         .remove(0)
@@ -53,7 +53,7 @@ fn a_certified_document_changed_is_certified_again_once_its_certification_is_out
     ));
 
     let mut doc = Document::open(changed, &OpenOptions::default()).unwrap();
-    assert_eq!(remove_signatures(&mut doc, "AATL_Signature_").unwrap(), 1);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
     let cleared = doc
         .save(&SaveOptions::default().xref(XrefFormat::Table))
         .unwrap();
@@ -64,32 +64,32 @@ fn a_certified_document_changed_is_certified_again_once_its_certification_is_out
     let checks = verify_signatures(&certified).unwrap();
     assert_eq!(checks.len(), 1);
     assert!(checks[0].is_intact(), "{:?}", checks[0]);
-    assert_eq!(checks[0].field, "AATL_Signature_1");
+    assert_eq!(checks[0].field, "Seal_1");
     assert_eq!(checks[0].kind, SignatureKind::Certification);
 }
 
 #[test]
 fn a_signature_of_another_name_stays_and_the_full_save_breaks_it() {
     let signer = TestSigner::new();
-    let ours = Options::new("AATL_Signature_1", Kind::certification());
+    let ours = Options::new("Seal_1", Kind::certification());
     let certified = sign(&document(), &signer, &ours, None).unwrap().pdf;
     let theirs = Options::new("Visa", Kind::Approval);
     let approved = sign(&certified, &signer, &theirs, None).unwrap().pdf;
 
     let mut doc = Document::open(changed(approved), &OpenOptions::default()).unwrap();
-    assert_eq!(remove_signatures(&mut doc, "AATL_Signature_").unwrap(), 1);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
     let saved = doc.save(&SaveOptions::default()).unwrap();
     let checks = verify_signatures(&saved).unwrap();
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].field, "Visa");
     assert!(matches!(checks[0].integrity, Integrity::Broken(_)));
     // Nothing is signed over a broken signature, and a certification must come first.
-    let again = Options::new("AATL_Signature_2", Kind::Approval);
+    let again = Options::new("Seal_2", Kind::Approval);
     assert!(matches!(
         sign(&saved, &signer, &again, None),
         Err(Error::BrokenSignature { .. })
     ));
-    let mut certify = Options::new("AATL_Signature_1", Kind::certification());
+    let mut certify = Options::new("Seal_1", Kind::certification());
     certify.allow_broken_signatures = true;
     assert!(matches!(
         sign(&saved, &signer, &certify, None),

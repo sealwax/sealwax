@@ -36,7 +36,7 @@ export async function use(bytes: Uint8Array): Promise<number> {
   const fields: Field[] = doc.fields();
   const sizes: number[] = fields.map((field) => field.fontSize);
   if (fields[0]?.kind === "text") doc.setFieldFontSize(fields[0].name, 9);
-  const removed: number = doc.removeSignatures("AATL_Signature_");
+  const removed: number = doc.removeSignatures("Seal_");
   const page: RenderedPage | null = doc.renderRgba(0, 1);
   const drawn: Drawings = doc.drawings(0, true);
   const links: Link[] = doc.links(0);

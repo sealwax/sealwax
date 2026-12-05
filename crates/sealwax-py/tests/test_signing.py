@@ -191,37 +191,37 @@ def test_signatures_are_verified_and_a_broken_one_refuses_the_next():
 
 def test_a_certified_document_changed_is_certified_again_once_its_certification_is_out():
     signer = KeySigner()
-    certified = sealwax.sign(text_page(), signer, field="AATL_Signature_1", certify=True).pdf
+    certified = sealwax.sign(text_page(), signer, field="Seal_1", certify=True).pdf
     changed = sealwax.Document.from_bytes(certified)
     changed.add_field("note", "text", 0, (80, 200, 300, 230))
     changed_pdf = changed.save_incremental()
     with pytest.raises(sealwax.SignatureError, match="already has a field"):
-        sealwax.sign(changed_pdf, signer, field="AATL_Signature_1", certify=True)
+        sealwax.sign(changed_pdf, signer, field="Seal_1", certify=True)
 
     document = sealwax.Document.from_bytes(changed_pdf)
     assert document.remove_signatures(prefix="Visa") == 0
-    assert document.remove_signatures(prefix="AATL_Signature_") == 1
-    with pytest.raises(sealwax.PdfError):
+    assert document.remove_signatures(prefix="Seal_") == 1
+    with pytest.raises(sealwax.PdfError, match="signatures removed"):
         document.save_incremental()
     cleared = document.save(xref="table")
     assert b"/DocMDP" not in cleared and b"/ByteRange" not in cleared
     assert sealwax.verify_signatures(cleared) == []
-    again = sealwax.sign(cleared, signer, field="AATL_Signature_1", certify=True).pdf
+    again = sealwax.sign(cleared, signer, field="Seal_1", certify=True).pdf
     assert [(c["field"], c["kind"], c["integrity"]) for c in sealwax.verify_signatures(again)] == [
-        ("AATL_Signature_1", "certification", "intact"),
+        ("Seal_1", "certification", "intact"),
     ]
 
 
 def test_a_signature_of_another_name_stays_broken_by_the_full_save():
     signer = KeySigner()
-    certified = sealwax.sign(text_page(), signer, field="AATL_Signature_1", certify=True).pdf
+    certified = sealwax.sign(text_page(), signer, field="Seal_1", certify=True).pdf
     approved = sealwax.sign(certified, signer, field="Visa").pdf
     document = sealwax.Document.from_bytes(approved)
-    assert document.remove_signatures("AATL_Signature_") == 1
+    assert document.remove_signatures("Seal_") == 1
     saved = document.save()
     assert [(c["field"], c["integrity"]) for c in sealwax.verify_signatures(saved)] == [("Visa", "broken")]
     with pytest.raises(sealwax.SignatureError, match="not intact"):
-        sealwax.sign(saved, signer, field="AATL_Signature_2")
+        sealwax.sign(saved, signer, field="Seal_2")
 
 
 def test_a_document_timestamp_that_fails_is_a_timestamp_error():
