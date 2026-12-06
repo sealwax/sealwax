@@ -24,6 +24,7 @@ mod encrypt;
 mod error;
 mod flattened;
 mod form_census;
+mod form_removal;
 mod geometry;
 mod limits;
 mod links;

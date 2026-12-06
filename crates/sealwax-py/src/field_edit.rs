@@ -161,7 +161,9 @@ impl Document {
     /// from then on. A signature of another name stays, but `save()` rewrites the bytes it
     /// signed: `verify_signatures` then finds it broken, and `sign` refuses the document (unless
     /// `allow_broken_signatures`; a certification, which must come first, whatever). `/DSS`
-    /// stays with it, with the certificates and revocation data gathered for those taken out.
+    /// stays with it, with the certificates and revocation data gathered for those taken out,
+    /// and so does a usage rights signature (`/Perms /UR3`), since the form stays; `flatten`
+    /// takes both out with the form.
     fn remove_signatures(&mut self, py: Python<'_>, prefix: &str) -> PyResult<usize> {
         let inner = &mut self.inner;
         run(py, || Ok(pdf::annots::remove_signatures(inner, prefix)?))

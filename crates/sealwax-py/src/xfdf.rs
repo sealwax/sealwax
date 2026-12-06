@@ -46,7 +46,8 @@ fn applied_dict<'py>(
 }
 
 /// `pdf_content` with a signing page's XFDF applied (what it has flattened first when
-/// `flatten` is set, taken out first when `remove_annotations` is).
+/// `flatten` is set, taken out first when `remove_annotations` is; either way the form goes with
+/// its signature permissions and validation data).
 #[pyfunction]
 #[pyo3(signature = (
     pdf_content, xfdf_data, *, flatten=true, remove_annotations=false, fonts=None,
@@ -217,7 +218,9 @@ fn new_mark(mark: &Bound<'_, PyDict>, position: usize) -> PyResult<pdf::annots::
 impl Document {
     /// Apply the XFDF a signing page exported: flatten what the document has first when
     /// `flatten` is set, then draw the XFDF's pictures, texts and drawings. `remove_annotations` takes the
-    /// document's own annotations (links but) and form out first, nothing of them painted.
+    /// document's own annotations (links but) and form out first, nothing of them painted. Either
+    /// way the form goes with its signature permissions and validation data: when that takes
+    /// signature data out, `save_incremental()` is refused from then on.
     /// Several XFDF apply one after the other. `pages` lists the pages that changed (from 0).
     /// `fonts` (`{"Caveat": bytes}`, by the font the XFDF names) and `default_font` (for every
     /// other) are TrueType or OpenType programs the free texts are drawn with, embedded: each

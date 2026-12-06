@@ -14,6 +14,9 @@ All notable changes to sealwax are recorded here. The format follows
 - `Document::signature_fields` (Rust): the form's signature fields, each with the signature it
   holds, its own value or the one a parent hands down to it. It is the one rule sealwax reads
   wherever a signature field counts as signed.
+- `Document::remove_form` and `Document::remove_validation_data` (Rust): the form taken out of
+  the catalog with the signature permissions (`/Perms`) and the validation data (`/DSS`), and the
+  validation data alone. Flattening, `clear_flattened_form` and `remove_signatures` call them.
 
 ### Changed
 
@@ -27,9 +30,26 @@ All notable changes to sealwax are recorded here. The format follows
   such a field by its full name.
 - The field tree is read 32 levels deep, each object once: a deeper signature field refuses
   verifying and signing (`LimitExceeded`) rather than going unseen.
+- When flattening, taking a form's annotations out, `clear_flattened_form` or `clear_template`
+  take signature data out (a signed field, a certification's lock, or validation data),
+  `save_incremental` is refused afterwards, as after `remove_signatures`: the bytes the document
+  was opened from still hold it. A form nobody signed, usage rights alone (`/UR3`) included, can
+  still be saved incrementally.
 
 ### Fixed
 
+- Flattening a signed document (`flatten`, `flatten_fields`, `apply_xfdf` with `flatten` or
+  `remove_annotations`, `apply_redactions`) took its form and signature permissions out but kept
+  its validation data (`/DSS`): the signers' certificates, OCSP responses and CRLs. It goes now
+  too, and `clear_flattened_form`, which kept both, takes `/Perms` and `/DSS` out as well (its
+  `/DocMDP` kept the signature itself in the saved file). A usage rights signature (`/UR3`) goes
+  with the form it grants rights over; `remove_signatures`, which keeps the form, keeps it. The
+  signature dictionaries the fields held are written over with null, for a form action that still
+  names a field.
+- `clear_template` cleared the value of a signed field but kept the signature: the
+  certification's lock (`/Perms /DocMDP`) still named it, so the saved file held it, with its
+  appearance and the validation data. It now does what `remove_signatures` does with a signature
+  taken out.
 - `verify_signatures` did not list a signature held by a field whose type (`/FT /Sig`) a parent
   hands down: a certification was then accepted over it. It is now listed, under the field's full
   name, and refuses a certification. A signature field whose value is no dictionary no longer

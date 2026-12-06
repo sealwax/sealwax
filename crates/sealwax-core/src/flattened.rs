@@ -73,7 +73,8 @@ impl Document {
 
     /// After another engine flattened the form, take out what it left: the widgets it did not
     /// paint because they are hidden (`Hidden` or `NoView`), then the form itself (`/AcroForm`,
-    /// which still holds the fields' values), and what ties a tagged document's structure tree
+    /// which still holds the fields' values) with the signature permissions and validation data
+    /// ([`Document::remove_form`]), and what ties a tagged document's structure tree
     /// to annotations no page lists any more, the widgets the engine took out included
     /// ([`Document::untie_removed_annotations`]). A full save then leaves out what nothing reaches
     /// any more. Returns the widgets taken out.
@@ -120,12 +121,7 @@ impl Document {
                 self.set_object(id, Object::Dict(page));
             }
         }
-        let catalog_id = self.catalog_id();
-        if let Some(Object::Dict(mut catalog)) = self.object(catalog_id)?
-            && catalog.remove(b"AcroForm").is_some()
-        {
-            self.set_object(catalog_id, Object::Dict(catalog));
-        }
+        self.remove_form()?;
         self.untie_removed_annotations()?;
         Ok(removed)
     }

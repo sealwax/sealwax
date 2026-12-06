@@ -269,3 +269,94 @@ fn a_redacted_copy_keeps_its_pages_and_nothing_that_may_hide_what_was_redacted()
     assert!(!page.contains_key(b"PieceInfo") && !page.contains_key(b"Thumb"));
     assert_eq!(page.get(b"Annots").unwrap().as_array().unwrap().len(), 1);
 }
+
+/// A form another engine flattened: its signature field 4, painted and taken out of the page,
+/// still holds the signature 5, which `/Perms` names; `/DSS` (6) holds a certificate when
+/// `signed`. Without `signed`, the field 4 is a text field and the catalog has neither.
+fn flattened_form(signed: bool) -> Vec<u8> {
+    let catalog = if signed {
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> \
+         /Perms << /DocMDP 5 0 R >> /DSS 6 0 R >>"
+    } else {
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>"
+    };
+    let field = if signed {
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Seal) /V 5 0 R /Rect [0 0 0 0] >>"
+    } else {
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (a value) /Rect [0 0 0 0] >>"
+    };
+    let certificate = stream("", "SIGNER-CERTIFICATE");
+    common::pdf(
+        &[
+            (1, catalog),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"),
+            (4, field),
+            (
+                5,
+                "<< /Type /Sig /ByteRange [0 1 2 3] /Contents (SIGNATURE-VALUE) >>",
+            ),
+            (6, "<< /Certs [7 0 R] >>"),
+            (7, &certificate),
+        ],
+        false,
+    )
+}
+
+#[test]
+fn a_signed_form_another_engine_flattened_goes_with_its_lock_and_validation_data() {
+    let mut doc = open(flattened_form(true));
+    assert_eq!(doc.clear_flattened_form().unwrap(), 0);
+    assert!(
+        doc.is_redacted(),
+        "an incremental save would keep the signature"
+    );
+    let pdf = saved(&doc);
+    assert!(!contains(&pdf, "SIGNATURE-VALUE") && !contains(&pdf, "SIGNER-CERTIFICATE"));
+    let doc = open(pdf);
+    let catalog = match doc.object(doc.catalog_id()).unwrap() {
+        Some(Object::Dict(catalog)) => catalog,
+        other => panic!("no catalog: {other:?}"),
+    };
+    for key in [&b"AcroForm"[..], b"Perms", b"DSS"] {
+        assert!(!catalog.contains_key(key));
+    }
+}
+
+#[test]
+fn an_unsigned_form_another_engine_flattened_can_still_be_saved_incrementally() {
+    let mut doc = open(flattened_form(false));
+    doc.clear_flattened_form().unwrap();
+    assert!(!doc.is_redacted());
+    assert!(doc.save_incremental().is_ok());
+}
+
+#[test]
+fn a_form_that_cannot_be_read_counts_as_signed_when_it_goes() {
+    // The field 8 is nested deeper than sealwax reads: whether it is signed is not known.
+    let nested = format!("{}1{}", "[".repeat(300), "]".repeat(300));
+    let data = common::pdf(
+        &[
+            (
+                1,
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R] >> >>",
+            ),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"),
+            (8, &nested),
+        ],
+        false,
+    );
+    let mut doc = open(data);
+    doc.clear_flattened_form().unwrap();
+    assert!(doc.is_redacted());
+}
+
+#[test]
+fn taking_the_form_out_past_the_deadline_says_so() {
+    let options = OpenOptions::default()
+        .limits(sealwax_core::Limits::default().timeout(std::time::Duration::from_millis(50)));
+    let mut doc = Document::open(flattened_form(false), &options).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(matches!(doc.remove_form(), Err(Error::Timeout)));
+}

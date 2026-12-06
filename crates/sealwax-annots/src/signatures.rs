@@ -47,7 +47,10 @@ struct Removed {
 /// signed: `verify_signatures` (sealwax-sign) then finds it broken, and signing the document
 /// again is refused unless broken signatures are allowed; a certification, which must be the
 /// first signature, is refused whatever. `/DSS` stays with it, and keeps the certificates and
-/// revocation data gathered for the signatures taken out.
+/// revocation data gathered for the signatures taken out. A usage rights signature
+/// (`/Perms /UR3`) stays too: the form it grants rights over is still there, and any full save
+/// breaks it the same way. Flattening, which takes the form out, takes `/Perms` and `/DSS` whole
+/// ([`Document::remove_form`]).
 ///
 /// # Errors
 /// [`crate::Error::Pdf`] when the document cannot be read, or past its deadline.
@@ -70,11 +73,58 @@ pub fn remove_signatures(doc: &mut Document, prefix: &str) -> Result<usize> {
     let values: HashSet<ObjId> = removed.iter().filter_map(|node| node.value).collect();
     remove_widgets(doc, &widgets)?;
     doc.untie_removed_annotations()?;
-    release_certification(doc, &values)?;
     empty_removed(doc, &removed)?;
+    release(doc, &values, &widgets)?;
+    Ok(count)
+}
+
+/// The signatures a form's fields hold ([`Document::signature_fields`]): those that are objects
+/// of their own, and the widgets that show them.
+#[derive(Default)]
+pub(crate) struct Held {
+    pub(crate) values: HashSet<ObjId>,
+    pub(crate) widgets: HashSet<ObjId>,
+}
+
+/// The signatures the form's fields hold: `None` when no field holds one.
+pub(crate) fn held(doc: &Document) -> Result<Option<Held>> {
+    let mut held = Held::default();
+    let mut any = false;
+    for field in doc.signature_fields()? {
+        if field.signature.is_none() {
+            continue;
+        }
+        any = true;
+        held.values.extend(field.signature_id);
+        if let Some(id) = field.id
+            && let Some(Object::Dict(node)) = doc.object(id)?
+        {
+            held.widgets.extend(widgets(doc, id, &node)?);
+        }
+    }
+    Ok(any.then_some(held))
+}
+
+/// What goes with signatures taken out of the fields that held them: the certification's lock
+/// when it names one of `values`, each of `values` written over with null, the appearances of
+/// `widgets`, and, once no field is left signed, the validation data and the form's signature
+/// flags. The document is marked redacted: the bytes it was opened from still hold them.
+pub(crate) fn release(
+    doc: &mut Document,
+    values: &HashSet<ObjId>,
+    widgets: &HashSet<ObjId>,
+) -> Result<()> {
+    release_certification(doc, values)?;
+    for &widget in widgets {
+        doc.check_time()?;
+        strip(doc, widget, &[b"AP"])?;
+    }
+    for &value in values {
+        doc.set_object(value, Object::Null);
+    }
     forget_signatures(doc)?;
     doc.mark_redacted();
-    Ok(count)
+    Ok(())
 }
 
 /// The kids of `node` (`/Kids`, in place or referred to).
@@ -260,19 +310,13 @@ fn release_certification(doc: &mut Document, values: &HashSet<ObjId>) -> Result<
     Ok(())
 }
 
-/// Empty the fields and widgets taken out, for anything that may still reach them once the pages,
-/// the form and the structure tree no longer do: their values and appearances taken out of them,
-/// each value that is an object of its own written over with null.
+/// Empty the fields taken out, for anything that may still reach them once the pages, the form
+/// and the structure tree no longer do: their values and appearances taken out of them. Their
+/// widgets and values go in [`release`].
 fn empty_removed(doc: &mut Document, removed: &[Removed]) -> Result<()> {
     for node in removed {
         doc.check_time()?;
         strip(doc, node.id, &[b"V", b"AP"])?;
-        for &widget in &node.widgets {
-            strip(doc, widget, &[b"AP"])?;
-        }
-        if let Some(value) = node.value {
-            doc.set_object(value, Object::Null);
-        }
     }
     Ok(())
 }
@@ -299,19 +343,8 @@ fn forget_signatures(doc: &mut Document) -> Result<()> {
     if left.iter().any(|field| field.signature.is_some()) {
         return Ok(());
     }
-    remove_validation_data(doc)?;
+    doc.remove_validation_data()?;
     lower_signature_flags(doc, !left.is_empty())
-}
-
-/// Take the document security store (`/DSS`) out of the catalog.
-fn remove_validation_data(doc: &mut Document) -> Result<()> {
-    let catalog_id = doc.catalog_id();
-    if let Some(Object::Dict(mut catalog)) = doc.object(catalog_id)?
-        && catalog.remove(b"DSS").is_some()
-    {
-        doc.set_object(catalog_id, Object::Dict(catalog));
-    }
-    Ok(())
 }
 
 /// The form's `/SigFlags`, when it has some, left saying only that signature fields exist (1)

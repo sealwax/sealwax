@@ -382,7 +382,9 @@ impl Document {
     /// Mark content as taken out of the document (redacted): [`Document::save_incremental`]
     /// refuses it from then on, since the bytes it was opened from, which an incremental save
     /// keeps, still hold that content. Save it whole instead. `sealwax_text::redact` marks the
-    /// documents it changes, and so does `sealwax_annots::remove_signatures`.
+    /// documents it changes; so do `sealwax_annots::remove_signatures`, and
+    /// `sealwax_annots::clear_template` when it clears a signature, and [`Document::remove_form`]
+    /// when signature data goes with the form (flattening, [`Document::clear_flattened_form`]).
     pub fn mark_redacted(&mut self) {
         self.redacted = true;
     }
