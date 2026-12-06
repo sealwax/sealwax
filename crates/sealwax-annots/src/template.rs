@@ -11,7 +11,7 @@ use crate::Result;
 use crate::acroform::{form, form_tree, store_form};
 use crate::fields::{FieldKind, field_kind, fields, widgets};
 use crate::fill::{FillValue, fill_fields};
-use crate::pdf;
+use crate::{pdf, signatures};
 
 /// The markup annotations a person adds over a page (ISO 32000-1, 12.5.6), their pop-ups
 /// included. Links and widgets are the form's own.
@@ -112,12 +112,15 @@ pub fn template_content(doc: &Document) -> Result<TemplateContent> {
 ///
 /// The values and appearances replaced are no longer reached: a full save
 /// ([`Document::save`]) leaves them out of the file. An incremental save would keep them in the
-/// revision it adds to.
+/// revision it adds to. Signatures go as when they are removed (`remove_signatures`): their
+/// appearances, the certification's lock that names one, and the validation data; the document
+/// is then marked redacted, and an incremental save refused. Usage rights over the form stay.
 ///
 /// # Errors
 /// As [`fields`]; [`sealwax_core::Error::LimitExceeded`] when a new object cannot be numbered.
 pub fn clear_template(doc: &mut Document, options: &TemplateOptions) -> Result<Cleared> {
     let cleared = field_names(doc)?.len();
+    let signed = signatures::held(doc)?;
     // The empty appearances first: the filled ones are then reached from nowhere.
     let texts: HashMap<String, FillValue> = fields(doc, None)?
         .into_iter()
@@ -158,24 +161,33 @@ pub fn clear_template(doc: &mut Document, options: &TemplateOptions) -> Result<C
         }
     }
     doc.untie_removed_annotations()?;
+    if let Some(signed) = signed {
+        signatures::release(doc, &signed.values, &signed.widgets)?;
+    }
+    forget_xfa(doc)?;
+    set_information(doc, &options.title)?;
+    Ok(Cleared {
+        fields: cleared,
+        annotations_removed,
+    })
+}
+
+/// Take the XFA form out, with what repeats or asks for it: the XMP packet repeats the
+/// information, and a reader asked to render the XFA has none.
+fn forget_xfa(doc: &mut Document) -> Result<()> {
     let (mut acro_form, location) = form(doc)?;
     if acro_form.remove(b"XFA").is_some() {
         store_form(doc, acro_form, location)?;
     }
     let catalog_id = doc.catalog_id();
     if let Some(Object::Dict(mut catalog)) = doc.object(catalog_id)? {
-        // The XMP packet repeats the information; a reader asked to render the XFA has none.
         let metadata = catalog.remove(b"Metadata").is_some();
         let rendering = catalog.remove(b"NeedsRendering").is_some();
         if metadata || rendering {
             doc.set_object(catalog_id, Object::Dict(catalog));
         }
     }
-    set_information(doc, &options.title)?;
-    Ok(Cleared {
-        fields: cleared,
-        annotations_removed,
-    })
+    Ok(())
 }
 
 /// The names of the fields that hold a value, each once.
