@@ -287,7 +287,10 @@ export interface Metadata {
   hasForms: boolean;
   /** A signature field at least, signed or not. */
   hasSignatures: boolean;
-  /** How many of its signature fields hold a signature; the signatures are not verified. */
+  /**
+   * How many of its signature fields hold a signature, their own or a parent's, on the document
+   * as it stands; the signatures are not verified.
+   */
   signedSignatureFields: number;
   /** The part and conformance the XMP claims ("3A"). */
   pdfa: string | null;

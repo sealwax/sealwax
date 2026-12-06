@@ -11,6 +11,16 @@ All notable changes to sealwax are recorded here. The format follows
 - `Document::untie_removed_annotations` (`untie_removed_annotations` in Python,
   `untieRemovedAnnotations` in WebAssembly): what ties a tagged document's structure tree to
   annotations no page lists any more goes, for a caller that took annotations out by other means.
+- `Document::signature_fields`: the form's signature fields, each with the signature it holds,
+  its own value or the one a parent hands down to it. It is the one rule sealwax reads wherever a
+  signature field counts as signed.
+
+### Changed
+
+- `metadata()` and `census()` count the form's fields on the document as it stands, changes made
+  to it included: after `remove_signatures`, `signed_signature_fields` no longer counts what was
+  taken out. `optimize` reads the signature fields directly, so a form it cannot read stops it
+  rather than counting none.
 
 ### Fixed
 

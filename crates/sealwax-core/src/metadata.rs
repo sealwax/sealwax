@@ -8,7 +8,6 @@ use hayro_syntax::object::{Dict as HayroDict, Stream as HayroStream};
 
 use crate::census::pdfa_claim;
 use crate::document::Document;
-use crate::form_census::form;
 use crate::object::{Dict, Object};
 use crate::text::decode_text_string;
 
@@ -33,8 +32,9 @@ pub struct Metadata {
     /// Its form has at least one signature field, signed or not.
     pub has_signatures: bool,
     /// How many of its signature fields hold a signature: their value (`/V`), or the one a
-    /// parent hands down to them, is a signature dictionary. A count of what the form says: the
-    /// signatures are neither listed nor verified here.
+    /// parent hands down to them, is a signature dictionary ([`Document::signature_fields`]),
+    /// counted on the document as it stands, changes made to it included. A count of what the
+    /// form says: the signatures are not verified here.
     pub signed_signature_fields: usize,
     /// The PDF/A part and conformance its XMP metadata claims (`pdfaid:part`, then
     /// `pdfaid:conformance`): "3A", "2B", "1" when the conformance is missing.
@@ -216,13 +216,11 @@ impl Document {
             ..Metadata::default()
         };
         if let Some(catalog) = pdf.xref().get::<HayroDict<'_>>(pdf.xref().root_id()) {
-            if let Some(acroform) = catalog.get::<HayroDict<'_>>(b"AcroForm") {
-                let form = form(&acroform);
-                metadata.has_forms = form.fields > 0;
-                metadata.has_signatures =
-                    form.signed_signature_fields + form.empty_signature_fields > 0;
-                metadata.signed_signature_fields = form.signed_signature_fields;
-            }
+            let form = self.form_facts();
+            metadata.has_forms = form.fields > 0;
+            metadata.has_signatures =
+                form.signed_signature_fields + form.empty_signature_fields > 0;
+            metadata.signed_signature_fields = form.signed_signature_fields;
             metadata.pdfa = catalog
                 .get::<HayroStream<'_>>(b"Metadata")
                 .filter(|stream| self.limits().check_stream(stream).is_ok())
