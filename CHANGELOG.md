@@ -24,8 +24,8 @@ All notable changes to sealwax are recorded here. The format follows
   before anything changes, as signing and `clear_template` already did; they read part of it
   before. Signing refuses such a form with `field_tree` or `field_names` (it said `signature
   field tree`), and a kid listed many times under one field is read once.
-- A widget's field is read at most 32 parents up its `/Parent` chain (64 before), as deep as the
-  field tree is walked.
+- A widget's field is read at most 33 parents up its `/Parent` chain (64 before): from a widget
+  under a field 32 levels down, as deep as the field tree is walked.
 - `clear_template` counts a field that has no name, of its own or above it, among the fields it
   clears, as the census counts it.
 

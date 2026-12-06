@@ -151,15 +151,20 @@ fn an_entry_is_inherited_up_the_parent_chain_and_the_name_read_from_the_top() {
 }
 
 #[test]
-fn a_parent_chain_is_followed_32_parents_up_and_a_loop_ends() {
-    // 4 holds the type; each object from 5 on is the kid of the one before: object 36 is 32
-    // parents below 4, object 37 is 33.
+fn a_parent_chain_is_followed_33_parents_up_and_a_loop_ends() {
+    // 4 holds the type; each object from 5 on is the kid of the one before: object 37 is 33
+    // parents below 4, the widget of a field 32 levels down; object 38 is 34.
     let mut objects = vec!["<< /FT /Tx /T (top) >>".to_owned()];
-    objects.extend((5..38).map(|n| format!("<< /Parent {} 0 R >>", n - 1)));
+    objects.extend((5..39).map(|n| format!("<< /T (l{n}) /Parent {} 0 R >>", n - 1)));
     let doc = form("4 0 R", &objects);
     let tx = Some(Object::Name("Tx".into()));
-    assert_eq!(doc.inherited_entry(&dict(&doc, 36), b"FT").unwrap(), tx);
-    assert_eq!(doc.inherited_entry(&dict(&doc, 37), b"FT").unwrap(), None);
+    assert_eq!(doc.inherited_entry(&dict(&doc, 37), b"FT").unwrap(), tx);
+    assert!(
+        doc.field_full_name(&dict(&doc, 37))
+            .unwrap()
+            .starts_with("top.l5.")
+    );
+    assert_eq!(doc.inherited_entry(&dict(&doc, 38), b"FT").unwrap(), None);
     // 4 and 5 are each other's parent.
     let looped = form(
         "4 0 R",

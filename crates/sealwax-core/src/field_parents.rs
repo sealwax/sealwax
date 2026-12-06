@@ -9,24 +9,25 @@ use crate::field_tree::MAX_DEPTH;
 use crate::object::{Dict, Object};
 use crate::text::decode_text_string;
 
+/// How many parents a field or widget's chain is followed through: up to the top of a field tree
+/// as deep as it is walked, from a widget under its deepest field.
+const MAX_PARENTS: usize = MAX_DEPTH + 1;
+
 impl Document {
     /// The entry `key` of the field or widget `node`, or of the nearest of its parents
     /// (`/Parent`) that has it, resolved: what the field hands down, as its type (`/FT`), its
-    /// flags (`/Ff`) or its value (`/V`). `None` when none of `node` and its first 32 parents has
-    /// it.
+    /// flags (`/Ff`) or its value (`/V`). `None` when none of `node` and its first 33 parents has
+    /// it. A stream is read without its data.
     ///
     /// # Errors
     /// An object sealwax cannot read.
     pub fn inherited_entry(&self, node: &Dict, key: &[u8]) -> Result<Option<Object>> {
         let mut current = node.clone();
-        for _ in 0..=MAX_DEPTH {
+        for _ in 0..=MAX_PARENTS {
             if let Some(value) = current.get(key) {
-                return match value {
-                    Object::Ref(id) => self.object(*id),
-                    other => Ok(Some(other.clone())),
-                };
+                return self.resolved(Some(value));
             }
-            match self.parent_of(&current)? {
+            match self.resolved_dict(current.get(b"Parent"))? {
                 Some(parent) => current = parent,
                 None => return Ok(None),
             }
@@ -35,7 +36,7 @@ impl Document {
     }
 
     /// The full name of the field the field or widget `node` belongs to, read up its `/Parent`
-    /// chain: the partial names (`/T`) of `node` and its first 32 parents from the top down, each
+    /// chain: the partial names (`/T`) of `node` and its first 33 parents from the top down, each
     /// decoded as the text string it is, joined by periods.
     ///
     /// # Errors
@@ -43,31 +44,16 @@ impl Document {
     pub fn field_full_name(&self, node: &Dict) -> Result<String> {
         let mut parts = Vec::new();
         let mut current = node.clone();
-        for _ in 0..=MAX_DEPTH {
+        for _ in 0..=MAX_PARENTS {
             if let Some(Object::String(part)) = current.get(b"T") {
                 parts.push(decode_text_string(part));
             }
-            match self.parent_of(&current)? {
+            match self.resolved_dict(current.get(b"Parent"))? {
                 Some(parent) => current = parent,
                 None => break,
             }
         }
         parts.reverse();
         Ok(parts.join("."))
-    }
-
-    /// The dictionary the `/Parent` of `node` is or refers to (a stream's dictionary for a
-    /// stream).
-    fn parent_of(&self, node: &Dict) -> Result<Option<Dict>> {
-        let parent = match node.get(b"Parent") {
-            Some(Object::Ref(id)) => self.object(*id)?,
-            Some(other) => Some(other.clone()),
-            None => None,
-        };
-        Ok(match parent {
-            Some(Object::Dict(dict)) => Some(dict),
-            Some(Object::Stream(stream)) => Some(stream.dict),
-            _ => None,
-        })
     }
 }
