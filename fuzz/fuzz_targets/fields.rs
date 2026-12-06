@@ -29,7 +29,7 @@ fuzz_target!(|data: &[u8]| {
         ) {
             // A name shared with a button, or a widget written in place, is refused.
             let _ = sealwax_annots::set_field_font_size(&mut document, &field.name, 9.0);
-            values.insert(field.name.clone(), FillValue::Text("Jean".into()));
+            values.insert(field.name.clone(), FillValue::Text("Sample".into()));
         }
     }
     if sealwax_annots::fill_fields(&mut document, &values).is_err() {

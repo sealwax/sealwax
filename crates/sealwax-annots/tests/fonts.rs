@@ -265,21 +265,21 @@ fn shown(doc: &Document) -> (String, Vec<String>) {
     (text, fonts)
 }
 
-const LATIN: &str = "Łukasz Wójcik?";
-const SCRIPT: &str = "Jean Dupont";
+const LATIN: &str = "Łódka wózek?";
+const SCRIPT: &str = "Sample note";
 
 #[test]
 fn a_default_font_draws_every_character_it_has_and_is_embedded() {
     let latin: Vec<char> = LATIN.chars().collect();
     let fonts = TextFonts::new().default_font(program("Latin-Regular", &latin));
     let mut doc = page();
-    let xfdf = exported(&[free_text("100,600,400,630", "Łukasz Wójcik", "Helvetica")]);
+    let xfdf = exported(&[free_text("100,600,400,630", "Łódka wózek", "Helvetica")]);
     let applied =
         apply_xfdf_with(&mut doc, &xfdf, &ApplyOptions::new().fonts(fonts), |_| None).unwrap();
     assert_eq!((applied.texts, applied.characters_replaced), (1, 0));
     let doc = saved(&doc);
     let (text, fonts) = shown(&doc);
-    assert_eq!(text, "Łukasz Wójcik");
+    assert_eq!(text, "Łódka wózek");
     assert_eq!(fonts.len(), 1);
     assert!(fonts[0].ends_with("+Latin-Regular"), "{fonts:?}");
     assert_eq!(fonts[0].find('+'), Some(6));
@@ -295,14 +295,14 @@ fn the_font_the_xfdf_names_is_taken_and_others_take_the_default() {
     let mut doc = page();
     let xfdf = exported(&[
         free_text("100,600,400,630", SCRIPT, "Caveat"),
-        free_text("100,500,400,530", "Łukasz", "Helvetica"),
+        free_text("100,500,400,530", "Łódka", "Helvetica"),
     ]);
     let applied =
         apply_xfdf_with(&mut doc, &xfdf, &ApplyOptions::new().fonts(fonts), |_| None).unwrap();
     assert_eq!((applied.texts, applied.characters_replaced), (2, 0));
     let doc = saved(&doc);
     let (text, fonts) = shown(&doc);
-    assert_eq!(text, "Jean DupontŁukasz");
+    assert_eq!(text, "Sample noteŁódka");
     assert!(fonts[0].ends_with("+Caveat-Regular"), "{fonts:?}");
     assert!(fonts[1].ends_with("+Latin-Regular"), "{fonts:?}");
 }
@@ -321,11 +321,11 @@ fn a_character_the_font_lacks_is_drawn_as_its_question_mark_and_counted() {
 #[test]
 fn without_fonts_texts_stay_in_helvetica() {
     let mut doc = page();
-    let xfdf = exported(&[free_text("100,600,400,630", "Łukasz", "Caveat")]);
+    let xfdf = exported(&[free_text("100,600,400,630", "Łódka", "Caveat")]);
     let applied = apply_xfdf_with(&mut doc, &xfdf, &ApplyOptions::new(), |_| None).unwrap();
     assert_eq!(applied.characters_replaced, 1);
     let (text, fonts) = shown(&saved(&doc));
-    assert_eq!(text, "?ukasz");
+    assert_eq!(text, "?ódka");
     assert_eq!(fonts, ["Helvetica"]);
 }
 
@@ -365,8 +365,8 @@ fn the_program_embedded_keeps_the_glyphs_used_only_and_its_widths_are_the_progra
         }
     }
     let cid_font = cid_font.expect("a CIDFontType2");
-    // ó (glyph 9, advance 580) is drawn first, so it is code 1 of the subset; k (glyph 3,
-    // advance 520) code 2. `W` holds runs: a first code, then the widths from it.
+    // ó (glyph 2, advance 510) is drawn first, so it is code 1 of the subset; k (glyph 4,
+    // advance 530) code 2. `W` holds runs: a first code, then the widths from it.
     let widths = cid_font.get(b"W").and_then(Object::as_array).unwrap();
     let mut pairs: Vec<(i64, f64)> = Vec::new();
     for run in widths.chunks(2) {
@@ -375,7 +375,7 @@ fn the_program_embedded_keeps_the_glyphs_used_only_and_its_widths_are_the_progra
             pairs.push((first + i64::try_from(i).unwrap(), width.as_f64().unwrap()));
         }
     }
-    assert_eq!(pairs, [(1, 580.0), (2, 520.0)]);
+    assert_eq!(pairs, [(1, 510.0), (2, 530.0)]);
     // The program embedded: .notdef and the glyphs used, with their outlines, nothing else.
     let descriptor = cid_font
         .get(b"FontDescriptor")

@@ -35,7 +35,7 @@ def test_pages_are_arranged_turned_and_taken_out_with_their_fields():
     assert arranged.page_count == 2
     assert [g.rotation for g in arranged.geometry()] == [90, 0]
     assert [(f["name"], f["page_number"]) for f in arranged.fields()] == [("city", 1), ("name", 2)]
-    assert arranged.fill_fields({"name": "Zoé"})["occurrences"] == 1
+    assert arranged.fill_fields({"name": "Été"})["occurrences"] == 1
     for pages in ([], [5], [0, 0]):
         try:
             document.arrange(pages)

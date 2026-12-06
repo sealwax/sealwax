@@ -14,7 +14,7 @@ const doc = Document.fromBytes(new Uint8Array(await file.arrayBuffer()), {
   limits: { timeoutMs: 10_000 },
 });
 console.log(doc.pageCount(), doc.geometry());
-doc.fillFields({ name: "Jane", agree: "Yes" });
+doc.fillFields({ name: "Sample", agree: "Yes" });
 doc.rotatePages([[0, 1]]); // a quarter turn clockwise, in place
 const pdf = doc.save(); // Uint8Array
 ```

@@ -572,7 +572,7 @@ fn a_turned_mark_is_drawn_turned_counterclockwise_within_its_rectangle() {
             .replace("<stamp ", &format!("<stamp rotation=\"{rotation}\" "));
         let free = format!(
             "<freetext rotation=\"{rotation}\" page=\"0\" rect=\"{rect}\" flags=\"print\" width=\"0\" FontSize=\"10\">\
-             <contents>Jean</contents><defaultappearance>0 0 0 rg /Helvetica 10 Tf</defaultappearance></freetext>"
+             <contents>Sample</contents><defaultappearance>0 0 0 rg /Helvetica 10 Tf</defaultappearance></freetext>"
         );
         let applied =
             apply_xfdf(&mut doc, &exported(&[&stamp, &free], "<delete />"), false).unwrap();
@@ -622,7 +622,7 @@ fn an_xfdf_written_draws_what_the_viewer_export_draws() {
                     "<freetext page=\"0\" rect=\"{txt}\" flags=\"print,readonly,locked\" name=\"t1\" \
                      subject=\"Free Text\" width=\"0\" TextColor=\"#000000\" FontSize=\"16\"{turned}>\
                      <trn-custom-data bytes=\"{{&quot;fieldId&quot;:&quot;f-2&quot;}}\"/>\
-                     <contents>Jean Été</contents><contents-richtext><body><p><span>Jean Été</span></p></body></contents-richtext>\
+                     <contents>Sample Été</contents><contents-richtext><body><p><span>Sample Été</span></p></body></contents-richtext>\
                      <defaultappearance>0 0 0 rg /Helvetica 16 Tf</defaultappearance>\
                      <defaultstyle>font: Helvetica 16pt; text-align: center; text-vertical-align: center; color: #000000</defaultstyle>\
                      </freetext>"
@@ -648,7 +648,7 @@ fn an_xfdf_written_draws_what_the_viewer_export_draws() {
                     page_index: 0,
                     rect: rect(txt),
                     rotation,
-                    contents: "Jean Été".to_owned(),
+                    contents: "Sample Été".to_owned(),
                     size: 16.0,
                     color: [0.0, 0.0, 0.0],
                     align: Align::Center,
@@ -716,7 +716,7 @@ fn an_xfdf_without_annotations_still_saves() {
 fn a_free_text_is_drawn_in_its_rectangle_with_helvetica() {
     let mut doc = doc_with(1, "", "", "", &[]);
     let free = "<freetext page=\"0\" rect=\"100,500,220,525\" flags=\"print,readonly,locked\" width=\"0\" \
-        TextColor=\"#000000\" FontSize=\"16\"><contents>Jean Été</contents>\
+        TextColor=\"#000000\" FontSize=\"16\"><contents>Sample Été</contents>\
         <defaultappearance>0 0 0 rg /Helvetica 16 Tf</defaultappearance>\
         <defaultstyle>font: Helvetica 16pt; text-align: left; text-vertical-align: center; color: #000000</defaultstyle>\
         </freetext>";
@@ -1066,7 +1066,7 @@ fn appearance(marker: &str, drawing: &str, bbox: &str, matrix: &str) -> String {
 fn everything(page_entries: &str) -> Document {
     let objects = vec![
         // Annotations.
-        (10, "<< /Type /Annot /Subtype /Widget /Rect [60 700 260 720] /T (nom) /FT /Tx /V (Jean) /AP << /N 30 0 R >> >>".to_owned()),
+        (10, "<< /Type /Annot /Subtype /Widget /Rect [60 700 260 720] /T (nom) /FT /Tx /V (Sample) /AP << /N 30 0 R >> >>".to_owned()),
         (11, "<< /Type /Annot /Subtype /Widget /Rect [60 660 72 672] /T (checked) /FT /Btn /V /Yes /AS /Yes /AP << /N << /Yes 31 0 R /Off 32 0 R >> >> >>".to_owned()),
         (12, "<< /Type /Annot /Subtype /Widget /Rect [80 660 92 672] /T (unchecked) /FT /Btn /V /Off /AS /Off /AP << /N << /Yes 33 0 R /Off 34 0 R >> >> >>".to_owned()),
         (13, "<< /T (province) /FT /Btn /Ff 32768 /V /A /Kids [14 0 R 15 0 R] >>".to_owned()),
@@ -1079,7 +1079,7 @@ fn everything(page_entries: &str) -> Document {
         (19, "<< /Type /Annot /Subtype /Link /Rect [50 50 150 70] /A << /S /URI /URI (https://example.com) >> >>".to_owned()),
         (20, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_owned()),
         // Appearances.
-        (30, appearance("TEXT-FIELD", "BT /Helv 10 Tf 2 5 Td (Jean) Tj ET", "0 0 200 20", "/Resources << /Font << /Helv 20 0 R >> >>")),
+        (30, appearance("TEXT-FIELD", "BT /Helv 10 Tf 2 5 Td (Sample) Tj ET", "0 0 200 20", "/Resources << /Font << /Helv 20 0 R >> >>")),
         (31, appearance("CHECKED-ON", "0 g 0 0 12 12 re f", "0 0 12 12", "")),
         (32, appearance("CHECKED-OFF", "0 G 0 0 12 12 re S", "0 0 12 12", "")),
         (33, appearance("UNCHECKED-ON", "0 g 0 0 12 12 re f", "0 0 12 12", "")),

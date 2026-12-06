@@ -148,7 +148,7 @@ const doc = Document.fromBytes(new Uint8Array(await file.arrayBuffer()), {
   limits: { timeoutMs: 10_000 },
 });
 console.log(doc.pageCount(), doc.geometry());
-doc.fillFields({ name: "Jane", agree: "Yes" });
+doc.fillFields({ name: "Sample", agree: "Yes" });
 const png = doc.renderPng(0, 150 / 72); // PNG bytes, 150 dpi
 const saved = doc.save(); // Uint8Array
 ```

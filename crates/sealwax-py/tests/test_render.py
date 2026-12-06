@@ -103,7 +103,7 @@ def test_annotations_made_are_drawn_and_kept_on_save():
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>",
     ]))
     document.add_annotation(0, "square", rect=(10, 10, 90, 90), color=(1, 0, 0), fill=(0, 0, 1), width=4)
-    document.add_annotation(0, "highlight", quads=[(110, 60, 190, 60, 110, 40, 190, 40)], author="Zoé")
+    document.add_annotation(0, "highlight", quads=[(110, 60, 190, 60, 110, 40, 190, 40)], author="Été")
     document.add_annotation(0, "line", points=[(110, 20), (190, 20)], width=2)
     for bad in [{"kind": "line", "points": [(0, 0)]}, {"kind": "ink"}, {"kind": "arrow"}]:
         kind = bad.pop("kind")

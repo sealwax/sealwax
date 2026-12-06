@@ -121,7 +121,7 @@ def test_the_xfdf_written_for_a_signed_field_is_what_apply_xfdf_draws():
     marks = [
         {"kind": "stamp", "page_index": 0, "rect": (100, 100, 200, 150), "name": "a1", "png": png(),
          "custom_data": {"fieldId": "f-1", "signed": "true"}},
-        {"kind": "freetext", "page_index": 0, "rect": (300, 300, 420, 330), "name": "t1", "text": "Łukasz & co",
+        {"kind": "freetext", "page_index": 0, "rect": (300, 300, 420, 330), "name": "t1", "text": "Łódka & co",
          "size": 14, "align": "center", "vertical_align": "center", "rotation": 0},
     ]
     xfdf = sealwax.xfdf_for(marks, deleted=[(0, "placeholder-1")])
@@ -142,7 +142,7 @@ def test_the_xfdf_written_for_a_signed_field_is_what_apply_xfdf_draws():
 def test_a_font_that_is_no_truetype_program_is_refused_and_nothing_changes():
     doc = sealwax.Document.from_bytes(text_page())
     xfdf = sealwax.xfdf_for([
-        {"kind": "freetext", "page_index": 0, "rect": (300, 300, 420, 330), "name": "t1", "text": "Łukasz",
+        {"kind": "freetext", "page_index": 0, "rect": (300, 300, 420, 330), "name": "t1", "text": "Łódka",
          "font": "Caveat"},
     ])
     with pytest.raises(ValueError):

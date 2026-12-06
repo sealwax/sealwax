@@ -76,9 +76,9 @@ fn a_text_field_is_created_where_the_page_shows_it_and_fills() {
         (100.0, 680.0, 280.0, 700.0)
     );
     let mut doc = doc;
-    let filled = HashMap::from([("name".to_owned(), FillValue::Text("Zoé".into()))]);
+    let filled = HashMap::from([("name".to_owned(), FillValue::Text("Été".into()))]);
     assert_eq!(fill_fields(&mut doc, &filled).unwrap().occurrences, 1);
-    assert_eq!(values(&doc)["name"], ["Zoé"]);
+    assert_eq!(values(&doc)["name"], ["Été"]);
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn a_name_taken_is_refused_and_the_form_left_as_it_was() {
     let mut doc = flat(
         0,
         "/AcroForm << /Fields [4 0 R] >>",
-        &["<< /FT /Tx /T (client) /V (Jane) /Kids [5 0 R] >>".to_owned()],
+        &["<< /FT /Tx /T (client) /V (Sample) /Kids [5 0 R] >>".to_owned()],
     );
     // A field `client` with a child: `client` is taken, and so is a name that would sit over it.
     let refused = add_field(
@@ -251,7 +251,7 @@ fn a_font_size_given_is_the_fields_and_its_values_drawing() {
     )
     .unwrap();
     let filled = HashMap::from([
-        ("name".to_owned(), FillValue::Text("Zoé".into())),
+        ("name".to_owned(), FillValue::Text("Été".into())),
         ("when".to_owned(), FillValue::Text("2026-11-17".into())),
         ("notes".to_owned(), FillValue::Text("Rien".into())),
     ]);
@@ -553,9 +553,9 @@ fn a_field_given_another_widget_shows_on_both_pages_with_one_value() {
         (20.0, 20.0, 50.0, 180.0)
     );
     let mut doc = doc;
-    let filled = HashMap::from([("name".to_owned(), FillValue::Text("Élodie".into()))]);
+    let filled = HashMap::from([("name".to_owned(), FillValue::Text("Équipe".into()))]);
     assert_eq!(fill_fields(&mut doc, &filled).unwrap().occurrences, 3);
-    assert_eq!(values(&doc)["name"], ["Élodie", "Élodie", "Élodie"]);
+    assert_eq!(values(&doc)["name"], ["Équipe", "Équipe", "Équipe"]);
 }
 
 #[test]
@@ -656,7 +656,7 @@ fn a_field_under_a_parent_is_split_where_it_hangs() {
         "/AcroForm << /Fields [5 0 R] /CO [6 0 R] /DA (/Helv 0 Tf 0 g) >>",
         &[
             "<< /T (person) /Kids [6 0 R] >>".to_owned(),
-            "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /T (name) /FT /Tx /V (Ana) \
+            "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /T (name) /FT /Tx /V (Alpha) \
              /Rect [20 700 180 720] /P 3 0 R /F 4 >>"
                 .to_owned(),
         ],
@@ -698,7 +698,7 @@ fn a_field_under_a_parent_is_split_where_it_hangs() {
             .collect::<Vec<_>>(),
         [("person.name", 0), ("person.name", 1)]
     );
-    assert_eq!(values(&doc)["person.name"], ["Ana", "Ana"]);
+    assert_eq!(values(&doc)["person.name"], ["Alpha", "Alpha"]);
 }
 
 #[test]
