@@ -27,6 +27,13 @@ All notable changes to sealwax are recorded here. The format follows
 - `clear_template` counts a field that has no name, of its own or above it, among the fields it
   clears, as the census counts it.
 
+### Fixed
+
+- A field with neither a name (`/T`) nor a type (`/FT`) of its own but with kids is read as the
+  field it is, not as a widget: the fields under it are counted by `metadata()` and the census,
+  listed by `signature_fields`, verified, and kept out of a name already taken. They were left
+  out before.
+
 ## [0.12.0] - 2026-12-05
 
 ### Added

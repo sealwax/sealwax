@@ -221,3 +221,18 @@ fn a_form_whose_names_take_more_than_sealwax_keeps_is_refused_not_signed() {
         }))
     ));
 }
+
+#[test]
+fn a_name_taken_under_a_node_with_neither_name_nor_type_is_refused() {
+    // The field `f` under 5, a node with neither a name nor a type, under the unnamed top 4.
+    let pdf = form(&[
+        "<< /Kids [5 0 R] >>",
+        "<< /Parent 4 0 R /Kids [6 0 R] >>",
+        "<< /FT /Tx /T (f) /V (v) /Parent 5 0 R >>",
+    ]);
+    let signer = TestSigner::new();
+    assert!(matches!(
+        sign(&pdf, &signer, &Options::new("f", Kind::Approval), None),
+        Err(Error::FieldExists(name)) if name == "f"
+    ));
+}

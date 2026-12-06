@@ -27,8 +27,8 @@ pub struct FieldNode {
     pub name: String,
     /// Its object, when it is one of its own.
     pub id: Option<ObjId>,
-    /// None of its kids is a field (a partial name or a type of its own): it holds a value, and
-    /// its widgets show it.
+    /// None of its kids met for the first time is a field (a partial name, a type or kids of its
+    /// own): it holds a value, and its widgets show it.
     pub terminal: bool,
     /// Its kids that are not fields and are objects of their own: its widgets. A field merged
     /// with its widget is its own [`FieldNode::id`].
@@ -166,8 +166,7 @@ impl Document {
     }
 
     /// The kids of the field tree node `node` that the walk meets for the first time, split
-    /// into fields (a partial name, `/T`, or a type, `/FT`, of their own) and widgets; what
-    /// cannot be read is met as unread in `tree`.
+    /// into fields ([`is_field`]) and widgets; what cannot be read is met as unread in `tree`.
     fn field_kids(&self, node: &Dict, seen: &mut Seen, tree: &mut FieldTree) -> Kids {
         let mut kids = Kids::default();
         let items = match node.get(b"Kids") {
@@ -184,7 +183,7 @@ impl Document {
         };
         for item in &items {
             match self.unseen(item, seen) {
-                Ok(Some((kid, id))) if kid.contains_key(b"T") || kid.contains_key(b"FT") => {
+                Ok(Some((kid, id))) if is_field(&kid) => {
                     kids.fields.push((kid, id));
                 }
                 Ok(Some((_, Some(id)))) => kids.widgets.push(id),
@@ -245,6 +244,13 @@ impl FieldTree {
         });
         self.nodes.len() - 1
     }
+}
+
+/// Whether the kid `kid` of a node of the field tree is a field rather than a widget: it has a
+/// partial name (`/T`), a type (`/FT`) or kids (`/Kids`) of its own. A field with neither name nor
+/// type still holds the fields under it.
+fn is_field(kid: &Dict) -> bool {
+    kid.contains_key(b"T") || kid.contains_key(b"FT") || kid.contains_key(b"Kids")
 }
 
 /// What the node `index` has of its own, or the first of its parents has, as `get` reads it.

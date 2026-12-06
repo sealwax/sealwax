@@ -196,3 +196,30 @@ fn a_widget_without_its_parent_belongs_to_its_field_read_down_but_not_read_up() 
     assert_eq!(doc.inherited_entry(&widget, b"FT").unwrap(), None);
     assert_eq!(doc.field_full_name(&widget).unwrap(), "");
 }
+
+#[test]
+fn a_kid_with_kids_of_its_own_is_a_field_even_without_a_name_or_a_type() {
+    // 5 has neither a name nor a type, but holds the field 6, signed, and its widget 7.
+    let doc = form(
+        "4 0 R",
+        &strings(&[
+            "<< /T (p) /Kids [5 0 R] >>",
+            "<< /Parent 4 0 R /Kids [6 0 R] >>",
+            "<< /FT /Sig /T (f) /V 8 0 R /Parent 5 0 R /Kids [7 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [0 0 10 10] >>",
+            "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 0 0 0] /Contents <00> >>",
+        ]),
+    );
+    assert_eq!(
+        nodes(&doc),
+        [
+            ("p".to_owned(), 4, false, vec![]),
+            ("p".to_owned(), 5, false, vec![]),
+            ("p.f".to_owned(), 6, true, vec![7]),
+        ]
+    );
+    let signed = doc.signature_fields().unwrap();
+    assert_eq!(signed.len(), 1);
+    assert_eq!(signed[0].name, "p.f");
+    assert_eq!(doc.metadata().signed_signature_fields, 1);
+}

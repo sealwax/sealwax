@@ -888,6 +888,45 @@ fn every_field_of_the_form_and_its_widgets_lose_their_actions() {
 }
 
 #[test]
+fn a_field_under_a_node_with_neither_name_nor_type_loses_its_actions() {
+    // The field 7 sits under 6, a node with neither a name nor a type; its widget 8 is on no page.
+    let script = "<< /S /JavaScript /JS (app.alert(1)) >>";
+    let (doc, report) = convert_and_reopen(
+        form_doc(
+            "5 0 R",
+            &[
+                (5, "<< /T (p) /Kids [6 0 R] >>".to_owned()),
+                (6, "<< /Parent 5 0 R /Kids [7 0 R] >>".to_owned()),
+                (
+                    7,
+                    format!(
+                        "<< /FT /Tx /T (f) /Parent 6 0 R /A {script} /AA << /K {script} >> \
+                         /Kids [8 0 R] >>"
+                    ),
+                ),
+                (
+                    8,
+                    format!(
+                        "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [0 0 10 10] \
+                         /AA << /D {script} >> >>"
+                    ),
+                ),
+            ],
+        ),
+        Level::B,
+    );
+    for number in [7, 8] {
+        let node = get(&doc, &Object::Ref(sealwax_core::ObjId::new(number)));
+        let node = node.as_dict().unwrap();
+        assert!(
+            !node.contains_key(b"AA") && !node.contains_key(b"A"),
+            "{number}"
+        );
+    }
+    assert_eq!(report.changes().get("field_action_removed"), Some(&3));
+}
+
+#[test]
 fn a_form_deeper_than_sealwax_reads_is_refused_before_anything_changes() {
     // Each object from 5 on is the parent of the next: 34 levels.
     let mut more: Vec<(u32, String)> = (5..38)

@@ -116,3 +116,42 @@ fn a_widget_without_its_parent_is_read_on_its_own_from_the_page() {
         ("", FieldKind::Other)
     );
 }
+
+/// A form whose field `f` sits under 5, a node with neither a name nor a type, under the top
+/// node 4 named `top` (or unnamed when `top` is empty).
+fn under_an_untyped_node(top: &str) -> Document {
+    let name = if top.is_empty() {
+        String::new()
+    } else {
+        format!("/T ({top})")
+    };
+    document(
+        "",
+        &[
+            format!("<< {name} /Kids [5 0 R] >>"),
+            "<< /Parent 4 0 R /Kids [6 0 R] >>".to_owned(),
+            "<< /FT /Tx /T (f) /V (Kept) /Parent 5 0 R >>".to_owned(),
+        ],
+    )
+}
+
+#[test]
+fn a_template_clears_a_field_under_a_node_with_neither_name_nor_type() {
+    let mut doc = under_an_untyped_node("p");
+    let cleared = clear_template(&mut doc, &TemplateOptions::new("x")).unwrap();
+    assert_eq!(cleared.fields, 1);
+    let Some(sealwax_core::Object::Dict(field)) = doc.object(sealwax_core::ObjId::new(6)).unwrap()
+    else {
+        panic!("the field");
+    };
+    assert!(!field.contains_key(b"V"));
+}
+
+#[test]
+fn a_name_taken_under_a_node_with_neither_name_nor_type_is_refused() {
+    let field = NewField::new("f", NewFieldKind::Text, 0, [10.0, 10.0, 100.0, 30.0]);
+    assert!(matches!(
+        add_field(&mut under_an_untyped_node(""), &field),
+        Err(Error::Pdf(sealwax_core::Error::FieldNameTaken))
+    ));
+}

@@ -43,8 +43,8 @@ pub struct SignatureField {
 
 impl Document {
     /// The signature fields of the form (`/FT /Sig`, their own or handed down) that are
-    /// terminal: none of their kids is a field, with a partial name (`/T`) or a type (`/FT`) of
-    /// its own, met for the first time. Each comes with the signature it holds: its value
+    /// terminal: none of their kids is a field, with a partial name (`/T`), a type (`/FT`) or
+    /// kids (`/Kids`) of its own, met for the first time. Each comes with the signature it holds: its value
     /// (`/V`), or the one a parent hands down to it, when that is a dictionary. A value of its
     /// own, of any kind, replaces the one a parent hands down. The field tree is read as the
     /// document stands, changes made to it included, each object once.
