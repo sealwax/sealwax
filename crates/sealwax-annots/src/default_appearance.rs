@@ -21,7 +21,7 @@ pub(crate) struct DefaultAppearance {
 /// The `/DA` the widget of a field takes: its own, else the nearest of its parents', else the
 /// one of the form `acro_form`.
 pub(crate) fn of(doc: &Document, acro_form: &Dict, widget: &Dict) -> Result<Option<Vec<u8>>> {
-    if let Some(Object::String(da)) = pdf::inherited(doc, widget, b"DA")? {
+    if let Some(Object::String(da)) = doc.inherited_entry(widget, b"DA")? {
         return Ok(Some(da));
     }
     Ok(match acro_form.get(b"DA") {

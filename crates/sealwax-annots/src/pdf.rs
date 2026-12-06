@@ -57,21 +57,6 @@ pub(crate) fn acro_form(doc: &Document) -> Result<Dict> {
     })
 }
 
-/// `key` in `node` or in the nearest of its parents (`/Parent` chain) that has it, resolved.
-pub(crate) fn inherited(doc: &Document, node: &Dict, key: &[u8]) -> Result<Option<Object>> {
-    let mut current = node.clone();
-    for _ in 0..MAX_DEPTH {
-        if let Some(value) = current.get(key) {
-            return resolved(doc, value);
-        }
-        match dict(doc, current.get(b"Parent"))? {
-            Some(parent) => current = parent,
-            None => return Ok(None),
-        }
-    }
-    Ok(None)
-}
-
 /// What the nodes of the page tree hand down to their pages, read once per node and key: a node
 /// with many kids is a large dictionary, converted again for each of them otherwise. Pages may
 /// change while it is in use, the nodes above them may not.

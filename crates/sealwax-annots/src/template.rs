@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use sealwax_core::{Dict, Document, Name, Object, encode_text_string};
 
 use crate::Result;
-use crate::acroform::{form, form_tree, store_form};
+use crate::acroform::{form, store_form};
 use crate::fields::{FieldKind, field_kind, fields, widgets};
 use crate::fill::{FillValue, fill_fields};
 use crate::{pdf, signatures};
@@ -117,7 +117,9 @@ pub fn template_content(doc: &Document) -> Result<TemplateContent> {
 /// is then marked redacted, and an incremental save refused. Usage rights over the form stay.
 ///
 /// # Errors
-/// As [`fields`]; [`sealwax_core::Error::LimitExceeded`] when a new object cannot be numbered.
+/// As [`fields`]; [`sealwax_core::Error::LimitExceeded`] when a new object cannot be numbered, and,
+/// before anything changes, for a field tree deeper than 32 levels, of more than 100,000 nodes,
+/// or whose full names take more than 16 MiB.
 pub fn clear_template(doc: &mut Document, options: &TemplateOptions) -> Result<Cleared> {
     let cleared = field_names(doc)?.len();
     let signed = signatures::held(doc)?;
@@ -135,11 +137,7 @@ pub fn clear_template(doc: &mut Document, options: &TemplateOptions) -> Result<C
     fill_fields(doc, &texts)?;
     // The values: on the field tree, and on the widgets of the pages (a widget the tree does not
     // reach, or holding a value of its own).
-    for node in form_tree(doc)? {
-        if let Some(id) = node.id {
-            clear_values(doc, id, false)?;
-        }
-    }
+    clear_field_tree(doc)?;
     let mut annotations_removed = 0;
     for page in doc.page_ids().into_iter().flatten() {
         doc.check_time()?;
@@ -190,9 +188,20 @@ fn forget_xfa(doc: &mut Document) -> Result<()> {
     Ok(())
 }
 
+/// Take the values out of every field of the form's field tree and out of its widgets.
+fn clear_field_tree(doc: &mut Document) -> Result<()> {
+    for node in doc.field_nodes()? {
+        for id in node.id.into_iter().chain(node.widgets) {
+            clear_values(doc, id, false)?;
+        }
+    }
+    Ok(())
+}
+
 /// The names of the fields that hold a value, each once.
 fn field_names(doc: &Document) -> Result<BTreeSet<String>> {
-    let mut names: BTreeSet<String> = form_tree(doc)?
+    let mut names: BTreeSet<String> = doc
+        .field_nodes()?
         .into_iter()
         .filter(|node| node.terminal)
         .map(|node| node.name)

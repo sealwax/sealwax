@@ -322,7 +322,8 @@ impl Painter {
                 // frame, as in a viewer. Without `/AS`, the field's value names the state.
                 let state = match annotation.get(b"AS").and_then(Object::as_name) {
                     Some(state) => Some(state.to_vec()),
-                    None => pdf::inherited(doc, annotation, b"V")?
+                    None => doc
+                        .inherited_entry(annotation, b"V")?
                         .as_ref()
                         .and_then(Object::as_name)
                         .map(<[u8]>::to_vec),
@@ -472,7 +473,7 @@ pub(crate) fn text_field(
 ) -> Result<TextField> {
     let da = default_appearance::of(doc, acro_form, widget)?.unwrap_or_default();
     let appearance = default_appearance::read(&da);
-    let quadding = match pdf::inherited(doc, widget, b"Q")? {
+    let quadding = match doc.inherited_entry(widget, b"Q")? {
         Some(value) => value.as_i64(),
         None => acro_form.get(b"Q").and_then(Object::as_i64),
     }
@@ -480,13 +481,16 @@ pub(crate) fn text_field(
     Ok(TextField {
         lines: value_lines(doc, widget)?,
         choice,
-        flags: pdf::inherited(doc, widget, b"Ff")?
+        flags: doc
+            .inherited_entry(widget, b"Ff")?
             .and_then(|v| v.as_i64())
             .unwrap_or(0),
         size: appearance.size.unwrap_or(0.0),
         color: appearance.color,
         quadding,
-        max_length: pdf::inherited(doc, widget, b"MaxLen")?.and_then(|v| v.as_i64()),
+        max_length: doc
+            .inherited_entry(widget, b"MaxLen")?
+            .and_then(|v| v.as_i64()),
         frame: frame(doc, widget)?,
     })
 }
@@ -613,10 +617,11 @@ pub(crate) fn normal_appearance(doc: &Document, annotation: &Dict) -> Result<Opt
 }
 
 pub(crate) fn kind(doc: &Document, widget: &Dict) -> Result<Kind> {
-    let field_type = pdf::inherited(doc, widget, b"FT")?;
+    let field_type = doc.inherited_entry(widget, b"FT")?;
     Ok(match field_type.as_ref().and_then(Object::as_name) {
         Some(b"Btn") => {
-            let flags = pdf::inherited(doc, widget, b"Ff")?
+            let flags = doc
+                .inherited_entry(widget, b"Ff")?
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
             if flags & PUSH_BUTTON != 0 {
@@ -639,7 +644,7 @@ fn checked(doc: &Document, widget: &Dict) -> Result<bool> {
     if let Some(state) = widget.get(b"AS") {
         return Ok(state.as_name() != Some(b"Off"));
     }
-    Ok(match pdf::inherited(doc, widget, b"V")? {
+    Ok(match doc.inherited_entry(widget, b"V")? {
         Some(Object::Name(name)) => name.as_bytes() != b"Off",
         Some(Object::Null) | None => false,
         Some(_) => true,
@@ -655,7 +660,7 @@ fn value_lines(doc: &Document, widget: &Dict) -> Result<Vec<String>> {
             _ => None,
         }
     };
-    let values: Vec<String> = match pdf::inherited(doc, widget, b"V")? {
+    let values: Vec<String> = match doc.inherited_entry(widget, b"V")? {
         Some(Object::Array(items)) => {
             let mut values = Vec::new();
             for item in &items {
@@ -669,7 +674,7 @@ fn value_lines(doc: &Document, widget: &Dict) -> Result<Vec<String>> {
         None => Vec::new(),
     };
     let mut shown: HashMap<String, String> = HashMap::new();
-    if let Some(Object::Array(options)) = pdf::inherited(doc, widget, b"Opt")? {
+    if let Some(Object::Array(options)) = doc.inherited_entry(widget, b"Opt")? {
         for option in &options {
             if let Some(Object::Array(pair)) = pdf::resolved(doc, option)?
                 && let [export, display] = pair.as_slice()

@@ -147,7 +147,7 @@ pub(crate) fn widgets(doc: &Document, page: ObjId) -> Result<Vec<Widget>> {
         } else {
             dict.get(b"Parent").and_then(Object::as_ref_id)
         };
-        let name = full_name(doc, &dict)?;
+        let name = doc.field_full_name(&dict)?;
         found.push(Widget {
             id,
             dict,
@@ -158,30 +158,14 @@ pub(crate) fn widgets(doc: &Document, page: ObjId) -> Result<Vec<Widget>> {
     Ok(found)
 }
 
-/// The full name of the field a widget belongs to: its partial names from the top, each decoded as
-/// the text string it is, joined by periods.
-fn full_name(doc: &Document, widget: &Dict) -> Result<String> {
-    let mut parts = Vec::new();
-    let mut current = widget.clone();
-    for _ in 0..pdf::MAX_DEPTH {
-        if let Some(Object::String(part)) = current.get(b"T") {
-            parts.push(decode_text_string(part));
-        }
-        match pdf::dict(doc, current.get(b"Parent"))? {
-            Some(parent) => current = parent,
-            None => break,
-        }
-    }
-    parts.reverse();
-    Ok(parts.join("."))
-}
-
 pub(crate) fn field_kind(doc: &Document, widget: &Dict) -> Result<FieldKind> {
-    let flags = pdf::inherited(doc, widget, b"Ff")?
+    let flags = doc
+        .inherited_entry(widget, b"Ff")?
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
     Ok(
-        match pdf::inherited(doc, widget, b"FT")?
+        match doc
+            .inherited_entry(widget, b"FT")?
             .as_ref()
             .and_then(Object::as_name)
         {
@@ -294,14 +278,15 @@ fn occurrence(
         return Ok(None);
     };
     let kind = field_kind(doc, dict)?;
-    let flags = pdf::inherited(doc, dict, b"Ff")?
+    let flags = doc
+        .inherited_entry(dict, b"Ff")?
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
-    let value = match pdf::inherited(doc, dict, b"V")? {
+    let value = match doc.inherited_entry(dict, b"V")? {
         Some(value) => value_of(doc, &value)?,
         None => None,
     };
-    let label = match pdf::inherited(doc, dict, b"TU")? {
+    let label = match doc.inherited_entry(dict, b"TU")? {
         Some(value) => text_of(doc, &value)?,
         None => None,
     };
@@ -309,7 +294,9 @@ fn occurrence(
     let button_states = button_states(doc, dict, kind)?;
     let button_caption = button_caption(doc, dict, kind)?;
     let font_size = default_appearance::size_of(doc, acro_form, dict)?;
-    let max_length = pdf::inherited(doc, dict, b"MaxLen")?.and_then(|v| v.as_i64());
+    let max_length = doc
+        .inherited_entry(dict, b"MaxLen")?
+        .and_then(|v| v.as_i64());
     Ok(Some(Field {
         name: widget.name,
         label,
@@ -351,7 +338,7 @@ fn button_states(doc: &Document, dict: &Dict, kind: FieldKind) -> Result<Vec<Vec
 /// shown for it. An option that is neither is passed over.
 fn choices(doc: &Document, dict: &Dict) -> Result<Vec<FieldChoice>> {
     let mut choices = Vec::new();
-    if let Some(Object::Array(options)) = pdf::inherited(doc, dict, b"Opt")? {
+    if let Some(Object::Array(options)) = doc.inherited_entry(dict, b"Opt")? {
         for option in &options {
             match pdf::resolved(doc, option)? {
                 Some(Object::Array(pair)) => {

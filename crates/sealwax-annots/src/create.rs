@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use sealwax_core::{Dict, Document, Name, ObjId, Object, encode_text_string};
 
-use crate::acroform::{add_to_form, add_to_page, form_fonts, form_tree, shown_to_user};
+use crate::acroform::{add_to_form, add_to_page, form_fonts, shown_to_user};
 use crate::default_appearance;
 use crate::draw::COMBO;
 use crate::fields::fields;
@@ -128,7 +128,7 @@ pub const FIELD_FONT_SIZES: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 fn name_taken(doc: &Document, name: &str) -> Result<bool> {
     let mut names: Vec<String> = fields(doc, None)?.into_iter().map(|f| f.name).collect();
     names.extend(
-        form_tree(doc)?
+        doc.field_nodes()?
             .into_iter()
             .filter(|node| !node.name.is_empty())
             .map(|node| node.name),
@@ -153,7 +153,9 @@ fn name_taken(doc: &Document, name: &str) -> Result<bool> {
 /// fields under it); [`sealwax_core::Error::InvalidArgument`] for an empty name or one with a
 /// period, a page the document does not have, a rectangle without area, a font size outside
 /// [`FIELD_FONT_SIZES`], a combo box without options (or options for another kind), or a
-/// maximum length of 0 or for a field other than a text or date one.
+/// maximum length of 0 or for a field other than a text or date one;
+/// [`sealwax_core::Error::LimitExceeded`] for a field tree deeper than 32 levels, of more than
+/// 100,000 nodes, or whose full names take more than 16 MiB.
 #[expect(clippy::too_many_lines)]
 pub fn add_field(doc: &mut Document, field: &NewField) -> Result<ObjId> {
     if field.name.is_empty() || field.name.contains('.') {

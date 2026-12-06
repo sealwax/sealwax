@@ -28,7 +28,7 @@ pub(crate) fn button_exports(
             if !names.contains(widget.name.as_str()) {
                 continue;
             }
-            let Some(Object::Array(options)) = pdf::inherited(doc, &widget.dict, b"Opt")? else {
+            let Some(Object::Array(options)) = doc.inherited_entry(&widget.dict, b"Opt")? else {
                 continue;
             };
             // The widget's place among its field's kids; a widget that is its own field is the
