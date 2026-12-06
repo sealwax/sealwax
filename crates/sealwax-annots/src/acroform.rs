@@ -17,8 +17,12 @@ pub(crate) struct FormNode {
     pub(crate) terminal: bool,
 }
 
-/// The nodes of the form's field tree, those without a widget on a page included; 32 levels deep
-/// and 100,000 nodes at most, each once.
+/// How many bytes the names of the form's fields take while its tree is walked, copies queued
+/// for the kids included.
+const MAX_NAME_BYTES: usize = 1 << 24;
+
+/// The nodes of the form's field tree, those without a widget on a page included; 32 levels deep,
+/// 100,000 nodes and 16 MiB of names at most, each once.
 pub(crate) fn form_tree(doc: &Document) -> Result<Vec<FormNode>> {
     let (form, _) = form(doc)?;
     let top = match form.get(b"Fields") {
@@ -32,8 +36,9 @@ pub(crate) fn form_tree(doc: &Document) -> Result<Vec<FormNode>> {
     let mut seen = std::collections::HashSet::new();
     let mut stack: Vec<(Object, String, usize)> =
         top.into_iter().map(|f| (f, String::new(), 0)).collect();
+    let mut name_bytes = 0usize;
     while let Some((value, parent, depth)) = stack.pop() {
-        if depth > 32 || nodes.len() > 100_000 {
+        if depth > 32 || nodes.len() > 100_000 || name_bytes > MAX_NAME_BYTES {
             break;
         }
         let id = match value {
@@ -44,16 +49,8 @@ pub(crate) fn form_tree(doc: &Document) -> Result<Vec<FormNode>> {
         let Some(Object::Dict(node)) = pdf::resolved(doc, &value)? else {
             continue;
         };
-        let mut name = parent;
-        let named = if let Some(Object::String(partial)) = node.get(b"T") {
-            if !name.is_empty() {
-                name.push('.');
-            }
-            name.push_str(&sealwax_core::decode_text_string(partial));
-            true
-        } else {
-            false
-        };
+        let named = matches!(node.get(b"T"), Some(Object::String(_)));
+        let name = full_name(parent, &node);
         let kids = match node.get(b"Kids") {
             Some(kids) => match pdf::resolved(doc, kids)? {
                 Some(Object::Array(kids)) => kids,
@@ -67,14 +64,30 @@ pub(crate) fn form_tree(doc: &Document) -> Result<Vec<FormNode>> {
                 named_kids |= kid.contains_key(b"T");
             }
         }
+        // The node and each kid queued keep a copy of the name.
+        name_bytes = name_bytes.saturating_add(name.len().saturating_mul(kids.len() + 1));
         nodes.push(FormNode {
             name: name.clone(),
             id,
             terminal: named && !named_kids,
         });
-        stack.extend(kids.into_iter().map(|kid| (kid, name.clone(), depth + 1)));
+        if name_bytes <= MAX_NAME_BYTES {
+            stack.extend(kids.into_iter().map(|kid| (kid, name.clone(), depth + 1)));
+        }
     }
     Ok(nodes)
+}
+
+/// The full name of `node` under the parent named `parent`: its partial name (`/T`) after a
+/// period, decoded as the text string it is, or the parent's name when it has none.
+fn full_name(mut parent: String, node: &Dict) -> String {
+    if let Some(Object::String(partial)) = node.get(b"T") {
+        if !parent.is_empty() {
+            parent.push('.');
+        }
+        parent.push_str(&sealwax_core::decode_text_string(partial));
+    }
+    parent
 }
 
 /// The matrix from a page as it shows (turned by `rotation`, from the top-left corner of

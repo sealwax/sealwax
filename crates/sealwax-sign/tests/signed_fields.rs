@@ -187,3 +187,18 @@ fn a_field_tree_deeper_than_sealwax_reads_is_refused_not_signed_over() {
     let signer = TestSigner::new();
     assert!(sign(&pdf, &signer, &certification(), None).is_err());
 }
+
+#[test]
+fn a_form_whose_names_take_more_than_sealwax_keeps_is_refused_not_signed() {
+    // The field 4, with a long name, lists its kid 5 two thousand times: each copy queued would
+    // carry the name.
+    let name = "N".repeat(20_000);
+    let kids = vec!["5 0 R"; 2000].join(" ");
+    let parent = format!("<< /FT /Tx /T ({name}) /Kids [{kids}] >>");
+    let pdf = form(&[&parent, "<< /T (a) /Parent 4 0 R >>"]);
+    let signer = TestSigner::new();
+    assert!(matches!(
+        sign(&pdf, &signer, &Options::new("Seal", Kind::Approval), None),
+        Err(Error::Pdf(sealwax_core::Error::LimitExceeded { .. }))
+    ));
+}

@@ -18,6 +18,10 @@ use crate::{Error, Kind, Options, Result};
 const PLACEHOLDER: i64 = 9_999_999_999;
 const PLACEHOLDER_DIGITS: usize = 10;
 
+/// How many bytes the names of the form's fields take while its tree is walked, copies queued
+/// for the kids included.
+const MAX_NAME_BYTES: usize = 1 << 24;
+
 /// A file with a signature dictionary waiting for its signature.
 #[derive(Debug, Clone)]
 pub(crate) struct Laid {
@@ -54,10 +58,8 @@ fn resolved(doc: &Document, value: &Object) -> Result<Option<Object>> {
     }
 }
 
-/// The form's fields as (full name, field dictionary), top-level and below. A full name is the
-/// partial names (`/T`) from the top down, each decoded as the text string it is, joined by
-/// periods (ISO 32000-1, 12.7.3.2): a name written in UTF-16BE is the same name as in
-/// PDFDocEncoding.
+/// The form's fields as (full name, field dictionary), top-level and below; 32 levels deep,
+/// 100,000 nodes and 16 MiB of names at most, each node once.
 pub(crate) fn fields(doc: &Document, form: &Dict) -> Result<Vec<(String, Dict)>> {
     let mut found = Vec::new();
     let Some(Object::Array(top)) = form
@@ -71,13 +73,11 @@ pub(crate) fn fields(doc: &Document, form: &Dict) -> Result<Vec<(String, Dict)>>
     let mut stack: Vec<(Object, String, usize)> =
         top.into_iter().map(|f| (f, String::new(), 0)).collect();
     let mut seen = std::collections::HashSet::new();
+    let mut name_bytes = 0usize;
     while let Some((value, parent, depth)) = stack.pop() {
         doc.check_time()?;
         if depth > 32 || found.len() >= 100_000 {
-            return Err(sealwax_core::Error::LimitExceeded {
-                what: "signature field tree",
-            }
-            .into());
+            return Err(tree_too_large());
         }
         if let Object::Ref(id) = value
             && !seen.insert(id)
@@ -87,13 +87,7 @@ pub(crate) fn fields(doc: &Document, form: &Dict) -> Result<Vec<(String, Dict)>>
         let Some(Object::Dict(field)) = resolved(doc, &value)? else {
             continue;
         };
-        let mut name = parent.clone();
-        if let Some(Object::String(part)) = field.get(b"T") {
-            if !name.is_empty() {
-                name.push('.');
-            }
-            name.push_str(&decode_text_string(part));
-        }
+        let name = full_name(&parent, &field);
         let kids = field.get(b"Kids").cloned();
         found.push((name.clone(), field));
         if let Some(Object::Array(kids)) = kids
@@ -102,10 +96,38 @@ pub(crate) fn fields(doc: &Document, form: &Dict) -> Result<Vec<(String, Dict)>>
             .transpose()?
             .flatten()
         {
+            // Each kid queued carries a copy of the name.
+            name_bytes = name_bytes.saturating_add(name.len().saturating_mul(kids.len() + 1));
+            if name_bytes > MAX_NAME_BYTES {
+                return Err(tree_too_large());
+            }
             stack.extend(kids.into_iter().map(|kid| (kid, name.clone(), depth + 1)));
         }
     }
     Ok(found)
+}
+
+/// The refusal of a field tree past what [`fields`] walks.
+fn tree_too_large() -> Error {
+    sealwax_core::Error::LimitExceeded {
+        what: "signature field tree",
+    }
+    .into()
+}
+
+/// The full name of the field `field` under the parent named `parent`: the partial names (`/T`)
+/// from the top down, each decoded as the text string it is, joined by periods (ISO 32000-1,
+/// 12.7.3.2), so that a name written in UTF-16BE is the same name as in PDFDocEncoding.
+fn full_name(parent: &str, field: &Dict) -> String {
+    let Some(Object::String(part)) = field.get(b"T") else {
+        return parent.to_owned();
+    };
+    let part = decode_text_string(part);
+    if parent.is_empty() {
+        part
+    } else {
+        format!("{parent}.{part}")
+    }
 }
 
 /// Each signed field, as [`Document::signature_fields`] reads them: its full name, and the

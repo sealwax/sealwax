@@ -35,6 +35,10 @@ All notable changes to sealwax are recorded here. The format follows
   name, and refuses a certification. A signature field whose value is no dictionary no longer
   refuses one. Verifying, the long-term validation data, the refusal of a certification and
   `remove_signatures` read the same rule as `metadata()`.
+- Signing, adding a field and clearing a template copied the full name of a field into each kid
+  they queued, so a small form listing a kid many times under a long name took hundreds of
+  megabytes. The names they keep while walking the field tree are bounded (16 MiB): past it,
+  signing is refused (`LimitExceeded`) and the other two read the tree that far.
 - In a tagged document, an annotation taken out of its page stayed reachable from the structure
   tree (its `/OBJR`), so a full save kept it and what it held: a field's value, a comment's text
   and author, a link's address. Flattening, redaction, `clear_template`, `apply_xfdf_with` with
