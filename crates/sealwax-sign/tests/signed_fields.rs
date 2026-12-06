@@ -189,16 +189,82 @@ fn a_field_tree_deeper_than_sealwax_reads_is_refused_not_signed_over() {
 }
 
 #[test]
-fn a_form_whose_names_take_more_than_sealwax_keeps_is_refused_not_signed() {
-    // The field 4, with a long name, lists its kid 5 two thousand times: each copy queued would
-    // carry the name.
+fn a_kid_listed_two_thousand_times_is_one_field_and_a_signature_goes_beside_it() {
+    // The field 4, with a long name, lists its kid 5 two thousand times: the kid is one field,
+    // read once, its name built once.
     let name = "N".repeat(20_000);
     let kids = vec!["5 0 R"; 2000].join(" ");
     let parent = format!("<< /FT /Tx /T ({name}) /Kids [{kids}] >>");
     let pdf = form(&[&parent, "<< /T (a) /Parent 4 0 R >>"]);
     let signer = TestSigner::new();
+    let signed = sign(&pdf, &signer, &Options::new("Seal", Kind::Approval), None).unwrap();
+    assert_eq!(verify_signatures(&signed.pdf).unwrap().len(), 1);
+}
+
+#[test]
+fn a_form_whose_names_take_more_than_sealwax_keeps_is_refused_not_signed() {
+    // A name of one MiB over twenty kids: each kid's full name carries it, 21 MiB in all.
+    let name = "N".repeat(1 << 20);
+    let kids: Vec<String> = (5..25).map(|n| format!("{n} 0 R")).collect();
+    let parent = format!("<< /T ({name}) /Kids [{}] >>", kids.join(" "));
+    let fields: Vec<String> = (5..25)
+        .map(|n| format!("<< /FT /Tx /T (k{n}) /Parent 4 0 R >>"))
+        .collect();
+    let mut bodies = vec![parent.as_str()];
+    bodies.extend(fields.iter().map(String::as_str));
+    let pdf = form(&bodies);
+    let signer = TestSigner::new();
     assert!(matches!(
         sign(&pdf, &signer, &Options::new("Seal", Kind::Approval), None),
-        Err(Error::Pdf(sealwax_core::Error::LimitExceeded { .. }))
+        Err(Error::Pdf(sealwax_core::Error::LimitExceeded {
+            what: "field_names"
+        }))
     ));
+}
+
+#[test]
+fn a_name_taken_under_a_node_with_neither_name_nor_type_is_refused() {
+    // The field `f` under 5, a node with neither a name nor a type, under the unnamed top 4.
+    let pdf = form(&[
+        "<< /Kids [5 0 R] >>",
+        "<< /Parent 4 0 R /Kids [6 0 R] >>",
+        "<< /FT /Tx /T (f) /V (v) /Parent 5 0 R >>",
+    ]);
+    let signer = TestSigner::new();
+    assert!(matches!(
+        sign(&pdf, &signer, &Options::new("f", Kind::Approval), None),
+        Err(Error::FieldExists(name)) if name == "f"
+    ));
+}
+
+#[test]
+fn a_name_a_widget_on_a_page_or_a_field_under_it_takes_is_refused() {
+    use sealwax_core::{Dict, Name, Object};
+    let signer = TestSigner::new();
+    let refused = |pdf: &[u8], name: &str| {
+        matches!(
+            sign(pdf, &signer, &Options::new(name, Kind::Approval), None),
+            Err(Error::FieldExists(_))
+        )
+    };
+    // A field named with a period: `a` has fields under it.
+    assert!(refused(&form(&["<< /FT /Tx /T (a.b) >>"]), "a"));
+    // A widget on the page, of a field `f` the form does not list.
+    let mut doc =
+        Document::open(form(&["<< /FT /Tx /T (other) >>"]), &OpenOptions::default()).unwrap();
+    let mut widget = Dict::new();
+    widget.insert("Type", Name::from("Annot"));
+    widget.insert("Subtype", Name::from("Widget"));
+    widget.insert("FT", Name::from("Tx"));
+    widget.insert("T", Object::String(b"f".to_vec()));
+    let widget = doc.add_object(Object::Dict(widget)).unwrap();
+    let page = doc.page_ids()[0].unwrap();
+    let Some(Object::Dict(mut dict)) = doc.object(page).unwrap() else {
+        panic!("the page");
+    };
+    dict.insert("Annots", vec![Object::Ref(widget)]);
+    doc.set_object(page, Object::Dict(dict));
+    let pdf = doc.save(&sealwax_core::SaveOptions::default()).unwrap();
+    assert!(refused(&pdf, "f"));
+    assert!(!refused(&pdf, "g"));
 }

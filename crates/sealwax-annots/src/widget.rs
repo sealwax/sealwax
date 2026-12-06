@@ -132,7 +132,7 @@ pub fn add_widget(
         let mut appearances = Dict::new();
         appearances.insert("N", drawn);
         widget.insert("AP", appearances);
-        let value = pdf::inherited(doc, &model, b"V")?;
+        let value = doc.inherited_entry(&model, b"V")?;
         let shown = match value.as_ref().and_then(Object::as_name) {
             Some(state) if checked.iter().any(|on| on == state) => state.to_vec(),
             _ => b"Off".to_vec(),

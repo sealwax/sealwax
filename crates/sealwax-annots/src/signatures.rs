@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use sealwax_core::{Dict, Document, ObjId, Object};
+use sealwax_core::{Dict, Document, ObjId, Object, SignatureField};
 
 use crate::acroform::{form, store_form};
 use crate::{Result, page, pdf};
@@ -63,7 +63,11 @@ pub fn remove_signatures(doc: &mut Document, prefix: &str) -> Result<usize> {
     let fields: HashSet<ObjId> = removed.iter().map(|node| node.id).collect();
     for parent in detach(doc, &fields)? {
         if let Some(Object::Dict(dict)) = doc.object(parent)? {
-            removed.push(removal(doc, parent, &dict)?);
+            removed.push(Removed {
+                id: parent,
+                widgets: merged(parent, &dict).into_iter().collect(),
+                value: dict.get(b"V").and_then(Object::as_ref_id),
+            });
         }
     }
     let widgets: HashSet<ObjId> = removed
@@ -96,11 +100,7 @@ pub(crate) fn held(doc: &Document) -> Result<Option<Held>> {
         }
         any = true;
         held.values.extend(field.signature_id);
-        if let Some(id) = field.id
-            && let Some(Object::Dict(node)) = doc.object(id)?
-        {
-            held.widgets.extend(widgets(doc, id, &node)?);
-        }
+        held.widgets.extend(widgets(doc, &field)?);
     }
     Ok(any.then_some(held))
 }
@@ -147,37 +147,33 @@ fn named(doc: &Document, prefix: &str) -> Result<Vec<Removed>> {
             && field.name.starts_with(prefix)
             && let Some(Object::Dict(node)) = doc.object(id)?
         {
-            found.push(removal(doc, id, &node)?);
+            found.push(Removed {
+                id,
+                widgets: widgets(doc, &field)?,
+                value: node.get(b"V").and_then(Object::as_ref_id),
+            });
         }
     }
     Ok(found)
 }
 
-/// What goes with the node `id` (`node`) of the field tree: its widgets and its value.
-fn removal(doc: &Document, id: ObjId, node: &Dict) -> Result<Removed> {
-    Ok(Removed {
-        id,
-        widgets: widgets(doc, id, node)?,
-        value: node.get(b"V").and_then(Object::as_ref_id),
-    })
-}
-
-/// The widgets of the node `id` (`field`) of the field tree: itself when merged with its widget,
-/// and its kids that are widgets.
-fn widgets(doc: &Document, id: ObjId, field: &Dict) -> Result<Vec<ObjId>> {
+/// The widgets of the signature field `field`: itself when merged with its widget, and its kids
+/// that are widgets ([`SignatureField::widgets`]).
+fn widgets(doc: &Document, field: &SignatureField) -> Result<Vec<ObjId>> {
     let mut found = Vec::new();
-    if field.get(b"Subtype").and_then(Object::as_name) == Some(b"Widget") {
-        found.push(id);
+    if let Some(id) = field.id
+        && let Some(Object::Dict(node)) = doc.object(id)?
+    {
+        found.extend(merged(id, &node));
     }
-    for kid in kids(doc, field)?.iter().filter_map(Object::as_ref_id) {
-        doc.check_time()?;
-        if let Some(Object::Dict(widget)) = doc.object(kid)?
-            && widget.get(b"Subtype").and_then(Object::as_name) == Some(b"Widget")
-        {
-            found.push(kid);
-        }
-    }
+    found.extend(&field.widgets);
     Ok(found)
+}
+
+/// The node `id` (`node`) of the field tree as a widget: itself when it is merged with its widget
+/// (`/Subtype /Widget`).
+fn merged(id: ObjId, node: &Dict) -> Option<ObjId> {
+    (node.get(b"Subtype").and_then(Object::as_name) == Some(b"Widget")).then_some(id)
 }
 
 /// `items` without the references to `ids`.

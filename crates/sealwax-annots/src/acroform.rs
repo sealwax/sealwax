@@ -1,94 +1,11 @@
 //! The form of a document (`/AcroForm`) as creating fields needs it: found and stored, its fonts,
-//! the tree of its fields, the place a rectangle given on the page as it shows has in user space.
+//! the place a rectangle given on the page as it shows has in user space.
 
 use sealwax_core::{Dict, Document, ObjId, Object, Rect, Rotation};
 
 use crate::default_appearance;
 use crate::flatten::{Font, font_dict};
 use crate::{Error, Result, pdf};
-
-/// A node of the form's field tree, from its `/Fields` down.
-pub(crate) struct FormNode {
-    /// Its full name; empty for a node without a partial name of its own nor above it.
-    pub(crate) name: String,
-    /// Its object, when it is one.
-    pub(crate) id: Option<ObjId>,
-    /// It has a partial name (`/T`) and none of its kids has: a field that holds a value.
-    pub(crate) terminal: bool,
-}
-
-/// How many bytes the names of the form's fields take while its tree is walked, copies queued
-/// for the kids included.
-const MAX_NAME_BYTES: usize = 1 << 24;
-
-/// The nodes of the form's field tree, those without a widget on a page included; 32 levels deep,
-/// 100,000 nodes and 16 MiB of names at most, each once.
-pub(crate) fn form_tree(doc: &Document) -> Result<Vec<FormNode>> {
-    let (form, _) = form(doc)?;
-    let top = match form.get(b"Fields") {
-        Some(value) => match pdf::resolved(doc, value)? {
-            Some(Object::Array(top)) => top,
-            _ => return Ok(Vec::new()),
-        },
-        None => return Ok(Vec::new()),
-    };
-    let mut nodes = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut stack: Vec<(Object, String, usize)> =
-        top.into_iter().map(|f| (f, String::new(), 0)).collect();
-    let mut name_bytes = 0usize;
-    while let Some((value, parent, depth)) = stack.pop() {
-        if depth > 32 || nodes.len() > 100_000 || name_bytes > MAX_NAME_BYTES {
-            break;
-        }
-        let id = match value {
-            Object::Ref(id) if !seen.insert(id) => continue,
-            Object::Ref(id) => Some(id),
-            _ => None,
-        };
-        let Some(Object::Dict(node)) = pdf::resolved(doc, &value)? else {
-            continue;
-        };
-        let named = matches!(node.get(b"T"), Some(Object::String(_)));
-        let name = full_name(parent, &node);
-        let kids = match node.get(b"Kids") {
-            Some(kids) => match pdf::resolved(doc, kids)? {
-                Some(Object::Array(kids)) => kids,
-                _ => Vec::new(),
-            },
-            None => Vec::new(),
-        };
-        let mut named_kids = false;
-        for kid in &kids {
-            if let Some(Object::Dict(kid)) = pdf::resolved(doc, kid)? {
-                named_kids |= kid.contains_key(b"T");
-            }
-        }
-        // The node and each kid queued keep a copy of the name.
-        name_bytes = name_bytes.saturating_add(name.len().saturating_mul(kids.len() + 1));
-        nodes.push(FormNode {
-            name: name.clone(),
-            id,
-            terminal: named && !named_kids,
-        });
-        if name_bytes <= MAX_NAME_BYTES {
-            stack.extend(kids.into_iter().map(|kid| (kid, name.clone(), depth + 1)));
-        }
-    }
-    Ok(nodes)
-}
-
-/// The full name of `node` under the parent named `parent`: its partial name (`/T`) after a
-/// period, decoded as the text string it is, or the parent's name when it has none.
-fn full_name(mut parent: String, node: &Dict) -> String {
-    if let Some(Object::String(partial)) = node.get(b"T") {
-        if !parent.is_empty() {
-            parent.push('.');
-        }
-        parent.push_str(&sealwax_core::decode_text_string(partial));
-    }
-    parent
-}
 
 /// The matrix from a page as it shows (turned by `rotation`, from the top-left corner of
 /// `crop_box`, y down) to its default user space: [`shown_to_user`]'s, for a drawing.

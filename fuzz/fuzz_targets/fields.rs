@@ -1,7 +1,8 @@
 #![no_main]
-//! Whatever the bytes: reading the fields of a form and its signature fields, setting the size
-//! of the text of its text and choice fields, filling them and taking its signature fields out
-//! never panic, and the document saves into a file that opens again with the same pages.
+//! Whatever the bytes: reading the fields of a form, its field tree and its signature fields,
+//! whether a name is taken, setting the size of the text of its text and choice fields, filling
+//! them and taking its signature fields out never panic, and the document saves into a file that
+//! opens again with the same pages.
 //!
 //!     cargo +nightly fuzz run fields fuzz/corpus/fields corpus/public -- -max_len=1048576
 
@@ -18,6 +19,8 @@ fuzz_target!(|data: &[u8]| {
     };
     let pages = document.page_count();
     let _ = document.signature_fields();
+    let _ = document.field_nodes();
+    let _ = document.field_name_taken("f");
     let Ok(found) = sealwax_annots::fields(&document, None) else {
         return;
     };

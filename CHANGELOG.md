@@ -6,6 +6,42 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `Document::field_nodes` (Rust): every field of the form's field tree, terminal or not, with
+  its full name and its widgets, from the walk the census and `signature_fields` read.
+  `Document::inherited_entry` and `Document::field_full_name` (Rust): what a field hands down and
+  its full name, read from a widget up its `/Parent` chain. Creating a field, making a template,
+  signing, reading the fields of the pages and the PDF/A conversion read the field tree through
+  them, and no longer each walk it their own way.
+- `Document::field_name_taken` (Rust): whether a name is taken, by a field of the field tree or
+  by the field of a widget on a page, or has fields under it. Creating a field and signing both
+  read it.
+- `SignatureField::widgets` (Rust): the kids of a signature field that are widgets, the ones
+  `remove_signatures` and `clear_template` take out with its signature.
+
+### Changed
+
+- `add_field` and the PDF/A conversion refuse a form whose field tree is deeper than 32 levels,
+  of more than 100,000 nodes, or whose full names take more than 16 MiB (`LimitExceeded`),
+  before anything changes, as signing and `clear_template` already did; they read part of it
+  before. Signing refuses such a form with `field_tree` or `field_names` (it said `signature
+  field tree`), and a kid listed many times under one field is read once.
+- Signing refuses a field name a widget on a page takes, or that a field's name continues with
+  a period (`FieldExists`), as creating a field already did; it looked at the field tree's names
+  alone.
+- A widget's field is read at most 33 parents up its `/Parent` chain (64 before): from a widget
+  under a field 32 levels down, as deep as the field tree is walked.
+- `clear_template` counts a field that has no name, of its own or above it, among the fields it
+  clears, as the census counts it.
+
+### Fixed
+
+- A field with neither a name (`/T`) nor a type (`/FT`) of its own but with kids is read as the
+  field it is, not as a widget: the fields under it are counted by `metadata()` and the census,
+  listed by `signature_fields`, verified, and kept out of a name already taken. They were left
+  out before.
+
 ## [0.12.0] - 2026-12-05
 
 ### Added
