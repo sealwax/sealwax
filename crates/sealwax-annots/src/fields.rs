@@ -231,6 +231,12 @@ pub(crate) fn states(doc: &Document, widget: &Dict) -> Result<Vec<Vec<u8>>> {
 /// The occurrences of fields on page `page_index` (from 0), in the order of its widgets; every
 /// page's when `page_index` is `None`.
 ///
+/// A widget's field is read up its `/Parent` chain, as a viewer that starts from the page reads
+/// it ([`sealwax_core::Document::inherited_entry`]): a widget without `/Parent` is read on its
+/// own, with what it holds itself (no name, [`FieldKind::Other`] without a type of its own), even
+/// where the form's field tree lists it under a field
+/// ([`sealwax_core::Document::field_nodes`]).
+///
 /// # Errors
 /// [`sealwax_core::Error::LimitExceeded`] for a page with more annotations than
 /// `max_annotations`; [`sealwax_core::Error::Timeout`] past the deadline;

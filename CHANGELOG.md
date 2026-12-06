@@ -6,6 +6,27 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `Document::field_nodes` (Rust): every field of the form's field tree, terminal or not, with
+  its full name and its widgets, from the walk the census and `signature_fields` read.
+  `Document::inherited_entry` and `Document::field_full_name` (Rust): what a field hands down and
+  its full name, read from a widget up its `/Parent` chain. Creating a field, making a template,
+  signing, reading the fields of the pages and the PDF/A conversion read the field tree through
+  them, and no longer each walk it their own way.
+
+### Changed
+
+- `add_field` and the PDF/A conversion refuse a form whose field tree is deeper than 32 levels,
+  of more than 100,000 fields, or whose full names take more than 16 MiB (`LimitExceeded`),
+  before anything changes, as signing and `clear_template` already did; they read part of it
+  before. Signing refuses such a form with `field_tree` or `field_names` (it said `signature
+  field tree`), and a kid listed many times under one field is read once.
+- A widget's field is read at most 32 parents up its `/Parent` chain (64 before), as deep as the
+  field tree is walked.
+- `clear_template` counts a field that has no name, of its own or above it, among the fields it
+  clears, as the census counts it.
+
 ## [0.12.0] - 2026-12-05
 
 ### Added
