@@ -4,6 +4,8 @@
 //! trust them, is not looked at: that needs a trust store and revocation data
 //! ([`crate::add_validation_data`] gathers them).
 
+use std::collections::HashMap;
+
 use const_oid::ObjectIdentifier;
 use sealwax_core::{Dict, Limits, ObjId, Object};
 
@@ -102,14 +104,30 @@ pub fn verify_signatures(pdf: &[u8]) -> Result<Vec<SignatureCheck>> {
 }
 
 impl crate::SigningInput {
-    /// Verify each signature against its revision under the input's processing limits.
+    /// Verify each signature against its revision under the input's processing limits: one
+    /// check a signed field, a signature several fields hold checked once.
     pub fn verify_signatures(&self) -> Result<Vec<SignatureCheck>> {
         let doc = &self.doc;
         let certification = pdf::certification(doc)?;
         let mut checks: Vec<(usize, SignatureCheck)> = Vec::new();
+        let mut checked: HashMap<ObjId, (usize, SignatureCheck)> = HashMap::new();
         for (field, id, value) in pdf::signatures(doc)? {
             doc.check_time()?;
-            checks.push(self.check_signature(field, id, &value, certification)?);
+            if let Some((order, check)) = id.and_then(|id| checked.get(&id)) {
+                checks.push((
+                    *order,
+                    SignatureCheck {
+                        field,
+                        ..check.clone()
+                    },
+                ));
+                continue;
+            }
+            let found = self.check_signature(field, id, &value, certification)?;
+            if let Some(id) = id {
+                checked.insert(id, found.clone());
+            }
+            checks.push(found);
         }
         checks.sort_by_key(|(order, _)| *order);
         let checks = checks.into_iter().map(|(_, check)| check).collect();

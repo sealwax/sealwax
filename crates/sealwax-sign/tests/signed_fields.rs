@@ -113,3 +113,77 @@ fn the_metadata_count_the_signatures_verifying_lists() {
         assert_eq!(signed_fields(pdf), listed);
     }
 }
+
+#[test]
+fn a_signature_two_named_kids_hold_is_listed_for_each_and_checked_once() {
+    let pdf = form(&[
+        "<< /FT /Sig /T (Seal) /V 7 0 R /Kids [5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /T (a) /Parent 4 0 R /Rect [0 0 0 0] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /T (b) /Parent 4 0 R /Rect [0 0 0 0] /P 3 0 R >>",
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached \
+         /ByteRange [0 10 20 30] /Contents <00> >>",
+    ]);
+    let mut checks = verify_signatures(&pdf).unwrap();
+    checks.sort_by(|a, b| a.field.cmp(&b.field));
+    let fields: Vec<&str> = checks.iter().map(|check| check.field.as_str()).collect();
+    assert_eq!(fields, ["Seal.a", "Seal.b"]);
+    assert_eq!(checks[0].integrity, checks[1].integrity);
+    assert_eq!(signed_fields(&pdf), 2);
+}
+
+#[test]
+fn nothing_is_signed_over_a_broken_signature_a_parent_hands_down() {
+    let pdf = form(&[
+        "<< /FT /Sig /T (Seal) /V 6 0 R /Kids [5 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /T (1) /Parent 4 0 R /Rect [0 0 0 0] /P 3 0 R >>",
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached \
+         /ByteRange [0 10 20 30] /Contents <00> >>",
+    ]);
+    let signer = TestSigner::new();
+    assert!(matches!(
+        sign(&pdf, &signer, &Options::new("Next", Kind::Approval), None),
+        Err(Error::BrokenSignature { .. })
+    ));
+}
+
+#[test]
+fn a_signature_field_whose_kid_is_itself_refuses_a_certification() {
+    let pdf = form(&[
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Seal) /V 5 0 R /Kids [4 0 R] \
+         /Rect [0 0 0 0] /P 3 0 R >>",
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached \
+         /ByteRange [0 10 20 30] /Contents <00> >>",
+    ]);
+    assert_eq!(verify_signatures(&pdf).unwrap().len(), 1);
+    let signer = TestSigner::new();
+    assert!(matches!(
+        sign(&pdf, &signer, &certification(), None),
+        Err(Error::NotFirstSignature)
+    ));
+}
+
+#[test]
+fn a_field_tree_deeper_than_sealwax_reads_is_refused_not_signed_over() {
+    // Forty nodes down from the field 4, the last one signed with the signature 3 + 42.
+    let mut objects: Vec<String> = (0..40)
+        .map(|level| {
+            let parent = if level == 0 {
+                String::new()
+            } else {
+                format!("/Parent {} 0 R", 3 + level)
+            };
+            format!("<< /T (n{level}) {parent} /Kids [{} 0 R] >>", 5 + level)
+        })
+        .collect();
+    objects.push("<< /FT /Sig /T (Seal) /V 45 0 R /Parent 43 0 R >>".to_owned());
+    objects.push(
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached \
+         /ByteRange [0 10 20 30] /Contents <00> >>"
+            .to_owned(),
+    );
+    let bodies: Vec<&str> = objects.iter().map(String::as_str).collect();
+    let pdf = form(&bodies);
+    assert!(verify_signatures(&pdf).is_err());
+    let signer = TestSigner::new();
+    assert!(sign(&pdf, &signer, &certification(), None).is_err());
+}
