@@ -189,16 +189,35 @@ fn a_field_tree_deeper_than_sealwax_reads_is_refused_not_signed_over() {
 }
 
 #[test]
-fn a_form_whose_names_take_more_than_sealwax_keeps_is_refused_not_signed() {
-    // The field 4, with a long name, lists its kid 5 two thousand times: each copy queued would
-    // carry the name.
+fn a_kid_listed_two_thousand_times_is_one_field_and_a_signature_goes_beside_it() {
+    // The field 4, with a long name, lists its kid 5 two thousand times: the kid is one field,
+    // read once, its name built once.
     let name = "N".repeat(20_000);
     let kids = vec!["5 0 R"; 2000].join(" ");
     let parent = format!("<< /FT /Tx /T ({name}) /Kids [{kids}] >>");
     let pdf = form(&[&parent, "<< /T (a) /Parent 4 0 R >>"]);
     let signer = TestSigner::new();
+    let signed = sign(&pdf, &signer, &Options::new("Seal", Kind::Approval), None).unwrap();
+    assert_eq!(verify_signatures(&signed.pdf).unwrap().len(), 1);
+}
+
+#[test]
+fn a_form_whose_names_take_more_than_sealwax_keeps_is_refused_not_signed() {
+    // A name of one MiB over twenty kids: each kid's full name carries it, 21 MiB in all.
+    let name = "N".repeat(1 << 20);
+    let kids: Vec<String> = (5..25).map(|n| format!("{n} 0 R")).collect();
+    let parent = format!("<< /T ({name}) /Kids [{}] >>", kids.join(" "));
+    let fields: Vec<String> = (5..25)
+        .map(|n| format!("<< /FT /Tx /T (k{n}) /Parent 4 0 R >>"))
+        .collect();
+    let mut bodies = vec![parent.as_str()];
+    bodies.extend(fields.iter().map(String::as_str));
+    let pdf = form(&bodies);
+    let signer = TestSigner::new();
     assert!(matches!(
         sign(&pdf, &signer, &Options::new("Seal", Kind::Approval), None),
-        Err(Error::Pdf(sealwax_core::Error::LimitExceeded { .. }))
+        Err(Error::Pdf(sealwax_core::Error::LimitExceeded {
+            what: "field_names"
+        }))
     ));
 }
