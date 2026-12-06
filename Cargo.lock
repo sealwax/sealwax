@@ -1258,7 +1258,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sealwax"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "sealwax-annots",
  "sealwax-compose",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-annots"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "base64",
  "flate2",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-cli"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "clap",
  "sealwax",
@@ -1304,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-compose"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "flate2",
  "read-fonts 0.46.0",
@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-convert"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "docxide-pdf",
  "sealwax-compose",
@@ -1330,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-core"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "aes",
  "flate2",
@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-pdfa"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "flate2",
  "hayro-cmap",
@@ -1358,7 +1358,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-py"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "pyo3",
  "sealwax",
@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-raster"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "flate2",
  "hayro",
@@ -1380,7 +1380,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-sign"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "cms",
  "const-oid 0.9.6",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-text"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "flate2",
  "hayro-font",
@@ -1409,7 +1409,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-wasm"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "js-sys",
  "sealwax-annots",
