@@ -119,7 +119,8 @@ impl Document {
     /// with `save()`, which writes only what is still reached; `saveIncremental()` is refused
     /// from then on. A signature of another name stays, but `save()` rewrites the bytes it
     /// signed: a verification then finds it changed. `/DSS` stays with it, with the certificates
-    /// and revocation data gathered for those taken out.
+    /// and revocation data gathered for those taken out, and so does a usage rights signature
+    /// (`/Perms /UR3`), since the form stays; `flatten` takes both out with the form.
     ///
     /// # Errors
     /// A `PdfError` when the document cannot be read (a `PdfTimeoutError` past its deadline).

@@ -47,7 +47,10 @@ struct Removed {
 /// signed: `verify_signatures` (sealwax-sign) then finds it broken, and signing the document
 /// again is refused unless broken signatures are allowed; a certification, which must be the
 /// first signature, is refused whatever. `/DSS` stays with it, and keeps the certificates and
-/// revocation data gathered for the signatures taken out.
+/// revocation data gathered for the signatures taken out. A usage rights signature
+/// (`/Perms /UR3`) stays too: the form it grants rights over is still there, and any full save
+/// breaks it the same way. Flattening, which takes the form out, takes `/Perms` and `/DSS` whole
+/// ([`Document::remove_form`]).
 ///
 /// # Errors
 /// [`crate::Error::Pdf`] when the document cannot be read, or past its deadline.
@@ -299,19 +302,8 @@ fn forget_signatures(doc: &mut Document) -> Result<()> {
     if left.iter().any(|field| field.signature.is_some()) {
         return Ok(());
     }
-    remove_validation_data(doc)?;
+    doc.remove_validation_data()?;
     lower_signature_flags(doc, !left.is_empty())
-}
-
-/// Take the document security store (`/DSS`) out of the catalog.
-fn remove_validation_data(doc: &mut Document) -> Result<()> {
-    let catalog_id = doc.catalog_id();
-    if let Some(Object::Dict(mut catalog)) = doc.object(catalog_id)?
-        && catalog.remove(b"DSS").is_some()
-    {
-        doc.set_object(catalog_id, Object::Dict(catalog));
-    }
-    Ok(())
 }
 
 /// The form's `/SigFlags`, when it has some, left saying only that signature fields exist (1)

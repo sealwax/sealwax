@@ -24,7 +24,7 @@ pub(crate) fn flattened_dict<'py>(
 }
 
 /// `pdf_content` with every annotation but links flattened into its page and the form taken
-/// out.
+/// out, with the signature permissions (`/Perms`) and validation data (`/DSS`).
 #[pyfunction]
 #[pyo3(signature = (pdf_content, *, limits=None))]
 fn flatten_bytes<'py>(
@@ -45,7 +45,9 @@ fn flatten_bytes<'py>(
 impl Document {
     /// Flatten every annotation but links into its page, and take the form out; with
     /// `fields_only`, the form's widgets alone, every other annotation (comments, highlights,
-    /// links) kept as it is. Returns what was done: `painted`, `drawn`, `links_kept`, `dropped`
+    /// links) kept as it is. The signature permissions (`/Perms`) and validation data (`/DSS`) go
+    /// with the form; when that takes signature data out, `save_incremental()` is refused from
+    /// then on. Returns what was done: `painted`, `drawn`, `links_kept`, `dropped`
     /// (by subtype), `characters_replaced`.
     #[pyo3(signature = (*, fields_only=false))]
     fn flatten<'py>(&mut self, py: Python<'py>, fields_only: bool) -> PyResult<Bound<'py, PyDict>> {
@@ -95,8 +97,10 @@ impl Document {
     }
 
     /// After another engine flattened the form: take out the widgets it left because they are
-    /// hidden (`Hidden` or `NoView`), then the form itself, which still holds the values (a full
-    /// save leaves out what nothing reaches any more). Returns the widgets taken out. `PdfError`
+    /// hidden (`Hidden` or `NoView`), then the form itself, which still holds the values, with
+    /// the signature permissions (`/Perms`) and validation data (`/DSS`): a full save leaves out
+    /// what nothing reaches any more, and when signature data went, `save_incremental()` is
+    /// refused from then on. Returns the widgets taken out. `PdfError`
     /// when a page still holds a visible widget (the flattening did not happen): nothing is
     /// changed then.
     fn clear_flattened_form(&mut self, py: Python<'_>) -> PyResult<usize> {

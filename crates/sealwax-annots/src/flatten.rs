@@ -149,17 +149,7 @@ pub(crate) fn flatten_scope(doc: &mut Document, scope: Scope) -> Result<Flattene
         page::store(doc, page_id, page);
         page::draw(doc, page_id, &placed, &mut handed_down)?;
     }
-    // The catalog is rewritten only when it has something to lose: on a damaged file, the one
-    // read now can differ from the one the pages were found from.
-    let catalog_id = doc.catalog_id();
-    if let Some(Object::Dict(mut catalog)) = doc.object(catalog_id)?
-        && (catalog.contains_key(b"AcroForm") || catalog.contains_key(b"Perms"))
-    {
-        catalog.remove(b"AcroForm");
-        // The signature permissions point at signature fields that no longer exist.
-        catalog.remove(b"Perms");
-        doc.set_object(catalog_id, Object::Dict(catalog));
-    }
+    doc.remove_form()?;
     doc.untie_removed_annotations()?;
     Ok(painter.report)
 }
@@ -238,14 +228,7 @@ pub(crate) fn remove_annotations(doc: &mut Document) -> Result<usize> {
         }
         page::store(doc, page_id, page);
     }
-    let catalog_id = doc.catalog_id();
-    if let Some(Object::Dict(mut catalog)) = doc.object(catalog_id)?
-        && (catalog.contains_key(b"AcroForm") || catalog.contains_key(b"Perms"))
-    {
-        catalog.remove(b"AcroForm");
-        catalog.remove(b"Perms");
-        doc.set_object(catalog_id, Object::Dict(catalog));
-    }
+    doc.remove_form()?;
     doc.untie_removed_annotations()?;
     Ok(removed)
 }

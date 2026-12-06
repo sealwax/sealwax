@@ -36,7 +36,8 @@ fn counts(map: &BTreeMap<String, usize>) -> Object {
     object
 }
 
-/// The PDF in `data` with every annotation but links flattened into its page.
+/// The PDF in `data` with every annotation but links flattened into its page, the form taken out
+/// with the signature permissions (`/Perms`) and validation data (`/DSS`).
 ///
 /// # Errors
 /// A `PdfError`.
@@ -108,7 +109,9 @@ impl Document {
     }
 
     /// Flatten every annotation but links into its page and take the form out; with
-    /// `fieldsOnly`, the form's widgets alone, every other annotation kept as it is.
+    /// `fieldsOnly`, the form's widgets alone, every other annotation kept as it is. The
+    /// signature permissions (`/Perms`) and validation data (`/DSS`) go with the form; when that
+    /// takes signature data out, `saveIncremental()` is refused from then on.
     ///
     /// # Errors
     /// A `PdfError`.
@@ -133,8 +136,10 @@ impl Document {
     }
 
     /// After another engine flattened the form: take out the widgets it left because they are
-    /// hidden (`Hidden` or `NoView`), then the form itself, which still holds the values.
-    /// Returns the widgets taken out.
+    /// hidden (`Hidden` or `NoView`), then the form itself, which still holds the values, with
+    /// the signature permissions (`/Perms`) and validation data (`/DSS`): when that takes
+    /// signature data out, `saveIncremental()` is refused from then on. Returns the widgets taken
+    /// out.
     ///
     /// # Errors
     /// A `PdfError` when a page still holds a visible widget (the flattening did not happen):

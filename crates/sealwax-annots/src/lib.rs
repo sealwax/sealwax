@@ -116,6 +116,9 @@ pub fn merge(sources: Vec<Document>) -> Result<(Document, Vec<Flattened>)> {
 }
 
 /// Flatten every annotation of the document into its page, but links, and take its form out.
+/// The form goes with the signature permissions and the validation data
+/// ([`Document::remove_form`]): when that takes signature data out, an incremental save is
+/// refused from then on.
 ///
 /// # Errors
 ///
@@ -127,6 +130,9 @@ pub fn flatten(doc: &mut Document) -> Result<Flattened> {
 /// Flatten the form fields only: each widget painted into its page with its current appearance
 /// (drawn where it has none), the form taken out; every other annotation (comments, highlights,
 /// links) stays as it is.
+/// The form goes with the signature permissions and the validation data
+/// ([`Document::remove_form`]): when that takes signature data out, an incremental save is
+/// refused from then on.
 ///
 /// # Errors
 ///
