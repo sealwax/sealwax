@@ -123,6 +123,24 @@ impl NewField {
 /// the size out).
 pub const FIELD_FONT_SIZES: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 
+/// Whether the form has a field named `name`, or fields under it: on the pages, or in its field
+/// tree.
+fn name_taken(doc: &Document, name: &str) -> Result<bool> {
+    let mut names: Vec<String> = fields(doc, None)?.into_iter().map(|f| f.name).collect();
+    names.extend(
+        form_tree(doc)?
+            .into_iter()
+            .filter(|node| !node.name.is_empty())
+            .map(|node| node.name),
+    );
+    Ok(names.iter().any(|existing| {
+        *existing == name
+            || existing
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with('.'))
+    }))
+}
+
 /// Create a field on its page: a widget with its appearance (a gray border, one point wide, no
 /// background; a check box's check mark), at the place `field.rect` gives on the page as it
 /// shows (its rotation applied, its crop box's top-left corner the origin), turned with the
@@ -153,20 +171,7 @@ pub fn add_field(doc: &mut Document, field: &NewField) -> Result<ObjId> {
         Some(size) if FIELD_FONT_SIZES.contains(&size) => default_appearance::helvetica(size),
         Some(_) => return Err(sealwax_core::Error::InvalidArgument { what: "font size" }.into()),
     };
-    let mut names: Vec<String> = fields(doc, None)?.into_iter().map(|f| f.name).collect();
-    names.extend(
-        form_tree(doc)?
-            .into_iter()
-            .filter(|node| !node.name.is_empty())
-            .map(|node| node.name),
-    );
-    let taken = names.iter().any(|existing| {
-        *existing == field.name
-            || existing
-                .strip_prefix(&field.name)
-                .is_some_and(|rest| rest.starts_with('.'))
-    });
-    if taken {
+    if name_taken(doc, &field.name)? {
         return Err(sealwax_core::Error::FieldNameTaken.into());
     }
     let Some(Some(page)) = doc.page_ids().get(field.page_index).copied() else {
