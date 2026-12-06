@@ -4,11 +4,8 @@
 
 use crate::document::Document;
 use crate::error::{Error, Result};
-use crate::field_tree::{FieldTree, Met, full_name, handed_down, is_signature};
+use crate::field_tree::{FieldTree, MAX_NAME_BYTES, Met, full_name, handed_down, is_signature};
 use crate::object::{Dict, ObjId, Object};
-
-/// How many bytes the full names of the signature fields take, all together.
-const MAX_NAME_BYTES: usize = 1 << 24;
 
 /// Interactive form facts.
 #[derive(Debug, Clone, Default)]

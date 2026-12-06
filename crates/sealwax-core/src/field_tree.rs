@@ -10,10 +10,30 @@ use crate::object::{Dict, ObjId, Object};
 use crate::text::decode_text_string;
 
 /// How deep the field tree is followed.
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_DEPTH: usize = 32;
 
 /// How many nodes of the field tree are walked.
 const MAX_NODES: usize = 100_000;
+
+/// How many bytes the full names of the fields read take, all together.
+pub(crate) const MAX_NAME_BYTES: usize = 1 << 24;
+
+/// A field of the form's field tree, terminal or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FieldNode {
+    /// Its full name: the partial names (`/T`) from the top of the form down, joined by dots;
+    /// empty for a node with no partial name, of its own or above it.
+    pub name: String,
+    /// Its object, when it is one of its own.
+    pub id: Option<ObjId>,
+    /// None of its kids is a field (a partial name or a type of its own): it holds a value, and
+    /// its widgets show it.
+    pub terminal: bool,
+    /// Its kids that are not fields and are objects of their own: its widgets. A field merged
+    /// with its widget is its own [`FieldNode::id`].
+    pub widgets: Vec<ObjId>,
+}
 
 /// A node of the field tree, as the walk keeps it: what it has of its own, and its parent. What a
 /// parent hands down is read up the chain, never copied into its kids.
@@ -26,6 +46,10 @@ pub(crate) struct Node {
     signature_type: Option<bool>,
     /// Its value of its own (`/V`), as written.
     pub(crate) value: Option<Object>,
+    /// None of its kids is a field.
+    terminal: bool,
+    /// Its kids that are not fields, objects of their own.
+    widgets: Vec<ObjId>,
 }
 
 /// What the walk of the field tree met: a terminal field (its node), or something it could not
@@ -45,6 +69,14 @@ pub(crate) struct FieldTree {
 /// A node to visit: its dictionary and object, its parent, its depth.
 type Pending = (Dict, Option<ObjId>, Option<usize>, usize);
 
+/// The kids of a node of the field tree met for the first time: those that are fields, and the
+/// objects of the others, its widgets.
+#[derive(Default)]
+struct Kids {
+    fields: Vec<(Dict, Option<ObjId>)>,
+    widgets: Vec<ObjId>,
+}
+
 /// The objects the walk of the field tree went through: nodes and widgets, and arrays of kids.
 #[derive(Default)]
 struct Seen {
@@ -53,6 +85,42 @@ struct Seen {
 }
 
 impl Document {
+    /// Every field of the form's field tree, terminal or not, from its `/Fields` down, each
+    /// object once: the walk [`Document::signature_fields`] reads, as the document stands.
+    ///
+    /// # Errors
+    /// [`crate::Error::LimitExceeded`] for a field tree deeper than 32 levels, of more than
+    /// 100,000 nodes, or whose full names take more than 16 MiB, and for an object sealwax
+    /// cannot read: a field is never left out unsaid. [`crate::Error::Timeout`] past the
+    /// document's deadline.
+    pub fn field_nodes(&self) -> Result<Vec<FieldNode>> {
+        let FieldTree { nodes, met } = self.field_tree()?;
+        for met in met {
+            if let Met::Unread(error) = met {
+                return Err(error);
+            }
+        }
+        let mut found = Vec::with_capacity(nodes.len());
+        let mut name_bytes = 0usize;
+        for (index, node) in nodes.iter().enumerate() {
+            self.check_time()?;
+            let name = full_name(&nodes, index);
+            name_bytes = name_bytes.saturating_add(name.len());
+            if name_bytes > MAX_NAME_BYTES {
+                return Err(Error::LimitExceeded {
+                    what: "field_names",
+                });
+            }
+            found.push(FieldNode {
+                name,
+                id: node.id,
+                terminal: node.terminal,
+                widgets: node.widgets.clone(),
+            });
+        }
+        Ok(found)
+    }
+
     /// The field tree of the form, each object once, and its terminal fields. A node that still
     /// has fields for kids past 32 levels, the nodes past 100,000, and what cannot be read are
     /// met as unread.
@@ -80,15 +148,21 @@ impl Document {
                 break;
             }
             let index = tree.add(id, parent, &dict);
-            let kids = self.field_kids(&dict, &mut seen, &mut tree);
-            if kids.is_empty() {
+            let Kids { fields, widgets } = self.field_kids(&dict, &mut seen, &mut tree);
+            let terminal = fields.is_empty();
+            if let Some(node) = tree.nodes.get_mut(index) {
+                node.terminal = terminal;
+                node.widgets = widgets;
+            }
+            if terminal {
                 tree.met.push(Met::Field(index));
             } else if depth >= MAX_DEPTH {
                 tree.met
                     .push(Met::Unread(Error::LimitExceeded { what: "field_tree" }));
             } else {
                 stack.extend(
-                    kids.into_iter()
+                    fields
+                        .into_iter()
                         .map(|(kid, kid_id)| (kid, kid_id, Some(index), depth + 1)),
                 );
             }
@@ -96,38 +170,34 @@ impl Document {
         Ok(tree)
     }
 
-    /// The kids of the field tree node `node` that are fields, a partial name (`/T`) or a type
-    /// (`/FT`) of their own, and that the walk meets for the first time; what cannot be read is
-    /// met as unread in `tree`.
-    fn field_kids(
-        &self,
-        node: &Dict,
-        seen: &mut Seen,
-        tree: &mut FieldTree,
-    ) -> Vec<(Dict, Option<ObjId>)> {
-        let kids = match node.get(b"Kids") {
-            Some(Object::Ref(id)) if !seen.arrays.insert(*id) => return Vec::new(),
-            kids => kids,
+    /// The kids of the field tree node `node` that the walk meets for the first time, split
+    /// into fields (a partial name, `/T`, or a type, `/FT`, of their own) and widgets; what
+    /// cannot be read is met as unread in `tree`.
+    fn field_kids(&self, node: &Dict, seen: &mut Seen, tree: &mut FieldTree) -> Kids {
+        let mut kids = Kids::default();
+        let items = match node.get(b"Kids") {
+            Some(Object::Ref(id)) if !seen.arrays.insert(*id) => return kids,
+            items => items,
         };
-        let items = match self.resolved(kids) {
+        let items = match self.resolved(items) {
             Ok(Some(Object::Array(items))) => items,
-            Ok(_) => return Vec::new(),
+            Ok(_) => return kids,
             Err(error) => {
                 tree.met.push(Met::Unread(error));
-                return Vec::new();
+                return kids;
             }
         };
-        let mut fields = Vec::new();
         for item in &items {
             match self.unseen(item, seen) {
                 Ok(Some((kid, id))) if kid.contains_key(b"T") || kid.contains_key(b"FT") => {
-                    fields.push((kid, id));
+                    kids.fields.push((kid, id));
                 }
+                Ok(Some((_, Some(id)))) => kids.widgets.push(id),
                 Ok(_) => {}
                 Err(error) => tree.met.push(Met::Unread(error)),
             }
         }
-        fields
+        kids
     }
 
     /// The dictionary `item` is, or refers to, with its object, unless the walk went through
@@ -167,6 +237,8 @@ impl FieldTree {
                 .and_then(Object::as_name)
                 .map(|name| name == b"Sig"),
             value: dict.get(b"V").cloned(),
+            terminal: false,
+            widgets: Vec::new(),
         });
         self.nodes.len() - 1
     }
