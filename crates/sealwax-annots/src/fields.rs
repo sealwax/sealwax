@@ -159,10 +159,7 @@ pub(crate) fn widgets(doc: &Document, page: ObjId) -> Result<Vec<Widget>> {
 }
 
 pub(crate) fn field_kind(doc: &Document, widget: &Dict) -> Result<FieldKind> {
-    let flags = doc
-        .inherited_entry(widget, b"Ff")?
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
+    let flags = field_flags(doc, widget)?;
     Ok(
         match doc
             .inherited_entry(widget, b"FT")?
@@ -179,6 +176,14 @@ pub(crate) fn field_kind(doc: &Document, widget: &Dict) -> Result<FieldKind> {
             _ => FieldKind::Other,
         },
     )
+}
+
+/// The flags of the field `widget` belongs to (`/Ff`, inherited); 0 when it has none.
+pub(crate) fn field_flags(doc: &Document, widget: &Dict) -> Result<i64> {
+    Ok(doc
+        .inherited_entry(widget, b"Ff")?
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0))
 }
 
 /// A name's bytes as text: UTF-8 when they are, Latin-1 otherwise.
@@ -284,10 +289,7 @@ fn occurrence(
         return Ok(None);
     };
     let kind = field_kind(doc, dict)?;
-    let flags = doc
-        .inherited_entry(dict, b"Ff")?
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
+    let flags = field_flags(doc, dict)?;
     let value = match doc.inherited_entry(dict, b"V")? {
         Some(value) => value_of(doc, &value)?,
         None => None,
