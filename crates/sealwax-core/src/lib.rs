@@ -22,6 +22,7 @@ mod decode;
 mod document;
 mod encrypt;
 mod error;
+mod field_tree;
 mod flattened;
 mod form_census;
 mod form_removal;
