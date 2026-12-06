@@ -1295,8 +1295,8 @@ mod tests {
 
     const FREETEXT: &str = "<freetext page=\"0\" rect=\"10,10,130,35\" flags=\"print,readonly,locked\" \
         name=\"n\" subject=\"Free Text\" width=\"0\" TextColor=\"#000000\" FontSize=\"16\">\
-        <trn-custom-data bytes=\"{&quot;trn-wrapped-text-lines&quot;:&quot;[\\&quot;Jean\\&quot;]&quot;}\"/>\
-        <contents>Jean</contents><contents-richtext><body><p><span>Jean</span></p></body></contents-richtext>\
+        <trn-custom-data bytes=\"{&quot;trn-wrapped-text-lines&quot;:&quot;[\\&quot;Sample\\&quot;]&quot;}\"/>\
+        <contents>Sample</contents><contents-richtext><body><p><span>Sample</span></p></body></contents-richtext>\
         <defaultappearance>0 0 0 rg /Helvetica 16 Tf</defaultappearance>\
         <defaultstyle>font: Helvetica 16pt; text-align: left; text-vertical-align: center; color: #000000</defaultstyle>\
         </freetext>";
@@ -1336,7 +1336,7 @@ mod tests {
         for rotation in [0, 90, 180, 270] {
             let marks = [
                 NewMark::Picture(new_picture(rotation)),
-                NewMark::Text(new_text("Łukasz <Wójcik> & \"co\"\r\n\tété", rotation)),
+                NewMark::Text(new_text("Łódka <wózek> & \"co\"\r\n\tété", rotation)),
             ];
             let deleted = [(2, "placeholder-1".to_owned())];
             let xfdf = write_command(&marks, &deleted).unwrap();
@@ -1352,7 +1352,7 @@ mod tests {
             assert_eq!((picture.rotation, text.rotation), (rotation, rotation));
             assert_eq!(picture.png, PNG);
             assert_eq!(picture.field_id.as_deref(), Some("f-1"));
-            assert_eq!(text.contents, "Łukasz <Wójcik> & \"co\"\r\n\tété");
+            assert_eq!(text.contents, "Łódka <wózek> & \"co\"\r\n\tété");
             assert_eq!((text.size, text.border), (14.5, 0.0));
             assert_eq!(text.color, [0.0, 0.2, 1.0]);
             assert_eq!(
@@ -1366,7 +1366,7 @@ mod tests {
             assert_eq!(added_annotation_count(&xfdf).unwrap(), 2);
             assert!(!xfdf.contains("<!"));
             assert_eq!(xfdf.matches("<?").count(), 1);
-            assert!(!format!("{:?}", marks[1]).contains("Wójcik"));
+            assert!(!format!("{:?}", marks[1]).contains("wózek"));
         }
         let empty = write_command(&[], &[]).unwrap();
         assert!(read_command(&empty).unwrap().marks.is_empty());
@@ -1466,7 +1466,7 @@ mod tests {
             write_command(&[NewMark::Picture(picture)], &[])
         };
         let text = |change: &dyn Fn(&mut NewText)| {
-            let mut text = new_text("Jean", 0);
+            let mut text = new_text("Sample", 0);
             change(&mut text);
             write_command(&[NewMark::Text(text)], &[])
         };
@@ -1500,13 +1500,13 @@ mod tests {
         assert_eq!(picture.rect, Rect::from_corners(100.0, 600.0, 160.0, 620.0));
         assert_eq!(picture.png, PNG);
         assert!(!format!("{picture:?}").contains("not really"));
-        assert_eq!(text.contents, "Jean");
-        assert_eq!(text.lines.as_deref(), Some(&["Jean".to_owned()][..]));
+        assert_eq!(text.contents, "Sample");
+        assert_eq!(text.lines.as_deref(), Some(&["Sample".to_owned()][..]));
         assert_eq!(text.size, 16.0);
         assert_eq!(text.color, [0.0, 0.0, 0.0]);
         assert_eq!(text.align, Align::Left);
         assert_eq!(text.vertical, VerticalAlign::Center);
-        assert!(!format!("{text:?}").contains("Jean"));
+        assert!(!format!("{text:?}").contains("Sample"));
         assert_eq!(command.deleted, [(1, "placeholder-1".to_owned())]);
     }
 

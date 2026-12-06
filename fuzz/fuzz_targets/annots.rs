@@ -17,7 +17,7 @@ fn xfdf() -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\" ?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\" xml:space=\"preserve\">\
          <fields /><add><stamp page=\"0\" rect=\"250,350,350,400\" flags=\"print\">\
          <imagedata>data:image/png;base64,{PNG}</imagedata></stamp>\
-         <freetext page=\"0\" rect=\"250,300,370,325\" flags=\"print\" width=\"0\"><contents>Jean</contents>\
+         <freetext page=\"0\" rect=\"250,300,370,325\" flags=\"print\" width=\"0\"><contents>Sample</contents>\
          <defaultappearance>0 0 0 rg /Helvetica 16 Tf</defaultappearance>\
          <defaultstyle>font: Helvetica 16pt; text-align: left; text-vertical-align: center</defaultstyle>\
          </freetext></add><modify /><delete /></xfdf>"

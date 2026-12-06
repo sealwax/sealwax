@@ -89,8 +89,8 @@ fn each_field_written_says_what_it_held_and_a_name_absent_is_refused() {
     let filled = fill_fields_with(
         &mut doc,
         &text(&[
-            ("NOM", "Côté"),
-            ("PRENOM", "Lise"),
+            ("NOM", "Hôtel"),
+            ("PRENOM", "Nouveau"),
             ("TYPE_COMPTE", "REER"),
             ("ABSENT", "x"),
         ]),
@@ -98,7 +98,7 @@ fn each_field_written_says_what_it_held_and_a_name_absent_is_refused() {
     )
     .unwrap();
     assert_eq!(filled.refused, ["ABSENT"]);
-    assert_eq!(filled.written["PRENOM"], Written::new("Lise", "Ancien"));
+    assert_eq!(filled.written["PRENOM"], Written::new("Nouveau", "Ancien"));
     assert_eq!(filled.written["NOM"].previous, "");
     assert_eq!(filled.written["TYPE_COMPTE"], Written::new("REER", "Off"));
     let read = values(&doc);
@@ -108,7 +108,7 @@ fn each_field_written_says_what_it_held_and_a_name_absent_is_refused() {
             read["PRENOM"].as_str(),
             read["TYPE_COMPTE"].as_str()
         ),
-        ("Côté", "Lise", "REER")
+        ("Hôtel", "Nouveau", "REER")
     );
 }
 
@@ -133,8 +133,8 @@ fn strictly_a_value_the_field_does_not_allow_is_refused_alone() {
     let filled = fill_fields_with(
         &mut doc,
         &text(&[
-            ("NOM", "Nguyễn"),
-            ("PRENOM", "Marie-Élisabeth"),
+            ("NOM", "Tiếng"),
+            ("PRENOM", "Très-Élevée"),
             ("TYPE_COMPTE", "CELI"),
             ("PAYS", "Mexique"),
         ]),
@@ -155,13 +155,13 @@ fn strictly_a_value_the_field_does_not_allow_is_refused_alone() {
     let mut doc = form(Some(8));
     let filled = fill_fields_with(
         &mut doc,
-        &text(&[("NOM", "Nguyễn"), ("PAYS", "Mexique")]),
+        &text(&[("NOM", "Tiếng"), ("PAYS", "Mexique")]),
         &FillOptions::default(),
     )
     .unwrap();
     assert!(filled.refused.is_empty());
     assert_eq!(filled.characters_replaced, 1);
-    assert_eq!(values(&doc)["NOM"], "Nguyễn");
+    assert_eq!(values(&doc)["NOM"], "Tiếng");
 }
 
 #[test]
@@ -170,7 +170,11 @@ fn a_field_filled_by_hand_is_kept_when_asked_and_replaced_otherwise() {
     let options = FillOptions::default().keep_filled(true);
     let filled = fill_fields_with(
         &mut doc,
-        &text(&[("PRENOM", "Lise"), ("NOM", "Côté"), ("ATTESTATION", "Yes")]),
+        &text(&[
+            ("PRENOM", "Nouveau"),
+            ("NOM", "Hôtel"),
+            ("ATTESTATION", "Yes"),
+        ]),
         &options,
     )
     .unwrap();
@@ -182,19 +186,19 @@ fn a_field_filled_by_hand_is_kept_when_asked_and_replaced_otherwise() {
             read["PRENOM"].as_str(),
             read["ATTESTATION"].as_str()
         ),
-        ("Côté", "Ancien", "Yes")
+        ("Hôtel", "Ancien", "Yes")
     );
     // The same value is no reason to keep it.
     let filled = fill_fields_with(&mut doc, &text(&[("PRENOM", "Ancien")]), &options).unwrap();
     assert!(filled.kept.is_empty());
     let filled = fill_fields_with(
         &mut doc,
-        &text(&[("PRENOM", "Lise")]),
+        &text(&[("PRENOM", "Nouveau")]),
         &FillOptions::default(),
     )
     .unwrap();
     assert!(filled.kept.is_empty());
-    assert_eq!(values(&doc)["PRENOM"], "Lise");
+    assert_eq!(values(&doc)["PRENOM"], "Nouveau");
 }
 
 #[test]
@@ -202,7 +206,11 @@ fn undoing_restores_each_field_but_one_changed_since() {
     let mut doc = form(None);
     let filled = fill_fields_with(
         &mut doc,
-        &text(&[("NOM", "Côté"), ("PRENOM", "Lise"), ("TYPE_COMPTE", "CELI")]),
+        &text(&[
+            ("NOM", "Hôtel"),
+            ("PRENOM", "Nouveau"),
+            ("TYPE_COMPTE", "CELI"),
+        ]),
         &FillOptions::default(),
     )
     .unwrap();

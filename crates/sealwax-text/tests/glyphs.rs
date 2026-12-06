@@ -236,7 +236,7 @@ fn annotations_appearances_are_read_when_asked_for_and_marked() {
     // A widget whose appearance draws a filled value, and a hidden one (flag 2).
     let appearance = stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /H 5 0 R >> >>",
-        "/Tx BMC BT /H 10 Tf 2 5 Td (Alice) Tj ET EMC",
+        "/Tx BMC BT /H 10 Tf 2 5 Td (Alpha) Tj ET EMC",
     );
     let doc = document(
         "BT /F1 10 Tf 50 700 Td (Name) Tj ET",
@@ -251,9 +251,9 @@ fn annotations_appearances_are_read_when_asked_for_and_marked() {
     );
     assert_eq!(text(&glyphs(&doc, 0, false).unwrap()), "Name");
     let found = glyphs(&doc, 0, true).unwrap();
-    assert_eq!(text(&found), "NameAlice");
-    assert!(search(&doc, 0, "Alice", false).unwrap().is_empty());
-    assert_eq!(search(&doc, 0, "Alice", true).unwrap().len(), 1);
+    assert_eq!(text(&found), "NameAlpha");
+    assert!(search(&doc, 0, "Alpha", false).unwrap().is_empty());
+    assert_eq!(search(&doc, 0, "Alpha", true).unwrap().len(), 1);
     assert_eq!(words(&doc, 0, true).unwrap().len(), 2);
     assert!(found[..4].iter().all(|g| !g.annotation));
     assert!(found[4..].iter().all(|g| g.annotation));

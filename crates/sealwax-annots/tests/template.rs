@@ -10,7 +10,7 @@ use sealwax_annots::{
 };
 use sealwax_core::{Document, Object, OpenOptions, SaveOptions, XrefFormat};
 
-const CLIENT: &str = "Lise Exemple";
+const CLIENT: &str = "Valeur Exemple";
 const AMOUNT: &str = "5 500 $";
 
 fn build(objects: &[String]) -> Vec<u8> {

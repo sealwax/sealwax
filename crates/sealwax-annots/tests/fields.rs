@@ -235,7 +235,7 @@ fn every_widget_is_an_occurrence_with_what_its_field_says() {
 fn values_written_are_read_back_and_button_names_keep_their_bytes() {
     let mut doc = form();
     let values: HashMap<String, FillValue> = [
-        ("name", FillValue::Text("Élodie".into())),
+        ("name", FillValue::Text("Équipe".into())),
         ("agree", FillValue::Text("Yes".into())),
         ("lang", FillValue::Bytes(b"Fran\xe7ais".to_vec())),
         ("country", FillValue::Text("FR".into())),
@@ -250,7 +250,7 @@ fn values_written_are_read_back_and_button_names_keep_their_bytes() {
     assert_eq!(filled.occurrences, 6);
     // bare has no appearance, so no state of that name; lang has it on one of its two widgets.
     assert_eq!(filled.refused, ["bare", "sign"]);
-    assert_eq!(filled.written["name"], Written::new("Élodie", ""));
+    assert_eq!(filled.written["name"], Written::new("Équipe", ""));
     assert_eq!(filled.written["lang"].previous, "Off");
     assert_eq!(filled.written["lang"].value, "Français");
     let plain = doc
@@ -265,14 +265,14 @@ fn values_written_are_read_back_and_button_names_keep_their_bytes() {
     let saved = doc.save(&SaveOptions::default()).unwrap();
     let doc = Document::open(saved, &OpenOptions::default()).unwrap();
     let values: HashMap<String, Vec<String>> = field_values(&doc).unwrap().into_iter().collect();
-    assert_eq!(values["name"], ["Élodie", "Élodie"]);
+    assert_eq!(values["name"], ["Équipe", "Équipe"]);
     assert_eq!(values["agree"], ["Yes"]);
     assert_eq!(values["lang"], ["Off", "Français"]);
     assert_eq!(values["country"], ["FR"]);
     // No appearance, so no state of that name: refused, the widget left as it was.
     assert_eq!(values["bare"], ["Off"]);
     let read = fields(&doc, None).unwrap();
-    assert_eq!(read[0].value, Some(FieldValue::Text("Élodie".into())));
+    assert_eq!(read[0].value, Some(FieldValue::Text("Équipe".into())));
     assert_eq!(read[3].state.as_deref(), Some(&b"Fran\xe7ais"[..]));
     assert_eq!(
         read[2].value,
@@ -370,7 +370,7 @@ fn characters_winansi_does_not_have_are_counted_never_lost() {
 fn flattening_the_fields_alone_keeps_links_and_comments() {
     let mut doc = form();
     let values: HashMap<String, FillValue> =
-        [("name".to_owned(), FillValue::Text("Alice".into()))].into();
+        [("name".to_owned(), FillValue::Text("Alpha".into()))].into();
     fill_fields(&mut doc, &values).unwrap();
     let report = flatten_fields(&mut doc).unwrap();
     assert!(report.painted >= 2, "{report:?}");
@@ -411,7 +411,7 @@ fn flattening_the_fields_alone_keeps_links_and_comments() {
     };
     let drawn = xobjects.as_dict().unwrap().iter().any(|(_, value)| {
         let form = doc.object(value.as_ref_id().unwrap()).unwrap().unwrap();
-        decoded(&form).windows(7).any(|w| w == b"(Alice)")
+        decoded(&form).windows(7).any(|w| w == b"(Alpha)")
     });
     assert!(drawn, "the filled value is painted into the page");
 }

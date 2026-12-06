@@ -577,7 +577,7 @@ impl SigningInput {
 }
 
 /// The room a document timestamp's token gets at first: a token with its authority's
-/// certificates is a few kilobytes (7,649 bytes for GlobalSign's). A larger one is asked for
+/// certificates is a few kilobytes (7,649 bytes for a commercial CA's). A larger one is asked for
 /// again, with the room it needs.
 const TIMESTAMP_RESERVED: usize = 16_384;
 

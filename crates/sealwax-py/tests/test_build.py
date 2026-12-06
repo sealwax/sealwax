@@ -29,7 +29,7 @@ def test_a_document_built_reads_back_as_built():
     page = document.add_page(600, 800)
     assert document.add_page() == 1
     assert document.insert_text(page, (80, 100), "Example title", font="hebo", size=14) == 0
-    assert document.insert_text(page, (80, 150), "Éloïse ✓\nsecond line") == 1
+    assert document.insert_text(page, (80, 150), "Naïveté ✓\nsecond line") == 1
     document.draw_line(page, (50, 200), (250, 200), width=2)
     document.draw_rect(page, (50, 300, 250, 400))
     document.draw_rect(page, (300, 300, 400, 350), color=None, fill=(0.9, 0.9, 0.9))
@@ -45,7 +45,7 @@ def test_a_document_built_reads_back_as_built():
     # As PyMuPDF draws the same: baselines from the top, each line the font's height below.
     assert lines_of_text(built) == [
         ("Example title", "Helvetica-Bold", 14.0, 80.0, 700.0),
-        ("Éloïse ?", "Helvetica", 11.0, 80.0, 650.0),
+        ("Naïveté ?", "Helvetica", 11.0, 80.0, 650.0),
         ("second line", "Helvetica", 11.0, 80.0, 634.886),
     ]
     drawings = built.drawings(0)
@@ -289,9 +289,9 @@ def test_a_field_shown_on_two_pages_holds_one_value():
     built = sealwax.Document.from_bytes(document.save())
     assert [f["page_number"] for f in built.fields()] == [1, 2]
     assert all(f["required"] and f["max_length"] == 12 for f in built.fields())
-    filled = built.fill_fields({"name": "Élodie"})
+    filled = built.fill_fields({"name": "Équipe"})
     assert filled["occurrences"] == 2
-    assert sealwax.Document.from_bytes(built.save()).field_values() == {"name": ["Élodie", "Élodie"]}
+    assert sealwax.Document.from_bytes(built.save()).field_values() == {"name": ["Équipe", "Équipe"]}
     with pytest.raises(ValueError):
         document.add_widget("nobody", second, (20, 20, 180, 50))
     document.add_field("sign", "signature", first, (20, 100, 180, 140))

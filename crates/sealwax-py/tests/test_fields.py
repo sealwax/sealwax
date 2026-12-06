@@ -88,7 +88,7 @@ def test_a_text_field_says_whether_it_is_set_a_character_a_cell():
 def test_values_written_read_back_with_button_names_kept_to_the_byte():
     document = sealwax.Document.from_bytes(form())
     filled = document.fill_fields({
-        "name": "Élodie",
+        "name": "Équipe",
         "agree": "Yes",
         "lang": b"Fran\xe7ais",
         "country": "FR",
@@ -96,13 +96,13 @@ def test_values_written_read_back_with_button_names_kept_to_the_byte():
         "sign": "never written",
     })
     assert (filled["occurrences"], filled["refused"], filled["kept"]) == (6, ["bare", "sign"], [])
-    assert filled["written"]["name"] == {"value": "Élodie", "previous": ""}
+    assert filled["written"]["name"] == {"value": "Équipe", "previous": ""}
     assert filled["written"]["lang"] == {"value": "Français", "previous": "Off"}
     plain = document.save(xref="table")
     assert b"/Fran#E7ais" in plain, "the state is written with its own bytes"
     reopened = sealwax.Document.from_bytes(document.save())
     assert reopened.field_values() == {
-        "name": ["Élodie", "Élodie"],
+        "name": ["Équipe", "Équipe"],
         "agree": ["Yes"],
         "lang": ["Off", "Français"],
         "country": ["FR"],
@@ -138,7 +138,7 @@ def test_characters_the_font_lacks_are_counted_never_lost():
 
 def test_flattening_the_fields_alone_keeps_links_and_comments():
     document = sealwax.Document.from_bytes(form())
-    document.fill_fields({"name": "Alice"})
+    document.fill_fields({"name": "Alpha"})
     report = document.flatten(fields_only=True)
     assert report["painted"] >= 2
     flattened = sealwax.Document.from_bytes(document.save(xref="table"))
@@ -198,9 +198,9 @@ def encrypted_form() -> bytes:
 def test_an_encrypted_document_without_user_password_is_filled_and_saved():
     document = sealwax.Document.from_bytes(encrypted_form())
     assert [field["name"] for field in document.fields()] == ["name"]
-    assert document.fill_fields({"name": "Alice"})["occurrences"] == 1
+    assert document.fill_fields({"name": "Alpha"})["occurrences"] == 1
     saved = document.save()
-    assert sealwax.Document.from_bytes(saved).field_values() == {"name": ["Alice"]}
+    assert sealwax.Document.from_bytes(saved).field_values() == {"name": ["Alpha"]}
 
 
 def test_a_value_of_another_type_is_refused():
@@ -244,24 +244,24 @@ def test_fields_are_created_on_a_flat_page_and_a_name_taken_is_refused():
     # A quarter turn: (u, v) from the shown top-left corner is (v, u) in user space.
     assert found["name"]["rect"] == (50, 100, 70, 280)
     assert found["agree"]["button_states"] == [b"Off", b"Yes"]
-    assert reopened.fill_fields({"name": "Zoé", "agree": "Yes"})["refused"] == []
+    assert reopened.fill_fields({"name": "Été", "agree": "Yes"})["refused"] == []
 
 
 def test_a_filling_says_what_each_field_held_keeps_those_filled_and_is_undone():
     document = sealwax.Document.from_bytes(form())
     document.fill_fields({"name": "Ancien"})
-    filled = document.fill_fields({"name": "Lise", "agree": "Yes", "absent": "x"}, keep_filled=True)
+    filled = document.fill_fields({"name": "Nouveau", "agree": "Yes", "absent": "x"}, keep_filled=True)
     assert (filled["kept"], filled["refused"]) == (["name"], ["absent"])
     assert filled["written"] == {"agree": {"value": "Yes", "previous": "Off"}}
-    filled = document.fill_fields({"name": "Lise"})
-    assert filled["written"]["name"] == {"value": "Lise", "previous": "Ancien"}
+    filled = document.fill_fields({"name": "Nouveau"})
+    assert filled["written"]["name"] == {"value": "Nouveau", "previous": "Ancien"}
     assert document.unfill_fields(filled["written"]) == []
     assert document.field_values()["name"] == ["Ancien", "Ancien"]
 
 
 def test_a_filled_form_made_a_template_keeps_nothing_of_its_values():
     document = sealwax.Document.from_bytes(form())
-    document.fill_fields({"name": "Lise Exemple", "agree": "Yes"})
+    document.fill_fields({"name": "Valeur Exemple", "agree": "Yes"})
     document = sealwax.Document.from_bytes(document.save())
     assert document.template_content()["pages"] == 2
     cleared = document.clear_template("Ouverture")

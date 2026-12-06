@@ -134,13 +134,13 @@ fn a_page_taken_out_keeps_its_fields_and_nothing_of_the_others() {
     let mut out = open(bytes);
     assert_eq!(names(&out), [("name".to_owned(), 0)]);
     let values: HashMap<String, FillValue> =
-        [("name".to_owned(), FillValue::Text("Zoé".into()))].into();
+        [("name".to_owned(), FillValue::Text("Été".into()))].into();
     assert_eq!(fill_fields(&mut out, &values).unwrap().occurrences, 1);
     let values: HashMap<String, Vec<String>> = field_values(&open(saved(&out)))
         .unwrap()
         .into_iter()
         .collect();
-    assert_eq!(values["name"], ["Zoé"]);
+    assert_eq!(values["name"], ["Été"]);
 }
 
 #[test]

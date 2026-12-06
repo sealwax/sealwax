@@ -619,8 +619,8 @@ mod tests {
         let free = crate::xfdf::Text {
             page_number: 1,
             rect: sealwax_core::Rect::from_corners(0.0, 0.0, 120.0, 25.0),
-            contents: "Jean".to_owned(),
-            lines: Some(vec!["Jean".to_owned()]),
+            contents: "Sample".to_owned(),
+            lines: Some(vec!["Sample".to_owned()]),
             size: 16.0,
             color: vec![0.0, 0.0, 0.0],
             align: Align::Left,
@@ -637,7 +637,10 @@ mod tests {
         assert!(drawing.contains("BT /Helv 16 Tf 0 0 0 rg"));
         assert!(!drawing.contains(" re S"), "no border");
         // 12.5 - 0.6375 x 16, at the left edge.
-        assert!(drawing.contains("1 0 0 1 0 2.3 Tm (Jean) Tj"), "{drawing}");
+        assert!(
+            drawing.contains("1 0 0 1 0 2.3 Tm (Sample) Tj"),
+            "{drawing}"
+        );
         // Two lines, a border of 1: the block raised by half a line; at the top, a padding of 2.
         let two = crate::xfdf::Text {
             contents: "Hxg Hxg Hxg Hxg".to_owned(),
@@ -658,11 +661,11 @@ mod tests {
         );
         // The viewer's line ends with the space it broke at: drawn as given.
         let trailing = crate::xfdf::Text {
-            lines: Some(vec!["Jean ".to_owned()]),
+            lines: Some(vec!["Sample ".to_owned()]),
             ..free.clone()
         };
         let drawing = String::from_utf8(free_text(&trailing, 120.0, 25.0).0).unwrap();
-        assert!(drawing.contains("Tm (Jean ) Tj"), "{drawing}");
+        assert!(drawing.contains("Tm (Sample ) Tj"), "{drawing}");
         let top = crate::xfdf::Text {
             vertical: VerticalAlign::Top,
             ..two

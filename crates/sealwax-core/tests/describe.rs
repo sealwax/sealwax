@@ -152,7 +152,7 @@ fn metadata_reads_the_claims_the_form_and_the_information_as_written() {
             ),
             (
                 8,
-                "<< /Title (Report) /Author <FEFF00C9006C006F00640069006500> \
+                "<< /Title (Report) /Author <FEFF00C900710075006900700065> \
                  /CreationDate (D:20240131120000+01'00') /Trapped /False /Pages 12 /Producer 9 0 R >>",
             ),
             (9, "(sealwax)"),
@@ -173,7 +173,7 @@ fn metadata_reads_the_claims_the_form_and_the_information_as_written() {
     assert_eq!(
         info,
         [
-            ("Author", "Élodie"),
+            ("Author", "Équipe"),
             ("CreationDate", "D:20240131120000+01'00'"),
             ("Producer", "sealwax"),
             ("Title", "Report"),
@@ -211,7 +211,7 @@ fn a_signature_field_is_signed_when_its_value_is_a_signature() {
     // A value that is no signature dictionary signs nothing, nor does a text field's value.
     let text = field("/FT /Sig /T (s) /V (not a signature)");
     assert_eq!(signed("10 0 R", &[(10, &text)]), (0, true));
-    let name = field("/FT /Tx /T (name) /V (Ada)");
+    let name = field("/FT /Tx /T (name) /V (Alpha)");
     assert_eq!(signed("10 0 R", &[(10, &name)]), (0, false));
 }
 

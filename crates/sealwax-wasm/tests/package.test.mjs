@@ -92,26 +92,26 @@ test("fields are read, filled and read back", () => {
   );
   assert.deepEqual(fields[1].buttonStates, [new TextEncoder().encode("Off"), new TextEncoder().encode("Yes")]);
   assert.deepEqual(fields.map((f) => f.comb), [false, false]);
-  const filled = doc.fillFields({ name: "Élodie", agree: new TextEncoder().encode("Yes"), nobody: "x" });
+  const filled = doc.fillFields({ name: "Équipe", agree: new TextEncoder().encode("Yes"), nobody: "x" });
   assert.deepEqual(filled, {
     occurrences: 2,
     charactersReplaced: 0,
     refused: ["nobody"],
     kept: [],
-    written: { agree: { value: "Yes", previous: "Off" }, name: { value: "Élodie", previous: "" } },
+    written: { agree: { value: "Yes", previous: "Off" }, name: { value: "Équipe", previous: "" } },
   });
   assert.ok(doc.isModified());
   const reopened = Document.fromBytes(doc.save());
-  assert.deepEqual(reopened.fieldValues(), { name: ["Élodie"], agree: ["Yes"] });
+  assert.deepEqual(reopened.fieldValues(), { name: ["Équipe"], agree: ["Yes"] });
   assert.deepEqual(reopened.fillFields({ agree: "Maybe" }).refused, ["agree"]);
   assert.equal(reopened.fillFields({ agree: false }).written.agree.value, "Off");
   assert.equal(reopened.fillFields({ agree: true }).written.agree.value, "Yes");
   // Kept: a field holding another value; written: one given the value it holds.
-  const kept = reopened.fillFields({ name: "Lise", agree: "Yes" }, { keepFilled: true });
+  const kept = reopened.fillFields({ name: "Nouveau", agree: "Yes" }, { keepFilled: true });
   assert.deepEqual([kept.kept, Object.keys(kept.written)], [["name"], ["agree"]]);
-  const again = reopened.fillFields({ name: "Lise" });
+  const again = reopened.fillFields({ name: "Nouveau" });
   assert.deepEqual(reopened.unfillFields(again.written), []);
-  assert.deepEqual(reopened.fieldValues().name, ["Élodie"]);
+  assert.deepEqual(reopened.fieldValues().name, ["Équipe"]);
   assert.throws(() => reopened.unfillFields({ name: { value: "x" } }), RangeError);
   assert.equal(reopened.templateContent().fields, 2);
   assert.deepEqual(reopened.clearTemplate({ title: "Modèle" }), { fields: 2, annotationsRemoved: 0 });
@@ -358,7 +358,7 @@ test("a field is given another widget, on another page, one value for both", () 
   doc.addWidget("name", 1, [20, 20, 180, 50]);
   const built = Document.fromBytes(doc.save());
   assert.deepEqual(built.fields().map((f) => [f.name, f.pageNumber, f.required]), [["name", 1, true], ["name", 2, true]]);
-  assert.equal(built.fillFields({ name: "Élodie" }).occurrences, 2);
+  assert.equal(built.fillFields({ name: "Équipe" }).occurrences, 2);
   assert.throws(() => doc.addWidget("nobody", 1, [20, 20, 180, 50]), RangeError);
   assert.throws(() => doc.addWidget("name", 1, [20, 20]), RangeError);
 });
@@ -669,7 +669,7 @@ test("a signing page's XFDF is applied, one per field, and names the pages to re
     `<stamp page="${page}" rect="${rect}" flags="print,readonly,locked" name="s${page}"><imagedata>${picture}</imagedata></stamp>`;
   const text =
     '<freetext page="0" rect="100,600,300,630" flags="print,readonly,locked" width="0" TextColor="#000000" FontSize="16">' +
-    "<contents>Jean Été</contents><defaultappearance>0 0 0 rg /Helvetica 16 Tf</defaultappearance></freetext>";
+    "<contents>Sample Été</contents><defaultappearance>0 0 0 rg /Helvetica 16 Tf</defaultappearance></freetext>";
   const doc = Document.fromBytes(
     build([
       "<< /Type /Catalog /Pages 2 0 R >>",
@@ -742,7 +742,7 @@ test("the XFDF of a signed field is written as applyXfdf reads it", () => {
   ).renderPng(0, 1);
   const marks = [
     { kind: "stamp", pageIndex: 0, rect: [100, 560, 120, 620], rotation: 90, name: "a1", png, customData: { fieldId: "f-1" } },
-    { kind: "freetext", pageIndex: 0, rect: [300, 400, 325, 520], rotation: 90, name: "t1", text: "Łukasz", align: "center" },
+    { kind: "freetext", pageIndex: 0, rect: [300, 400, 325, 520], rotation: 90, name: "t1", text: "Łódka", align: "center" },
   ];
   const xfdf = sealwax.xfdfFor(marks, { deleted: [[0, "placeholder-1"]] });
   assert.equal(xfdf.split("<add>").length, 2);
@@ -762,7 +762,7 @@ test("the XFDF of a signed field is written as applyXfdf reads it", () => {
 
 test("a font that is no TrueType program is refused before anything changes", () => {
   const xfdf = sealwax.xfdfFor([
-    { kind: "freetext", pageIndex: 0, rect: [100, 600, 300, 630], name: "t1", text: "Łukasz", font: "Caveat" },
+    { kind: "freetext", pageIndex: 0, rect: [100, 600, 300, 630], name: "t1", text: "Łódka", font: "Caveat" },
   ]);
   const doc = Document.fromBytes(form());
   assert.throws(() => doc.applyXfdf(xfdf, { fonts: { Caveat: new Uint8Array([1, 2, 3]) } }), RangeError);

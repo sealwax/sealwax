@@ -162,7 +162,7 @@ fn a_filled_field_shows_its_value_and_the_document_is_left_as_it_is() {
     let mut doc = open(form);
     let empty = Image::decode(&render_png(&doc, 0, 2.0).unwrap());
     assert_eq!(empty.dark(40, 160, 560, 240), 0);
-    let values = HashMap::from([("name".to_owned(), FillValue::Text("Alice".to_owned()))]);
+    let values = HashMap::from([("name".to_owned(), FillValue::Text("Alpha".to_owned()))]);
     fill_fields(&mut doc, &values).unwrap();
     // The field's rectangle, y from the top at 2 pixels a point: rows 160 to 240.
     let filled = Image::decode(&render_png(&doc, 0, 2.0).unwrap());
@@ -469,13 +469,13 @@ fn form() -> Vec<u8> {
 fn a_modified_document_is_read_again_once_until_it_changes() {
     let mut doc = open(form());
     assert!(doc.reopened_if_modified().unwrap().is_none());
-    let values = HashMap::from([("name".to_owned(), FillValue::Text("Alice".to_owned()))]);
+    let values = HashMap::from([("name".to_owned(), FillValue::Text("Alpha".to_owned()))]);
     fill_fields(&mut doc, &values).unwrap();
     let first = doc.reopened_if_modified().unwrap().unwrap();
     render_png(&doc, 0, 1.0).unwrap();
     let again = doc.reopened_if_modified().unwrap().unwrap();
     assert!(std::sync::Arc::ptr_eq(&first, &again), "read again once");
-    let values = HashMap::from([("name".to_owned(), FillValue::Text("Bob".to_owned()))]);
+    let values = HashMap::from([("name".to_owned(), FillValue::Text("Bravo".to_owned()))]);
     fill_fields(&mut doc, &values).unwrap();
     let changed = doc.reopened_if_modified().unwrap().unwrap();
     assert!(
@@ -498,7 +498,7 @@ fn a_page_rendered_with_the_cache_kept_is_drawn_as_with_a_new_one() {
         fill_fields(doc, &values).unwrap();
     };
     let mut doc = open(form());
-    fill(&mut doc, "Alice");
+    fill(&mut doc, "Alpha");
     let clip = Clip {
         x: 40,
         y: 120,
@@ -517,12 +517,12 @@ fn a_page_rendered_with_the_cache_kept_is_drawn_as_with_a_new_one() {
     }
     // Filled again, the field shows its new value, as the document saved and read again does.
     let options = RenderOptions::new(1.0);
-    let alice = pixels(&doc, &options);
-    fill(&mut doc, "Bob");
-    let bob = pixels(&doc, &options);
-    assert_ne!(bob, alice);
+    let alpha = pixels(&doc, &options);
+    fill(&mut doc, "Bravo");
+    let bravo = pixels(&doc, &options);
+    assert_ne!(bravo, alpha);
     let saved = open(doc.save(&SaveOptions::default()).unwrap());
-    assert_eq!(bob, anew(&saved, &options));
+    assert_eq!(bravo, anew(&saved, &options));
     release_cache();
 }
 

@@ -71,7 +71,7 @@ fn an_annotation_made_says_what_it_is_and_who_made_it() {
         &mut doc,
         &NewAnnotation::new(0, AnnotationKind::Highlight { quads: vec![quad] })
             .opacity(0.4)
-            .author(Some("Zoé".to_owned()))
+            .author(Some("Été".to_owned()))
             .contents(Some("à revoir".to_owned())),
     )
     .unwrap();
@@ -106,7 +106,7 @@ fn an_annotation_made_says_what_it_is_and_who_made_it() {
     assert_eq!(highlight.get(b"CA").and_then(Object::as_f64), Some(0.4));
     assert_eq!(
         highlight.get(b"T"),
-        Some(&Object::String(sealwax_core::encode_text_string("Zoé")))
+        Some(&Object::String(sealwax_core::encode_text_string("Été")))
     );
     assert_eq!(
         highlight

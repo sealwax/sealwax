@@ -35,7 +35,7 @@ def page(content: bytes, extra: str = "", annots: str = "") -> bytes:
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [100 400 200 420] /F 4 /AP << /N 11 0 R >> >>",
         stream(
             "/Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /H 5 0 R >> >>",
-            b"BT /H 10 Tf 2 5 Td (Alice) Tj ET",
+            b"BT /H 10 Tf 2 5 Td (Alpha) Tj ET",
         ),
     ])
 
@@ -94,7 +94,7 @@ def test_annotations_are_read_only_when_asked_and_an_empty_page_has_no_glyph():
     document = sealwax.Document.from_bytes(page(b"0 0 10 10 re f", annots="[10 0 R]"))
     assert document.glyphs(0) == []
     glyphs = document.glyphs(0, annotations=True)
-    assert text(glyphs) == "Alice" and all(g["annotation"] for g in glyphs)
+    assert text(glyphs) == "Alpha" and all(g["annotation"] for g in glyphs)
     try:
         document.glyphs(1)
     except ValueError:
@@ -122,9 +122,9 @@ def test_word_indices_blocks_and_search_highlights():
     assert hit[0][0][1] > hit[1][0][1]
     assert hit[0][0][0] == words[1]["bbox"][0]
     assert hit[1][3] == (words[2]["bbox"][2], words[2]["bbox"][1])
-    assert doc.search(0, "Alice") == []
-    assert doc.words(0, annotations=True)[-1]["text"] == "Alice"
-    assert doc.search(0, "Alice", annotations=True)
+    assert doc.search(0, "Alpha") == []
+    assert doc.words(0, annotations=True)[-1]["text"] == "Alpha"
+    assert doc.search(0, "Alpha", annotations=True)
     for method, args in [(doc.words, (1,)), (doc.text_blocks, (1,)), (doc.text_lines, (1,)), (doc.search, (1, "x"))]:
         with pytest.raises(ValueError):
             method(*args)

@@ -59,13 +59,13 @@ fn forms(doc: &Document) -> Vec<Vec<u8>> {
 #[test]
 fn text_is_written_in_win_ansi_and_what_it_lacks_is_counted() {
     let mut doc = page();
-    let replaced = draw_shapes(&mut doc, 0, &[text("Éloïse ✓\nnext", "hebo")]).unwrap();
+    let replaced = draw_shapes(&mut doc, 0, &[text("Naïveté ✓\nnext", "hebo")]).unwrap();
     assert_eq!(replaced, 1);
     let forms = forms(&doc);
     assert_eq!(forms.len(), 1);
     let drawn = &forms[0];
     assert!(
-        drawn.windows(10).any(|w| w == b"(\xC9lo\xEFse ?)"),
+        drawn.windows(11).any(|w| w == b"(Na\xEFvet\xE9 ?)"),
         "{}",
         String::from_utf8_lossy(drawn)
     );

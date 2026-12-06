@@ -102,8 +102,8 @@ def test_text_in_utf8_without_its_mark_reads_as_utf8():
     assert document.outline()[0]["title"] == "Café"
     [field] = document.fields()
     assert (field["name"], field["label"]) == ("Prénom", "Votre prénom")
-    assert document.fill_fields({"Prénom": "Zoé"})["occurrences"] == 1
-    assert document.field_values()["Prénom"] == ["Zoé"]
+    assert document.fill_fields({"Prénom": "Été"})["occurrences"] == 1
+    assert document.field_values()["Prénom"] == ["Été"]
 
 
 def five_pages() -> bytes:
