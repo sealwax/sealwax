@@ -11,25 +11,30 @@ All notable changes to sealwax are recorded here. The format follows
 - `Document::untie_removed_annotations` (`untie_removed_annotations` in Python,
   `untieRemovedAnnotations` in WebAssembly): what ties a tagged document's structure tree to
   annotations no page lists any more goes, for a caller that took annotations out by other means.
-- `Document::signature_fields`: the form's signature fields, each with the signature it holds,
-  its own value or the one a parent hands down to it. It is the one rule sealwax reads wherever a
-  signature field counts as signed.
+- `Document::signature_fields` (Rust): the form's signature fields, each with the signature it
+  holds, its own value or the one a parent hands down to it. It is the one rule sealwax reads
+  wherever a signature field counts as signed.
 
 ### Changed
 
 - `metadata()` and `census()` count the form's fields on the document as it stands, changes made
   to it included: after `remove_signatures`, `signed_signature_fields` no longer counts what was
-  taken out. `optimize` reads the signature fields directly, so a form it cannot read stops it
-  rather than counting none.
+  taken out. What they cannot read is left out, the rest still counted, past the deadline too.
+  `optimize` reads the signature fields directly, so a form it cannot read stops it.
+- `verify_signatures` lists one check a signed field. A signature a parent holds for kids with
+  names of their own is listed under each kid's full name, as `metadata()` already counted them
+  (it was listed once, under the parent's name), and checked once. `add_validation_data` names
+  such a field by its full name.
+- The field tree is read 32 levels deep, each object once: a deeper signature field refuses
+  verifying and signing (`LimitExceeded`) rather than going unseen.
 
 ### Fixed
 
 - `verify_signatures` did not list a signature held by a field whose type (`/FT /Sig`) a parent
-  hands down, nor one a parent holds for its kid: a certification was then accepted over it. Both
-  are now listed, under the field's full name, and refuse a certification. A signature field whose
-  value is no dictionary no longer refuses one. Verifying, the long-term validation data, the
-  refusal of a certification and `remove_signatures` read the same rule as `metadata()`.
-
+  hands down: a certification was then accepted over it. It is now listed, under the field's full
+  name, and refuses a certification. A signature field whose value is no dictionary no longer
+  refuses one. Verifying, the long-term validation data, the refusal of a certification and
+  `remove_signatures` read the same rule as `metadata()`.
 - In a tagged document, an annotation taken out of its page stayed reachable from the structure
   tree (its `/OBJR`), so a full save kept it and what it held: a field's value, a comment's text
   and author, a link's address. Flattening, redaction, `clear_template`, `apply_xfdf_with` with
