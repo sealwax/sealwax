@@ -6,7 +6,9 @@
 
 mod common;
 
-use sealwax_core::{Document, Kept, ObjId, Object, OpenOptions, optimize};
+use std::time::Duration;
+
+use sealwax_core::{Document, Error, Kept, Limits, ObjId, Object, OpenOptions, optimize};
 
 const SIGNATURE: &str = "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached \
                          /ByteRange [0 10 20 30] /Contents <00> >>";
@@ -150,4 +152,152 @@ fn optimize_keeps_a_document_signed_in_a_parent() {
     let optimized = optimize(&data, &OpenOptions::default()).unwrap();
     assert_eq!(optimized.kept, Some(Kept::Signed));
     assert_eq!(optimized.data, data);
+}
+
+/// A one-page document whose form lists `fields`, with `objects` given by number.
+fn numbered(fields: &str, objects: &[(u32, String)]) -> Vec<u8> {
+    let catalog = format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] >> >>");
+    let mut all: Vec<(u32, String)> = vec![
+        (1, catalog),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned(),
+        ),
+        (9, SIGNATURE.to_owned()),
+    ];
+    all.extend(objects.iter().cloned());
+    all.sort_by_key(|(number, _)| *number);
+    let borrowed: Vec<(u32, &str)> = all.iter().map(|(n, b)| (*n, b.as_str())).collect();
+    common::pdf(&borrowed, false)
+}
+
+/// A chain of `levels` nodes from the field 10 down, the last a signature field holding the
+/// signature 9.
+fn chain(levels: u32) -> Vec<u8> {
+    let mut objects: Vec<(u32, String)> = (0..levels)
+        .map(|level| {
+            let number = 10 + level;
+            let parent = if level == 0 {
+                String::new()
+            } else {
+                format!("/Parent {} 0 R", number - 1)
+            };
+            (
+                number,
+                format!("<< /T (n{level}) {parent} /Kids [{} 0 R] >>", number + 1),
+            )
+        })
+        .collect();
+    let last = 10 + levels;
+    objects.push((
+        last,
+        format!("<< /FT /Sig /T (Seal) /V 9 0 R /Parent {} 0 R >>", last - 1),
+    ));
+    numbered("10 0 R", &objects)
+}
+
+#[test]
+fn a_kid_listed_many_times_is_one_field_whatever_its_parent_holds() {
+    // The parent 4 holds a large value, handed down, and lists its kid 5 two thousand times.
+    let kids = vec!["5 0 R"; 2000].join(" ");
+    let value = "A".repeat(200_000);
+    let objects = vec![
+        (
+            4,
+            format!("<< /FT /Tx /T (P) /V ({value}) /Kids [{kids}] >>"),
+        ),
+        (5, "<< /T (a) /Parent 4 0 R >>".to_owned()),
+        (
+            6,
+            format!(
+                "<< /FT /Sig /T (Seal) /Kids [{}] >>",
+                vec!["7 0 R"; 2000].join(" ")
+            ),
+        ),
+        (7, "<< /T (b) /V 9 0 R /Parent 6 0 R >>".to_owned()),
+    ];
+    let doc = open(numbered("4 0 R 6 0 R", &objects));
+    assert_eq!(doc.census().form.fields, 2);
+    assert_eq!(
+        read(&doc),
+        [("Seal.b".to_owned(), true, Some(ObjId::new(9)))]
+    );
+}
+
+#[test]
+fn named_kids_of_a_signed_parent_each_hold_its_signature() {
+    let objects = vec![
+        (
+            4,
+            "<< /FT /Sig /T (Seal) /V 9 0 R /Kids [5 0 R 6 0 R] >>".to_owned(),
+        ),
+        (5, "<< /T (a) /Parent 4 0 R >>".to_owned()),
+        (6, "<< /T (b) /Parent 4 0 R >>".to_owned()),
+    ];
+    let doc = open(numbered("4 0 R", &objects));
+    assert_eq!(
+        read(&doc),
+        [
+            ("Seal.a".to_owned(), true, Some(ObjId::new(9))),
+            ("Seal.b".to_owned(), true, Some(ObjId::new(9)))
+        ]
+    );
+}
+
+#[test]
+fn a_field_whose_kid_is_itself_is_a_field() {
+    let objects = vec![(
+        4,
+        "<< /FT /Sig /T (Seal) /V 9 0 R /Kids [4 0 R] >>".to_owned(),
+    )];
+    let doc = open(numbered("4 0 R", &objects));
+    assert_eq!(read(&doc), [("Seal".to_owned(), true, Some(ObjId::new(9)))]);
+    assert_eq!(doc.metadata().signed_signature_fields, 1);
+}
+
+#[test]
+fn a_signature_field_deep_in_the_tree_is_read_and_past_32_levels_refused() {
+    let doc = open(chain(20));
+    let fields = doc.signature_fields().unwrap();
+    assert_eq!(fields.len(), 1);
+    assert!(fields[0].name.ends_with("n19.Seal"), "{}", fields[0].name);
+    assert_eq!(doc.metadata().signed_signature_fields, 1);
+    let deep = open(chain(40));
+    assert!(matches!(
+        deep.signature_fields(),
+        Err(Error::LimitExceeded { .. })
+    ));
+}
+
+#[test]
+fn an_object_that_cannot_be_read_hides_no_signature_from_the_metadata() {
+    // The field 6 is nested deeper than sealwax reads; the field 4 is signed.
+    let nested = format!("{}1{}", "[".repeat(300), "]".repeat(300));
+    let objects = vec![
+        (4, "<< /FT /Sig /T (Seal) /V 9 0 R >>".to_owned()),
+        (6, nested),
+    ];
+    let doc = open(numbered("4 0 R 6 0 R", &objects));
+    assert!(matches!(
+        doc.signature_fields(),
+        Err(Error::LimitExceeded { .. })
+    ));
+    let metadata = doc.metadata();
+    assert_eq!(metadata.signed_signature_fields, 1);
+    assert!(metadata.has_forms && metadata.has_signatures);
+}
+
+#[test]
+fn the_metadata_count_past_the_deadline() {
+    let options =
+        OpenOptions::default().limits(Limits::default().timeout(Duration::from_millis(50)));
+    let doc = Document::open(
+        form("4 0 R", &["<< /FT /Sig /T (Seal) /V 9 0 R >>"]),
+        &options,
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(matches!(doc.signature_fields(), Err(Error::Timeout)));
+    assert_eq!(doc.metadata().signed_signature_fields, 1);
 }
