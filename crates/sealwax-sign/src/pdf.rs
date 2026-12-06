@@ -213,6 +213,15 @@ pub(crate) fn lay_out_timestamp(
     append(doc, field_name, timestamp, reserved, false)
 }
 
+/// Whether a field of the form `form` is named `field_name`.
+fn name_taken(doc: &Document, form: Option<&Dict>, field_name: &str) -> Result<bool> {
+    let existing = match form {
+        Some(form) => fields(doc, form)?,
+        None => Vec::new(),
+    };
+    Ok(existing.iter().any(|(name, _)| name == field_name))
+}
+
 /// Append to `pdf` a revision with the signature field `field_name` whose value is `signature`
 /// (completed with its byte range and its `/Contents`, `reserved` bytes of zeros), and for a
 /// certification the catalog's `/Perms`.
@@ -233,11 +242,7 @@ fn append(
         return Err(Error::Pdf(sealwax_core::Error::Malformed));
     };
     let form = dict_of(doc, catalog.get(b"AcroForm"))?;
-    let existing = match &form {
-        Some((_, form)) => fields(doc, form)?,
-        None => Vec::new(),
-    };
-    if existing.iter().any(|(name, _)| name == field_name) {
+    if name_taken(doc, form.as_ref().map(|(_, form)| form), field_name)? {
         return Err(Error::FieldExists(field_name.to_owned()));
     }
     let certified = dict_of(doc, catalog.get(b"Perms"))?
