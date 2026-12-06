@@ -311,6 +311,57 @@ fn an_encrypted_document_loses_them_and_saves_decrypted() {
 }
 
 #[test]
+fn a_signature_of_another_name_keeps_its_place_in_the_structure_tree() {
+    let sig = signature();
+    // The widgets 5 and 6 sign with the values 7 and 8; the structure tree (9) ties them through
+    // the elements 10 and 11, which the parent tree gives for their keys 0 and 1.
+    let data = document(
+        "/AcroForm 4 0 R /StructTreeRoot 9 0 R /MarkInfo << /Marked true >>",
+        "/Annots [5 0 R 6 0 R]",
+        &[
+            "<< /Fields [5 0 R 6 0 R] /SigFlags 3 >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Seal_1) /V 7 0 R \
+             /Rect [10 10 110 30] /P 3 0 R /StructParent 0 >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Other_1) /V 8 0 R \
+             /Rect [10 40 110 60] /P 3 0 R /StructParent 1 >>",
+            &sig,
+            &sig,
+            "<< /Type /StructTreeRoot /K [10 0 R 11 0 R] /ParentTree << /Nums [0 10 0 R 1 11 0 R] >> >>",
+            "<< /Type /StructElem /S /Form /P 9 0 R /K << /Type /OBJR /Obj 5 0 R >> >>",
+            "<< /Type /StructElem /S /Form /P 9 0 R /K << /Type /OBJR /Obj 6 0 R >> >>",
+        ],
+    );
+    let mut doc = open(data);
+    assert_eq!(remove_signatures(&mut doc, "Seal_").unwrap(), 1);
+    let doc = open(saved(&doc));
+    let root = resolved(&doc, catalog(&doc).get(b"StructTreeRoot")).unwrap();
+    let root = root.as_dict().unwrap();
+    let Some(Object::Array(kids)) = resolved(&doc, root.get(b"K")) else {
+        panic!("the root lost its kids");
+    };
+    assert_eq!(kids.len(), 1);
+    let element = resolved(&doc, kids.first()).unwrap();
+    let reference = element.as_dict().unwrap().get(b"K").unwrap().clone();
+    let widget = resolved(&doc, reference.as_dict().unwrap().get(b"Obj")).unwrap();
+    let widget = widget.as_dict().unwrap();
+    assert_eq!(
+        widget.get(b"T").and_then(Object::as_string),
+        Some(&b"Other_1"[..])
+    );
+    assert!(
+        widget.contains_key(b"V"),
+        "the other signature lost its value"
+    );
+    let tree = resolved(&doc, root.get(b"ParentTree")).unwrap();
+    let Some(Object::Array(nums)) = resolved(&doc, tree.as_dict().unwrap().get(b"Nums")) else {
+        panic!("the parent tree lost its entries");
+    };
+    assert_eq!(nums.first().and_then(Object::as_i64), Some(1));
+    assert_eq!(nums.len(), 2);
+    assert_eq!(count(&doc, &page(&doc), b"Annots"), 1);
+}
+
+#[test]
 fn a_tagged_document_keeps_nothing_of_the_widget_its_structure_reached() {
     let sig = signature();
     let look = "BT (Signed by the signer) Tj ET";
