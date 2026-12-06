@@ -16,7 +16,7 @@ pub(crate) const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 100_000;
 
 /// How many bytes the full names of the fields read take, all together.
-pub(crate) const MAX_NAME_BYTES: usize = 1 << 24;
+const MAX_NAME_BYTES: usize = 1 << 24;
 
 /// A field of the form's field tree, terminal or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +46,7 @@ pub(crate) struct Node {
     signature_type: Option<bool>,
     /// Its value of its own (`/V`), as written.
     pub(crate) value: Option<Object>,
-    /// None of its kids is a field.
+    /// None of its kids met for the first time is a field.
     terminal: bool,
     /// Its kids that are widgets, objects of their own.
     pub(crate) widgets: Vec<ObjId>,
@@ -90,29 +90,17 @@ impl Document {
     ///
     /// # Errors
     /// [`crate::Error::LimitExceeded`] for a field tree deeper than 32 levels, of more than
-    /// 100,000 nodes, or whose full names take more than 16 MiB, and for an object sealwax
+    /// 100,000 nodes, or whose full names take more than 16 MiB; the error of an object sealwax
     /// cannot read: a field is never left out unsaid. [`crate::Error::Timeout`] past the
     /// document's deadline.
     pub fn field_nodes(&self) -> Result<Vec<FieldNode>> {
-        let FieldTree { nodes, met } = self.field_tree()?;
-        for met in met {
-            if let Met::Unread(error) = met {
-                return Err(error);
-            }
-        }
+        let (nodes, _) = self.field_tree()?.read_in_full()?;
         let mut found = Vec::with_capacity(nodes.len());
-        let mut name_bytes = 0usize;
+        let mut names = NameBudget::default();
         for (index, node) in nodes.iter().enumerate() {
             self.check_time()?;
-            let name = full_name(&nodes, index);
-            name_bytes = name_bytes.saturating_add(name.len());
-            if name_bytes > MAX_NAME_BYTES {
-                return Err(Error::LimitExceeded {
-                    what: "field_names",
-                });
-            }
             found.push(FieldNode {
-                name,
+                name: names.name(&nodes, index)?,
                 id: node.id,
                 terminal: node.terminal,
                 widgets: node.widgets.clone(),
@@ -222,6 +210,19 @@ impl Document {
 }
 
 impl FieldTree {
+    /// Its nodes and its terminal fields, in the order the walk met them, or the first thing the
+    /// walk could not read.
+    pub(crate) fn read_in_full(self) -> Result<(Vec<Node>, Vec<usize>)> {
+        let mut fields = Vec::new();
+        for met in self.met {
+            match met {
+                Met::Field(index) => fields.push(index),
+                Met::Unread(error) => return Err(error),
+            }
+        }
+        Ok((self.nodes, fields))
+    }
+
     /// Keep the node `dict` (object `id`) under `parent`: what it has of its own, whether it is
     /// terminal, and its widgets.
     fn add(
@@ -248,6 +249,25 @@ impl FieldTree {
             widgets,
         });
         self.nodes.len() - 1
+    }
+}
+
+/// The full names read from a field tree, counted against what sealwax keeps.
+#[derive(Default)]
+pub(crate) struct NameBudget(usize);
+
+impl NameBudget {
+    /// The full name of the node `index` of `nodes`, counted: refused once the names read take
+    /// more than 16 MiB.
+    pub(crate) fn name(&mut self, nodes: &[Node], index: usize) -> Result<String> {
+        let name = full_name(nodes, index);
+        self.0 = self.0.saturating_add(name.len());
+        if self.0 > MAX_NAME_BYTES {
+            return Err(Error::LimitExceeded {
+                what: "field_names",
+            });
+        }
+        Ok(name)
     }
 }
 

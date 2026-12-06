@@ -20,7 +20,9 @@ impl Document {
     ///
     /// # Errors
     /// A `FieldNameTakenError` when the form already has a field of that name; a `RangeError`
-    /// for a bad kind, name, page, rectangle or font size.
+    /// for a bad kind, name, page, rectangle or font size; a `PdfError` (a `PdfLimitError`) for a
+    /// field tree deeper than 32 levels, of more than 100,000 nodes, or whose full names take
+    /// more than 16 MiB.
     #[wasm_bindgen(js_name = addField)]
     pub fn add_field(
         &mut self,

@@ -3,8 +3,8 @@
 //! metadata, and the crates that verify, sign over and remove signatures.
 
 use crate::document::Document;
-use crate::error::{Error, Result};
-use crate::field_tree::{FieldTree, MAX_NAME_BYTES, Met, full_name, handed_down, is_signature};
+use crate::error::Result;
+use crate::field_tree::{FieldTree, Met, NameBudget, handed_down, is_signature};
 use crate::object::{Dict, ObjId, Object};
 
 /// Interactive form facts.
@@ -58,29 +58,19 @@ impl Document {
     ///
     /// # Errors
     /// [`crate::Error::LimitExceeded`] for a field tree deeper than 32 levels, of more than
-    /// 100,000 nodes, or whose names take more than 16 MiB, and for an object sealwax cannot
+    /// 100,000 nodes, or whose names take more than 16 MiB; the error of an object sealwax cannot
     /// read: a signature field is never left out unsaid. [`crate::Error::Timeout`] past the
     /// document's deadline.
     pub fn signature_fields(&self) -> Result<Vec<SignatureField>> {
-        let FieldTree { nodes, met } = self.field_tree()?;
+        let (nodes, fields) = self.field_tree()?.read_in_full()?;
         let mut found = Vec::new();
-        let mut name_bytes = 0usize;
-        for met in met {
+        let mut names = NameBudget::default();
+        for index in fields {
             self.check_time()?;
-            let index = match met {
-                Met::Field(index) => index,
-                Met::Unread(error) => return Err(error),
-            };
             if !is_signature(&nodes, index) {
                 continue;
             }
-            let name = full_name(&nodes, index);
-            name_bytes = name_bytes.saturating_add(name.len());
-            if name_bytes > MAX_NAME_BYTES {
-                return Err(Error::LimitExceeded {
-                    what: "field_names",
-                });
-            }
+            let name = names.name(&nodes, index)?;
             let value = handed_down(&nodes, index, |node| node.value.as_ref());
             let signature = self.resolved_dict(value)?;
             let signature_id = value

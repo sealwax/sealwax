@@ -21,7 +21,9 @@ impl Document {
     /// value in. A check box's mark is always fitted. The form is created if the document has
     /// none; the fields it has are left as they are. `FieldNameTakenError` when the form already
     /// has a field of that name; `ValueError` for a bad name, page, rectangle, font size, choices
-    /// (none for a combo box, some for another kind) or maximum length (0, or for another kind).
+    /// (none for a combo box, some for another kind) or maximum length (0, or for another kind);
+    /// `PdfLimitError` for a field tree deeper than 32 levels, of more than 100,000 nodes, or
+    /// whose full names take more than 16 MiB.
     #[pyo3(signature = (name, kind, page_index, rect, *, required=false, font_size=None, choices=None, label=None, max_length=None))]
     #[allow(clippy::too_many_arguments)]
     fn add_field(

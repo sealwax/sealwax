@@ -23,7 +23,7 @@ All notable changes to sealwax are recorded here. The format follows
 ### Changed
 
 - `add_field` and the PDF/A conversion refuse a form whose field tree is deeper than 32 levels,
-  of more than 100,000 fields, or whose full names take more than 16 MiB (`LimitExceeded`),
+  of more than 100,000 nodes, or whose full names take more than 16 MiB (`LimitExceeded`),
   before anything changes, as signing and `clear_template` already did; they read part of it
   before. Signing refuses such a form with `field_tree` or `field_names` (it said `signature
   field tree`), and a kid listed many times under one field is read once.
