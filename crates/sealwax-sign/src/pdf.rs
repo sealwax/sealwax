@@ -108,41 +108,14 @@ pub(crate) fn fields(doc: &Document, form: &Dict) -> Result<Vec<(String, Dict)>>
     Ok(found)
 }
 
-/// Whether a field is a signature field with a value.
-pub(crate) fn is_signed(field: &Dict) -> bool {
-    field.get(b"FT").and_then(Object::as_name) == Some(&b"Sig"[..]) && field.contains_key(b"V")
-}
-
-/// The form of the document, and its object number if indirect.
-pub(crate) fn form(doc: &Document, catalog: &Dict) -> Result<Option<(Option<ObjId>, Dict)>> {
-    dict_of(doc, catalog.get(b"AcroForm"))
-}
-
-/// Each signed field: its full name, and its value (the signature dictionary) with its object
-/// number when indirect.
+/// Each signed field, as [`Document::signature_fields`] reads them: its full name, and the
+/// signature dictionary it holds, its own or a parent's, with its object number when indirect.
 pub(crate) fn signatures(doc: &Document) -> Result<Vec<(String, Option<ObjId>, Dict)>> {
-    let Some(Object::Dict(catalog)) = doc.object(doc.catalog_id())? else {
-        return Ok(Vec::new());
-    };
-    let Some((_, form)) = form(doc, &catalog)? else {
-        return Ok(Vec::new());
-    };
-    let mut found = Vec::new();
-    for (name, field) in fields(doc, &form)? {
-        doc.check_time()?;
-        if !is_signed(&field) {
-            continue;
-        }
-        let (id, value) = match field.get(b"V") {
-            Some(Object::Ref(id)) => (Some(*id), doc.object(*id)?),
-            Some(other) => (None, Some(other.clone())),
-            None => (None, None),
-        };
-        if let Some(Object::Dict(value)) = value {
-            found.push((name, id, value));
-        }
-    }
-    Ok(found)
+    Ok(doc
+        .signature_fields()?
+        .into_iter()
+        .filter_map(|field| Some((field.name, field.signature_id, field.signature?)))
+        .collect())
 }
 
 /// The signature dictionary the catalog's `/Perms /DocMDP` names: the certification's.
@@ -156,23 +129,8 @@ pub(crate) fn certification(doc: &Document) -> Result<Option<ObjId>> {
 
 /// The `/Contents` of the signature in the signed field `name`, as the file holds it (padded).
 pub(crate) fn signature_contents(doc: &Document, name: &str) -> Result<Option<Vec<u8>>> {
-    let Some(Object::Dict(catalog)) = doc.object(doc.catalog_id())? else {
-        return Ok(None);
-    };
-    let Some((_, form)) = form(doc, &catalog)? else {
-        return Ok(None);
-    };
-    for (full_name, field) in fields(doc, &form)? {
-        doc.check_time()?;
-        if full_name != name || !is_signed(&field) {
-            continue;
-        }
-        let value = field
-            .get(b"V")
-            .map(|v| resolved(doc, v))
-            .transpose()?
-            .flatten();
-        if let Some(Object::Dict(signature)) = value
+    for (full_name, _, signature) in signatures(doc)? {
+        if full_name == name
             && let Some(Object::String(contents)) = signature.get(b"Contents")
         {
             return Ok(Some(contents.clone()));
@@ -262,7 +220,7 @@ fn append(
     }
     let certified = dict_of(doc, catalog.get(b"Perms"))?
         .is_some_and(|(_, perms)| perms.contains_key(b"DocMDP"));
-    if certification && (certified || existing.iter().any(|(_, field)| is_signed(field))) {
+    if certification && (certified || !signatures(doc)?.is_empty()) {
         return Err(Error::NotFirstSignature);
     }
     let Some(page_id) = doc.page_ids().first().copied().flatten() else {
