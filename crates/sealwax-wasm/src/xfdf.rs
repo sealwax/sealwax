@@ -195,8 +195,10 @@ pub fn xfdf_for(
 impl Document {
     /// Apply the XFDF a signing page exported (its `<add>`: PNG stamps, free texts and drawings), drawn
     /// into the pages over what the document has: flattened first (`flatten`, true unless said
-    /// otherwise), or taken out (`removeAnnotations`). Several XFDF apply one after the other,
-    /// one per signed field. `pages` says which pages to render again.
+    /// otherwise), or taken out (`removeAnnotations`). Either way the form goes with its signature
+    /// permissions and validation data: when that takes signature data out, `saveIncremental()`
+    /// is refused from then on. Several XFDF apply one after the other, one per signed field.
+    /// `pages` says which pages to render again.
     ///
     /// # Errors
     /// An `XfdfError` for an XFDF outside a signing page's subset or a mark that cannot be

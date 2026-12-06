@@ -351,3 +351,12 @@ fn a_form_that_cannot_be_read_counts_as_signed_when_it_goes() {
     doc.clear_flattened_form().unwrap();
     assert!(doc.is_redacted());
 }
+
+#[test]
+fn taking_the_form_out_past_the_deadline_says_so() {
+    let options = OpenOptions::default()
+        .limits(sealwax_core::Limits::default().timeout(std::time::Duration::from_millis(50)));
+    let mut doc = Document::open(flattened_form(false), &options).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(matches!(doc.remove_form(), Err(Error::Timeout)));
+}

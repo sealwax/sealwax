@@ -63,7 +63,9 @@ impl Document {
     /// XFA form taken out, the annotations a person added over the pages taken out (markup and
     /// their pop-ups; links and widgets stay) unless `keepAnnotations`, the information's title
     /// set to `title`, its author, subject and keywords and the XMP metadata taken out. What was
-    /// replaced is left out of a full `save()`. What the pages' content draws stays.
+    /// replaced is left out of a full `save()`. Signatures go as with `removeSignatures`, the
+    /// certification's lock and validation data with them, and `saveIncremental()` is then
+    /// refused. What the pages' content draws stays.
     ///
     /// # Errors
     /// A `PdfError`, or a `RangeError` without a title.

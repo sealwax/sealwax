@@ -43,11 +43,13 @@ pub struct Applied {
 #[non_exhaustive]
 pub struct ApplyOptions {
     /// Flatten the document's annotations (links but) and its form into the pages first: the
-    /// XFDF draws over what the signer saw. Off, they stay annotations.
+    /// XFDF draws over what the signer saw. Off, they stay annotations. The form goes with its
+    /// signature permissions and validation data ([`sealwax_core::Document::remove_form`]):
+    /// when that takes signature data out of a signed document, an incremental save is refused from then on.
     pub flatten: bool,
     /// Take the document's annotations (links but) and its form out first, nothing of them
     /// painted: the pages show their content and the XFDF alone. Flattening then has nothing
-    /// left to do.
+    /// left to do. The form goes as when flattening, signature data included.
     pub remove_annotations: bool,
     /// TrueType or OpenType programs for the free texts, by the font the XFDF names, and for
     /// every other:
@@ -103,7 +105,8 @@ enum Prepared {
 }
 
 /// Apply the XFDF a signing page exported: flatten what the document has when `flatten` is
-/// set, then draw the XFDF's pictures, texts and drawings on top, in its order.
+/// set, then draw the XFDF's pictures, texts and drawings on top, in its order. Flattening takes
+/// the form out with its signature permissions and validation data: when that takes signature data out of a signed document, an incremental save is refused from then on.
 ///
 /// # Errors
 ///

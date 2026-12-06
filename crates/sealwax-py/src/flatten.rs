@@ -66,7 +66,9 @@ impl Document {
     /// XFA form taken out, the annotations a person added over the pages taken out (markup and
     /// their pop-ups; links and widgets stay) unless `keep_annotations`, the information's title
     /// set to `title`, its author, subject and keywords and the XMP metadata taken out. What was
-    /// replaced is left out of a full `save()`. Returns `fields` (cleared) and
+    /// replaced is left out of a full `save()`. Signatures go as with `remove_signatures`, the
+    /// certification's lock and validation data with them, and `save_incremental()` is then
+    /// refused. Returns `fields` (cleared) and
     /// `annotations_removed`. What the pages' content draws is left as it is.
     #[pyo3(signature = (title, *, keep_annotations = false))]
     fn clear_template<'py>(
