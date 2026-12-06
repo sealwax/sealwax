@@ -236,3 +236,35 @@ fn a_name_taken_under_a_node_with_neither_name_nor_type_is_refused() {
         Err(Error::FieldExists(name)) if name == "f"
     ));
 }
+
+#[test]
+fn a_name_a_widget_on_a_page_or_a_field_under_it_takes_is_refused() {
+    use sealwax_core::{Dict, Name, Object};
+    let signer = TestSigner::new();
+    let refused = |pdf: &[u8], name: &str| {
+        matches!(
+            sign(pdf, &signer, &Options::new(name, Kind::Approval), None),
+            Err(Error::FieldExists(_))
+        )
+    };
+    // A field named with a period: `a` has fields under it.
+    assert!(refused(&form(&["<< /FT /Tx /T (a.b) >>"]), "a"));
+    // A widget on the page, of a field `f` the form does not list.
+    let mut doc =
+        Document::open(form(&["<< /FT /Tx /T (other) >>"]), &OpenOptions::default()).unwrap();
+    let mut widget = Dict::new();
+    widget.insert("Type", Name::from("Annot"));
+    widget.insert("Subtype", Name::from("Widget"));
+    widget.insert("FT", Name::from("Tx"));
+    widget.insert("T", Object::String(b"f".to_vec()));
+    let widget = doc.add_object(Object::Dict(widget)).unwrap();
+    let page = doc.page_ids()[0].unwrap();
+    let Some(Object::Dict(mut dict)) = doc.object(page).unwrap() else {
+        panic!("the page");
+    };
+    dict.insert("Annots", vec![Object::Ref(widget)]);
+    doc.set_object(page, Object::Dict(dict));
+    let pdf = doc.save(&sealwax_core::SaveOptions::default()).unwrap();
+    assert!(refused(&pdf, "f"));
+    assert!(!refused(&pdf, "g"));
+}

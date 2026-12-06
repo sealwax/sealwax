@@ -14,6 +14,9 @@ All notable changes to sealwax are recorded here. The format follows
   its full name, read from a widget up its `/Parent` chain. Creating a field, making a template,
   signing, reading the fields of the pages and the PDF/A conversion read the field tree through
   them, and no longer each walk it their own way.
+- `Document::field_name_taken` (Rust): whether a name is taken, by a field of the field tree or
+  by the field of a widget on a page, or has fields under it. Creating a field and signing both
+  read it.
 - `SignatureField::widgets` (Rust): the kids of a signature field that are widgets, the ones
   `remove_signatures` and `clear_template` take out with its signature.
 
@@ -24,6 +27,9 @@ All notable changes to sealwax are recorded here. The format follows
   before anything changes, as signing and `clear_template` already did; they read part of it
   before. Signing refuses such a form with `field_tree` or `field_names` (it said `signature
   field tree`), and a kid listed many times under one field is read once.
+- Signing refuses a field name a widget on a page takes, or that a field's name continues with
+  a period (`FieldExists`), as creating a field already did; it looked at the field tree's names
+  alone.
 - A widget's field is read at most 33 parents up its `/Parent` chain (64 before): from a widget
   under a field 32 levels down, as deep as the field tree is walked.
 - `clear_template` counts a field that has no name, of its own or above it, among the fields it

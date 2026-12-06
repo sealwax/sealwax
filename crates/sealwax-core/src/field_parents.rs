@@ -1,7 +1,7 @@
 //! What a field reads up its `/Parent` chain (ISO 32000-1, 12.7.3.1): an entry its parents hand
 //! down, and its full name. This is how a reader that starts from a widget on a page reads the
 //! field it shows; the field tree read from the form's `/Fields` down is
-//! [`Document::field_nodes`].
+//! [`Document::field_nodes`]. Whether a name is taken reads both.
 
 use crate::document::Document;
 use crate::error::Result;
@@ -33,6 +33,41 @@ impl Document {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the form has a field named `name`, or fields under it (`name.` and more): in its
+    /// field tree ([`Document::field_nodes`]), or as the field of a widget on a page, read up its
+    /// `/Parent` chain ([`Document::field_full_name`]); the first `max_annotations` annotations
+    /// of each page are read.
+    ///
+    /// # Errors
+    /// As [`Document::field_nodes`].
+    pub fn field_name_taken(&self, name: &str) -> Result<bool> {
+        let taken = |existing: &str| {
+            existing == name
+                || existing
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        };
+        if self.field_nodes()?.iter().any(|node| taken(&node.name)) {
+            return Ok(true);
+        }
+        let max = usize::try_from(self.limits().max_annotations).unwrap_or(usize::MAX);
+        for page in self.page_ids().into_iter().flatten() {
+            self.check_time()?;
+            let Some((annotations, _)) = self.page_annotations(page)? else {
+                continue;
+            };
+            for annotation in annotations.iter().take(max) {
+                if let Some(widget) = self.annotation(annotation)?
+                    && widget.get(b"Subtype").and_then(Object::as_name) == Some(b"Widget")
+                    && taken(&self.field_full_name(&widget)?)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The full name of the field the field or widget `node` belongs to, read up its `/Parent`
