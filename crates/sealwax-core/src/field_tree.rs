@@ -147,14 +147,9 @@ impl Document {
                     .push(Met::Unread(Error::LimitExceeded { what: "field_tree" }));
                 break;
             }
-            let index = tree.add(id, parent, &dict);
             let Kids { fields, widgets } = self.field_kids(&dict, &mut seen, &mut tree);
-            let terminal = fields.is_empty();
-            if let Some(node) = tree.nodes.get_mut(index) {
-                node.terminal = terminal;
-                node.widgets = widgets;
-            }
-            if terminal {
+            let index = tree.add(id, parent, &dict, fields.is_empty(), widgets);
+            if fields.is_empty() {
                 tree.met.push(Met::Field(index));
             } else if depth >= MAX_DEPTH {
                 tree.met
@@ -223,8 +218,16 @@ impl Document {
 }
 
 impl FieldTree {
-    /// Keep the node `dict` (object `id`) under `parent`: what it has of its own.
-    fn add(&mut self, id: Option<ObjId>, parent: Option<usize>, dict: &Dict) -> usize {
+    /// Keep the node `dict` (object `id`) under `parent`: what it has of its own, whether it is
+    /// terminal, and its widgets.
+    fn add(
+        &mut self,
+        id: Option<ObjId>,
+        parent: Option<usize>,
+        dict: &Dict,
+        terminal: bool,
+        widgets: Vec<ObjId>,
+    ) -> usize {
         self.nodes.push(Node {
             id,
             parent,
@@ -237,8 +240,8 @@ impl FieldTree {
                 .and_then(Object::as_name)
                 .map(|name| name == b"Sig"),
             value: dict.get(b"V").cloned(),
-            terminal: false,
-            widgets: Vec::new(),
+            terminal,
+            widgets,
         });
         self.nodes.len() - 1
     }

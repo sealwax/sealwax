@@ -142,6 +142,15 @@ impl Report {
     }
 }
 
+/// Refuse, before anything changes, a document the conversion could not read in full: it reads
+/// every content stream, tagging interprets every page ([`Document::check_pages`]), and it takes
+/// the actions out of every field ([`Document::field_nodes`]).
+fn check_readable(doc: &Document) -> Result<()> {
+    doc.check_pages()?;
+    doc.field_nodes()?;
+    Ok(())
+}
+
 /// Convert `doc` to PDF/A-3 as `options` say, in place.
 ///
 /// # Errors
@@ -171,10 +180,7 @@ pub fn convert(doc: &mut Document, options: &Options) -> Result<Report> {
         });
     }
     let mut report = Report::default();
-    // The conversion reads every content stream, and tagging interprets every page; it takes the
-    // actions out of every field.
-    doc.check_pages()?;
-    doc.field_nodes()?;
+    check_readable(doc)?;
     let scan = scan::scan(doc);
     doc.check_time()?;
     repair::materialize_resources(doc, &scan.inherited_resources)?;
