@@ -6,6 +6,8 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-05
+
 ### Added
 
 - `Document::untie_removed_annotations` (`untie_removed_annotations` in Python,
@@ -681,7 +683,8 @@ The first release.
   for hostile inputs and output validation, with comparisons against PyMuPDF's text, drawings
   and speed, and PDFium's rendering.
 
-[Unreleased]: https://github.com/sealwax/sealwax/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/sealwax/sealwax/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/sealwax/sealwax/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/sealwax/sealwax/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/sealwax/sealwax/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/sealwax/sealwax/compare/v0.9.1...v0.10.0
