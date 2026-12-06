@@ -153,6 +153,9 @@ impl Report {
 /// - [`Error::LimitExceeded`] when an object nests deeper than sealwax accepts, or when
 ///   interpreting a page would pass the document's [`sealwax_core::Limits`]
 ///   ([`Document::check_pages`]); [`Error::Timeout`] past their deadline.
+/// - [`Error::LimitExceeded`] for a form whose field tree is deeper than 32 levels, of more than
+///   100,000 nodes, or whose full names take more than 16 MiB ([`Document::field_nodes`]); the
+///   document is left as it was.
 pub fn convert(doc: &mut Document, options: &Options) -> Result<Report> {
     if doc.is_modified() {
         return Err(Error::Unsupported {
@@ -168,8 +171,10 @@ pub fn convert(doc: &mut Document, options: &Options) -> Result<Report> {
         });
     }
     let mut report = Report::default();
-    // The conversion reads every content stream, and tagging interprets every page.
+    // The conversion reads every content stream, and tagging interprets every page; it takes the
+    // actions out of every field.
     doc.check_pages()?;
+    doc.field_nodes()?;
     let scan = scan::scan(doc);
     doc.check_time()?;
     repair::materialize_resources(doc, &scan.inherited_resources)?;

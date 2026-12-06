@@ -31,9 +31,6 @@ const HIDDEN: i64 = 2;
 const PRINT: i64 = 4;
 const NO_VIEW: i64 = 32;
 const TOGGLE_NO_VIEW: i64 = 256;
-/// How far the field tree is walked.
-const MAX_FIELD_DEPTH: usize = 32;
-const MAX_FIELDS: usize = 100_000;
 /// How many actions a `/Next` chain may hold: far more than any document needs.
 const MAX_ACTIONS: usize = 4096;
 
@@ -92,28 +89,15 @@ struct Field {
 }
 
 impl Field {
+    /// What the field of `widget` says, read up its `/Parent` chain
+    /// ([`Document::inherited_entry`]).
     fn of(doc: &Document, widget: &Dict) -> Result<Self> {
-        let (mut kind, mut value) = (None, None);
-        let mut current = Some(Object::Dict(widget.clone()));
-        let mut depth = 0;
-        while let Some(Object::Dict(dict)) = current {
-            if kind.is_none() {
-                kind = dict
-                    .get(b"FT")
-                    .and_then(Object::as_name)
-                    .map(<[u8]>::to_vec);
-            }
-            if value.is_none()
-                && let Some(v) = dict.get(b"V")
-            {
-                value = edit::resolved(doc, v)?;
-            }
-            depth += 1;
-            current = match dict.get(b"Parent") {
-                Some(parent) if depth <= MAX_FIELD_DEPTH => edit::resolved(doc, parent)?,
-                _ => None,
-            };
-        }
+        let kind = doc
+            .inherited_entry(widget, b"FT")?
+            .as_ref()
+            .and_then(Object::as_name)
+            .map(<[u8]>::to_vec);
+        let value = doc.inherited_entry(widget, b"V")?;
         let valued = match &value {
             None | Some(Object::Null) => false,
             Some(Object::String(text)) => !text.is_empty(),
@@ -334,7 +318,6 @@ fn form(doc: &mut Document, catalog: &Location, report: &mut Report) -> Result<(
         return Ok(());
     }
     let acroform = catalog.key(b"AcroForm");
-    let mut fields: Vec<Object> = Vec::new();
     edit::edit_dict(doc, &acroform, false, |form| {
         if form.get(b"NeedAppearances") == Some(&Object::Bool(true)) {
             form.remove(b"NeedAppearances");
@@ -343,35 +326,28 @@ fn form(doc: &mut Document, catalog: &Location, report: &mut Report) -> Result<(
         if form.remove(b"XFA").is_some() {
             report.change("xfa_removed", 1);
         }
-        if let Some(Object::Array(items)) = form.get(b"Fields") {
-            fields.clone_from(items);
-        }
     })?;
-    let mut seen = std::collections::HashSet::new();
-    let mut stack: Vec<(Object, usize)> = fields.into_iter().map(|f| (f, 0)).collect();
-    while let Some((field, depth)) = stack.pop() {
-        let Object::Ref(id) = field else {
-            continue;
-        };
-        if depth > MAX_FIELD_DEPTH || seen.len() > MAX_FIELDS || !seen.insert(id) {
-            continue;
+    remove_field_actions(doc, report)
+}
+
+/// Take the actions out of every field of the form's field tree ([`Document::field_nodes`]) and
+/// out of its widgets: their additional actions (`/AA`), and the action (`/A`) of a field that is
+/// not also its widget.
+fn remove_field_actions(doc: &mut Document, report: &mut Report) -> Result<()> {
+    for node in doc.field_nodes()? {
+        for id in node.id.into_iter().chain(node.widgets) {
+            edit::edit_dict(doc, &Location::of(id), false, |dict| {
+                if dict.remove(b"AA").is_some() {
+                    report.change("field_action_removed", 1);
+                }
+                // A field merged with its widget lost its action with the annotations.
+                if dict.get(b"Subtype").and_then(Object::as_name) != Some(b"Widget")
+                    && dict.remove(b"A").is_some()
+                {
+                    report.change("field_action_removed", 1);
+                }
+            })?;
         }
-        let mut kids = Vec::new();
-        edit::edit_dict(doc, &Location::of(id), false, |dict| {
-            if dict.remove(b"AA").is_some() {
-                report.change("field_action_removed", 1);
-            }
-            // A field merged with its widget lost its action with the annotations.
-            if dict.get(b"Subtype").and_then(Object::as_name) != Some(b"Widget")
-                && dict.remove(b"A").is_some()
-            {
-                report.change("field_action_removed", 1);
-            }
-            if let Some(Object::Array(items)) = dict.get(b"Kids") {
-                kids.clone_from(items);
-            }
-        })?;
-        stack.extend(kids.into_iter().map(|kid| (kid, depth + 1)));
     }
     Ok(())
 }
