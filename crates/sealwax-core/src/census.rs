@@ -9,7 +9,6 @@ use hayro_syntax::page::Resources;
 
 use crate::document::Document;
 pub use crate::form_census::Form;
-use crate::form_census::form;
 use crate::text::decode_text_string;
 
 /// How deep Form XObjects are followed, and how far a field or page tree is walked up or down.
@@ -118,7 +117,6 @@ pub struct PageFacts {
 
 impl Document {
     /// Survey the document. Never fails: what cannot be read is left out.
-    #[expect(clippy::too_many_lines)]
     pub fn census(&self) -> Census {
         let pdf = &self.pdf;
         let data: &[u8] = pdf.data().as_ref();
@@ -145,9 +143,7 @@ impl Document {
                 struct_tree: catalog.contains_key(b"StructTreeRoot"),
                 lang: catalog.contains_key(b"Lang"),
             };
-            if let Some(acroform) = catalog.get::<Dict<'_>>(b"AcroForm") {
-                census.form = form(&acroform);
-            }
+            census.form = self.form_facts();
         }
 
         let mut fonts: BTreeMap<FontKey, Font> = BTreeMap::new();

@@ -133,7 +133,8 @@ impl Document {
     /// is not encrypted, and when its `/Encrypt` dictionary or its `/P` does not read: see
     /// `encrypted`),
     /// `linearized`, `has_forms` (a field at least), `has_signatures` (a signature field, signed
-    /// or not), `signed_signature_fields` (how many of them hold a signature, not verified),
+    /// or not), `signed_signature_fields` (how many of them hold a signature, their own or a
+    /// parent's, on the document as it stands: not verified),
     /// `pdfa` (the part and conformance its XMP claims, "3A", or None), and `info`, the
     /// document information's text entries (`Title`, `Author`, `CreationDate` as written...).
     fn metadata<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {

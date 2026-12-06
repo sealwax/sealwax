@@ -18,6 +18,10 @@ use crate::{Error, Kind, Options, Result};
 const PLACEHOLDER: i64 = 9_999_999_999;
 const PLACEHOLDER_DIGITS: usize = 10;
 
+/// How many bytes the names of the form's fields take while its tree is walked, copies queued
+/// for the kids included.
+const MAX_NAME_BYTES: usize = 1 << 24;
+
 /// A file with a signature dictionary waiting for its signature.
 #[derive(Debug, Clone)]
 pub(crate) struct Laid {
@@ -54,10 +58,8 @@ fn resolved(doc: &Document, value: &Object) -> Result<Option<Object>> {
     }
 }
 
-/// The form's fields as (full name, field dictionary), top-level and below. A full name is the
-/// partial names (`/T`) from the top down, each decoded as the text string it is, joined by
-/// periods (ISO 32000-1, 12.7.3.2): a name written in UTF-16BE is the same name as in
-/// PDFDocEncoding.
+/// The form's fields as (full name, field dictionary), top-level and below; 32 levels deep,
+/// 100,000 nodes and 16 MiB of names at most, each node once.
 pub(crate) fn fields(doc: &Document, form: &Dict) -> Result<Vec<(String, Dict)>> {
     let mut found = Vec::new();
     let Some(Object::Array(top)) = form
@@ -71,13 +73,11 @@ pub(crate) fn fields(doc: &Document, form: &Dict) -> Result<Vec<(String, Dict)>>
     let mut stack: Vec<(Object, String, usize)> =
         top.into_iter().map(|f| (f, String::new(), 0)).collect();
     let mut seen = std::collections::HashSet::new();
+    let mut name_bytes = 0usize;
     while let Some((value, parent, depth)) = stack.pop() {
         doc.check_time()?;
         if depth > 32 || found.len() >= 100_000 {
-            return Err(sealwax_core::Error::LimitExceeded {
-                what: "signature field tree",
-            }
-            .into());
+            return Err(tree_too_large());
         }
         if let Object::Ref(id) = value
             && !seen.insert(id)
@@ -87,13 +87,7 @@ pub(crate) fn fields(doc: &Document, form: &Dict) -> Result<Vec<(String, Dict)>>
         let Some(Object::Dict(field)) = resolved(doc, &value)? else {
             continue;
         };
-        let mut name = parent.clone();
-        if let Some(Object::String(part)) = field.get(b"T") {
-            if !name.is_empty() {
-                name.push('.');
-            }
-            name.push_str(&decode_text_string(part));
-        }
+        let name = full_name(&parent, &field);
         let kids = field.get(b"Kids").cloned();
         found.push((name.clone(), field));
         if let Some(Object::Array(kids)) = kids
@@ -102,47 +96,48 @@ pub(crate) fn fields(doc: &Document, form: &Dict) -> Result<Vec<(String, Dict)>>
             .transpose()?
             .flatten()
         {
+            // Each kid queued carries a copy of the name.
+            name_bytes = name_bytes.saturating_add(name.len().saturating_mul(kids.len() + 1));
+            if name_bytes > MAX_NAME_BYTES {
+                return Err(tree_too_large());
+            }
             stack.extend(kids.into_iter().map(|kid| (kid, name.clone(), depth + 1)));
         }
     }
     Ok(found)
 }
 
-/// Whether a field is a signature field with a value.
-pub(crate) fn is_signed(field: &Dict) -> bool {
-    field.get(b"FT").and_then(Object::as_name) == Some(&b"Sig"[..]) && field.contains_key(b"V")
-}
-
-/// The form of the document, and its object number if indirect.
-pub(crate) fn form(doc: &Document, catalog: &Dict) -> Result<Option<(Option<ObjId>, Dict)>> {
-    dict_of(doc, catalog.get(b"AcroForm"))
-}
-
-/// Each signed field: its full name, and its value (the signature dictionary) with its object
-/// number when indirect.
-pub(crate) fn signatures(doc: &Document) -> Result<Vec<(String, Option<ObjId>, Dict)>> {
-    let Some(Object::Dict(catalog)) = doc.object(doc.catalog_id())? else {
-        return Ok(Vec::new());
-    };
-    let Some((_, form)) = form(doc, &catalog)? else {
-        return Ok(Vec::new());
-    };
-    let mut found = Vec::new();
-    for (name, field) in fields(doc, &form)? {
-        doc.check_time()?;
-        if !is_signed(&field) {
-            continue;
-        }
-        let (id, value) = match field.get(b"V") {
-            Some(Object::Ref(id)) => (Some(*id), doc.object(*id)?),
-            Some(other) => (None, Some(other.clone())),
-            None => (None, None),
-        };
-        if let Some(Object::Dict(value)) = value {
-            found.push((name, id, value));
-        }
+/// The refusal of a field tree past what [`fields`] walks.
+fn tree_too_large() -> Error {
+    sealwax_core::Error::LimitExceeded {
+        what: "signature field tree",
     }
-    Ok(found)
+    .into()
+}
+
+/// The full name of the field `field` under the parent named `parent`: the partial names (`/T`)
+/// from the top down, each decoded as the text string it is, joined by periods (ISO 32000-1,
+/// 12.7.3.2), so that a name written in UTF-16BE is the same name as in PDFDocEncoding.
+fn full_name(parent: &str, field: &Dict) -> String {
+    let Some(Object::String(part)) = field.get(b"T") else {
+        return parent.to_owned();
+    };
+    let part = decode_text_string(part);
+    if parent.is_empty() {
+        part
+    } else {
+        format!("{parent}.{part}")
+    }
+}
+
+/// Each signed field, as [`Document::signature_fields`] reads them: its full name, and the
+/// signature dictionary it holds, its own or a parent's, with its object number when indirect.
+pub(crate) fn signatures(doc: &Document) -> Result<Vec<(String, Option<ObjId>, Dict)>> {
+    Ok(doc
+        .signature_fields()?
+        .into_iter()
+        .filter_map(|field| Some((field.name, field.signature_id, field.signature?)))
+        .collect())
 }
 
 /// The signature dictionary the catalog's `/Perms /DocMDP` names: the certification's.
@@ -156,23 +151,8 @@ pub(crate) fn certification(doc: &Document) -> Result<Option<ObjId>> {
 
 /// The `/Contents` of the signature in the signed field `name`, as the file holds it (padded).
 pub(crate) fn signature_contents(doc: &Document, name: &str) -> Result<Option<Vec<u8>>> {
-    let Some(Object::Dict(catalog)) = doc.object(doc.catalog_id())? else {
-        return Ok(None);
-    };
-    let Some((_, form)) = form(doc, &catalog)? else {
-        return Ok(None);
-    };
-    for (full_name, field) in fields(doc, &form)? {
-        doc.check_time()?;
-        if full_name != name || !is_signed(&field) {
-            continue;
-        }
-        let value = field
-            .get(b"V")
-            .map(|v| resolved(doc, v))
-            .transpose()?
-            .flatten();
-        if let Some(Object::Dict(signature)) = value
+    for (full_name, _, signature) in signatures(doc)? {
+        if full_name == name
             && let Some(Object::String(contents)) = signature.get(b"Contents")
         {
             return Ok(Some(contents.clone()));
@@ -262,7 +242,7 @@ fn append(
     }
     let certified = dict_of(doc, catalog.get(b"Perms"))?
         .is_some_and(|(_, perms)| perms.contains_key(b"DocMDP"));
-    if certification && (certified || existing.iter().any(|(_, field)| is_signed(field))) {
+    if certification && (certified || !signatures(doc)?.is_empty()) {
         return Err(Error::NotFirstSignature);
     }
     let Some(page_id) = doc.page_ids().first().copied().flatten() else {

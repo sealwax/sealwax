@@ -4,8 +4,10 @@
 //! trust them, is not looked at: that needs a trust store and revocation data
 //! ([`crate::add_validation_data`] gathers them).
 
+use std::collections::HashMap;
+
 use const_oid::ObjectIdentifier;
-use sealwax_core::{Limits, Object};
+use sealwax_core::{Dict, Limits, ObjId, Object};
 
 use crate::pki::{self, Fault, Hash};
 use crate::tsp::{self, Imprint};
@@ -102,90 +104,119 @@ pub fn verify_signatures(pdf: &[u8]) -> Result<Vec<SignatureCheck>> {
 }
 
 impl crate::SigningInput {
-    /// Verify each signature against its revision under the input's processing limits.
-    #[expect(clippy::too_many_lines)]
+    /// Verify each signature against its revision under the input's processing limits: one
+    /// check a signed field, a signature several fields hold checked once.
     pub fn verify_signatures(&self) -> Result<Vec<SignatureCheck>> {
         let doc = &self.doc;
-        let pdf = doc.hayro().data().as_ref();
         let certification = pdf::certification(doc)?;
-        let encrypted = doc.is_encrypted();
         let mut checks: Vec<(usize, SignatureCheck)> = Vec::new();
+        let mut checked: HashMap<ObjId, (usize, SignatureCheck)> = HashMap::new();
         for (field, id, value) in pdf::signatures(doc)? {
             doc.check_time()?;
-            let sub_filter = value
-                .get(b"SubFilter")
-                .and_then(Object::as_name)
-                .map(|name| String::from_utf8_lossy(name).into_owned())
-                .unwrap_or_default();
-            let timestamp = value.get(b"Type").and_then(Object::as_name) == Some(b"DocTimeStamp")
-                || sub_filter == "ETSI.RFC3161";
-            let kind = if timestamp {
-                SignatureKind::DocumentTimestamp
-            } else if id.is_some() && id == certification {
-                SignatureKind::Certification
-            } else {
-                SignatureKind::Approval
-            };
-            let mut check = SignatureCheck {
-                field,
-                kind,
-                sub_filter: sub_filter.clone(),
-                signer: None,
-                timestamp_time: None,
-                later_revisions: 0,
-                integrity: Integrity::Intact,
-            };
-            let range = value
-                .get(b"ByteRange")
-                .and_then(Object::as_array)
-                .and_then(|range| {
-                    range
-                        .iter()
-                        .map(|n| n.as_i64().and_then(|n| usize::try_from(n).ok()))
-                        .collect::<Option<Vec<usize>>>()
-                });
-            let contents = match value.get(b"Contents") {
-                Some(Object::String(contents)) => Some(contents.as_slice()),
-                _ => None,
-            };
-            let (Some(range), Some(contents)) = (range, contents) else {
-                check.integrity = Integrity::Broken(Broken::Malformed);
-                checks.push((usize::MAX, check));
+            if let Some((order, check)) = id.and_then(|id| checked.get(&id)) {
+                checks.push((
+                    *order,
+                    SignatureCheck {
+                        field,
+                        ..check.clone()
+                    },
+                ));
                 continue;
-            };
-            let order = match range.as_slice() {
-                [_, _, start, length] => start.saturating_add(*length),
-                _ => usize::MAX,
-            };
-            let (parts, contents) = match covered(pdf, &range, contents, encrypted) {
-                Some(covered) => {
-                    let Some(later) = doc.revisions_after(order)? else {
-                        check.integrity = Integrity::Broken(Broken::ByteRange);
-                        checks.push((order, check));
-                        continue;
-                    };
-                    check.later_revisions = later;
-                    (covered.parts, covered.value)
-                }
-                None => {
-                    check.integrity = Integrity::Broken(Broken::ByteRange);
-                    checks.push((order, check));
-                    continue;
-                }
-            };
-            check.integrity = match sub_filter.as_str() {
-                "ETSI.RFC3161" => document_timestamp(&contents, &parts, &mut check, doc.limits())?,
-                "ETSI.CAdES.detached" | "adbe.pkcs7.detached" if !timestamp => {
-                    detached(&contents, &parts, &mut check, doc.limits())?
-                }
-                _ => Integrity::Unchecked("a signature format this crate does not check"),
-            };
-            checks.push((order, check));
+            }
+            let found = self.check_signature(field, id, &value, certification)?;
+            if let Some(id) = id {
+                checked.insert(id, found.clone());
+            }
+            checks.push(found);
         }
         checks.sort_by_key(|(order, _)| *order);
         let checks = checks.into_iter().map(|(_, check)| check).collect();
         doc.check_time()?;
         Ok(checks)
+    }
+
+    /// Check the signature dictionary `value` (object `id`) the field `field` holds against its
+    /// revision: where that revision ends, which orders the checks, and what the check found.
+    fn check_signature(
+        &self,
+        field: String,
+        id: Option<ObjId>,
+        value: &Dict,
+        certification: Option<ObjId>,
+    ) -> Result<(usize, SignatureCheck)> {
+        let doc = &self.doc;
+        let sub_filter = value
+            .get(b"SubFilter")
+            .and_then(Object::as_name)
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .unwrap_or_default();
+        let timestamp = value.get(b"Type").and_then(Object::as_name) == Some(b"DocTimeStamp")
+            || sub_filter == "ETSI.RFC3161";
+        let mut check = SignatureCheck {
+            field,
+            kind: signature_kind(timestamp, id, certification),
+            sub_filter: sub_filter.clone(),
+            signer: None,
+            timestamp_time: None,
+            later_revisions: 0,
+            integrity: Integrity::Intact,
+        };
+        let range = value
+            .get(b"ByteRange")
+            .and_then(Object::as_array)
+            .and_then(|range| {
+                range
+                    .iter()
+                    .map(|n| n.as_i64().and_then(|n| usize::try_from(n).ok()))
+                    .collect::<Option<Vec<usize>>>()
+            });
+        let contents = match value.get(b"Contents") {
+            Some(Object::String(contents)) => Some(contents.as_slice()),
+            _ => None,
+        };
+        let (Some(range), Some(contents)) = (range, contents) else {
+            check.integrity = Integrity::Broken(Broken::Malformed);
+            return Ok((usize::MAX, check));
+        };
+        let order = match range.as_slice() {
+            [_, _, start, length] => start.saturating_add(*length),
+            _ => usize::MAX,
+        };
+        let pdf = doc.hayro().data().as_ref();
+        let Some(covered) = covered(pdf, &range, contents, doc.is_encrypted()) else {
+            check.integrity = Integrity::Broken(Broken::ByteRange);
+            return Ok((order, check));
+        };
+        let Some(later) = doc.revisions_after(order)? else {
+            check.integrity = Integrity::Broken(Broken::ByteRange);
+            return Ok((order, check));
+        };
+        check.later_revisions = later;
+        let (parts, contents) = (covered.parts, covered.value);
+        check.integrity = match sub_filter.as_str() {
+            "ETSI.RFC3161" => document_timestamp(&contents, &parts, &mut check, doc.limits())?,
+            "ETSI.CAdES.detached" | "adbe.pkcs7.detached" if !timestamp => {
+                detached(&contents, &parts, &mut check, doc.limits())?
+            }
+            _ => Integrity::Unchecked("a signature format this crate does not check"),
+        };
+        Ok((order, check))
+    }
+}
+
+/// What a signature is: a document timestamp, the certification the catalog names, or an
+/// approval.
+fn signature_kind(
+    timestamp: bool,
+    id: Option<ObjId>,
+    certification: Option<ObjId>,
+) -> SignatureKind {
+    if timestamp {
+        SignatureKind::DocumentTimestamp
+    } else if id.is_some() && id == certification {
+        SignatureKind::Certification
+    } else {
+        SignatureKind::Approval
     }
 }
 

@@ -51,7 +51,11 @@ pub fn optimize(data: &[u8], options: &OpenOptions) -> Result<Optimized> {
     if census.encrypted {
         return Ok(kept(Kept::Encrypted));
     }
-    if census.form.signed_signature_fields > 0 {
+    if doc
+        .signature_fields()?
+        .iter()
+        .any(|field| field.signature.is_some())
+    {
         return Ok(kept(Kept::Signed));
     }
     let streams_compressed = doc.compress_streams()?;

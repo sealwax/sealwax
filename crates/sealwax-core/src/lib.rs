@@ -45,6 +45,7 @@ pub use census::{Census, Font, Form, PageFacts, Tagging};
 pub use document::{Document, MAX_OBJECT_NUMBER, OpenOptions};
 pub use encrypt::{Cipher, Encrypt, PERMISSIONS};
 pub use error::{Error, Result};
+pub use form_census::SignatureField;
 pub use geometry::{PageGeometry, Rect, Rotation};
 pub use limits::{Limits, Peaks};
 pub use links::{Link, LinkTarget};

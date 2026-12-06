@@ -7,17 +7,8 @@ use std::collections::HashSet;
 
 use sealwax_core::{Dict, Document, ObjId, Object};
 
-use crate::acroform::{form, form_tree, store_form};
-use crate::fields::{FieldKind, field_kind};
+use crate::acroform::{form, store_form};
 use crate::{Result, page, pdf};
-
-/// A signature field of the form.
-struct SignatureField {
-    /// Its full name.
-    name: String,
-    id: ObjId,
-    dict: Dict,
-}
 
 /// A node taken out of the field tree: a signature field named, or a parent it left without
 /// kids.
@@ -86,40 +77,6 @@ pub fn remove_signatures(doc: &mut Document, prefix: &str) -> Result<usize> {
     Ok(count)
 }
 
-/// The signature fields of the form, as the census of `sealwax-core` counts them: the nodes of
-/// the field tree that are fields and none of whose kids is one, whose type, their own or handed
-/// down, is `/Sig`.
-fn signature_fields(doc: &Document) -> Result<Vec<SignatureField>> {
-    let mut found = Vec::new();
-    for node in form_tree(doc)? {
-        doc.check_time()?;
-        let Some(id) = node.id else {
-            continue;
-        };
-        let Some(Object::Dict(dict)) = doc.object(id)? else {
-            continue;
-        };
-        if !is_field(&dict)
-            || has_field_kids(doc, &dict)?
-            || field_kind(doc, &dict)? != FieldKind::Signature
-        {
-            continue;
-        }
-        found.push(SignatureField {
-            name: node.name,
-            id,
-            dict,
-        });
-    }
-    Ok(found)
-}
-
-/// Whether a node of the field tree is a field, not a widget alone: at the top of the tree, or
-/// with a partial name or a type of its own.
-fn is_field(node: &Dict) -> bool {
-    node.contains_key(b"T") || node.contains_key(b"FT") || !node.contains_key(b"Parent")
-}
-
 /// The kids of `node` (`/Kids`, in place or referred to).
 fn kids(doc: &Document, node: &Dict) -> Result<Vec<Object>> {
     Ok(match node.get(b"Kids") {
@@ -131,25 +88,16 @@ fn kids(doc: &Document, node: &Dict) -> Result<Vec<Object>> {
     })
 }
 
-/// Whether one of the kids of `node` is a field: has a partial name or a type of its own.
-fn has_field_kids(doc: &Document, node: &Dict) -> Result<bool> {
-    for kid in kids(doc, node)? {
-        doc.check_time()?;
-        if let Some(Object::Dict(kid)) = pdf::resolved(doc, &kid)?
-            && (kid.contains_key(b"T") || kid.contains_key(b"FT"))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// The signature fields of the form whose full name starts with `prefix`.
+/// The signature fields of the form ([`Document::signature_fields`]) whose full name starts with
+/// `prefix`.
 fn named(doc: &Document, prefix: &str) -> Result<Vec<Removed>> {
     let mut found = Vec::new();
-    for field in signature_fields(doc)? {
-        if field.name.starts_with(prefix) {
-            found.push(removal(doc, field.id, &field.dict)?);
+    for field in doc.signature_fields()? {
+        if let Some(id) = field.id
+            && field.name.starts_with(prefix)
+            && let Some(Object::Dict(node)) = doc.object(id)?
+        {
+            found.push(removal(doc, id, &node)?);
         }
     }
     Ok(found)
@@ -347,24 +295,12 @@ fn strip(doc: &mut Document, id: ObjId, keys: &[&[u8]]) -> Result<()> {
 /// When no signature field of the form is left signed: its validation data taken out, and its
 /// signature flags lowered to what is left.
 fn forget_signatures(doc: &mut Document) -> Result<()> {
-    let left = signature_fields(doc)?;
-    for field in &left {
-        if is_signed(doc, &field.dict)? {
-            return Ok(());
-        }
+    let left = doc.signature_fields()?;
+    if left.iter().any(|field| field.signature.is_some()) {
+        return Ok(());
     }
     remove_validation_data(doc)?;
     lower_signature_flags(doc, !left.is_empty())
-}
-
-/// Whether a signature field holds a signature: its value, or the one a parent hands down to it,
-/// is a signature dictionary. The rule the census of `sealwax-core` counts signed fields by, read
-/// here on the document as changed.
-fn is_signed(doc: &Document, field: &Dict) -> Result<bool> {
-    Ok(matches!(
-        pdf::inherited(doc, field, b"V")?,
-        Some(Object::Dict(_))
-    ))
 }
 
 /// Take the document security store (`/DSS`) out of the catalog.
