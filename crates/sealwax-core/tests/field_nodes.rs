@@ -223,3 +223,19 @@ fn a_kid_with_kids_of_its_own_is_a_field_even_without_a_name_or_a_type() {
     assert_eq!(signed[0].name, "p.f");
     assert_eq!(doc.metadata().signed_signature_fields, 1);
 }
+
+#[test]
+fn a_field_s_widgets_are_its_kids_that_are_widgets() {
+    // The signature field 4 lists its widget 5 and 6, an annotation that is no widget.
+    let doc = form(
+        "4 0 R",
+        &strings(&[
+            "<< /FT /Sig /T (Seal) /Kids [5 0 R 6 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [0 0 10 10] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] >>",
+        ]),
+    );
+    assert_eq!(nodes(&doc), [("Seal".to_owned(), 4, true, vec![5])]);
+    let fields = doc.signature_fields().unwrap();
+    assert_eq!(fields[0].widgets, [ObjId::new(5)]);
+}

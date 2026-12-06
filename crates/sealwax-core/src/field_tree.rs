@@ -30,8 +30,8 @@ pub struct FieldNode {
     /// None of its kids met for the first time is a field (a partial name, a type or kids of its
     /// own): it holds a value, and its widgets show it.
     pub terminal: bool,
-    /// Its kids that are not fields and are objects of their own: its widgets. A field merged
-    /// with its widget is its own [`FieldNode::id`].
+    /// Its kids that are widgets (`/Subtype /Widget`, not fields) and objects of their own. A
+    /// field merged with its widget is its own [`FieldNode::id`].
     pub widgets: Vec<ObjId>,
 }
 
@@ -48,8 +48,8 @@ pub(crate) struct Node {
     pub(crate) value: Option<Object>,
     /// None of its kids is a field.
     terminal: bool,
-    /// Its kids that are not fields, objects of their own.
-    widgets: Vec<ObjId>,
+    /// Its kids that are widgets, objects of their own.
+    pub(crate) widgets: Vec<ObjId>,
 }
 
 /// What the walk of the field tree met: a terminal field (its node), or something it could not
@@ -166,7 +166,8 @@ impl Document {
     }
 
     /// The kids of the field tree node `node` that the walk meets for the first time, split
-    /// into fields ([`is_field`]) and widgets; what cannot be read is met as unread in `tree`.
+    /// into fields ([`is_field`]) and widgets (`/Subtype /Widget`, objects of their own); what
+    /// cannot be read is met as unread in `tree`.
     fn field_kids(&self, node: &Dict, seen: &mut Seen, tree: &mut FieldTree) -> Kids {
         let mut kids = Kids::default();
         let items = match node.get(b"Kids") {
@@ -186,7 +187,11 @@ impl Document {
                 Ok(Some((kid, id))) if is_field(&kid) => {
                     kids.fields.push((kid, id));
                 }
-                Ok(Some((_, Some(id)))) => kids.widgets.push(id),
+                Ok(Some((kid, Some(id))))
+                    if kid.get(b"Subtype").and_then(Object::as_name) == Some(b"Widget") =>
+                {
+                    kids.widgets.push(id);
+                }
                 Ok(_) => {}
                 Err(error) => tree.met.push(Met::Unread(error)),
             }

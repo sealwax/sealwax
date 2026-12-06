@@ -39,6 +39,9 @@ pub struct SignatureField {
     pub signature: Option<Dict>,
     /// The object of that signature dictionary, when it is one of its own.
     pub signature_id: Option<ObjId>,
+    /// Its kids that are widgets, as [`crate::FieldNode::widgets`]. A field merged with its
+    /// widget is its own [`SignatureField::id`].
+    pub widgets: Vec<ObjId>,
 }
 
 impl Document {
@@ -83,12 +86,13 @@ impl Document {
             let signature_id = value
                 .and_then(Object::as_ref_id)
                 .filter(|_| signature.is_some());
-            let id = nodes.get(index).and_then(|node| node.id);
+            let node = nodes.get(index);
             found.push(SignatureField {
                 name,
-                id,
+                id: node.and_then(|node| node.id),
                 signature,
                 signature_id,
+                widgets: node.map(|node| node.widgets.clone()).unwrap_or_default(),
             });
         }
         Ok(found)

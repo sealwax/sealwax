@@ -14,6 +14,8 @@ All notable changes to sealwax are recorded here. The format follows
   its full name, read from a widget up its `/Parent` chain. Creating a field, making a template,
   signing, reading the fields of the pages and the PDF/A conversion read the field tree through
   them, and no longer each walk it their own way.
+- `SignatureField::widgets` (Rust): the kids of a signature field that are widgets, the ones
+  `remove_signatures` and `clear_template` take out with its signature.
 
 ### Changed
 
