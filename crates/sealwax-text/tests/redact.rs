@@ -581,6 +581,34 @@ fn a_stencil_an_inline_image_and_the_options() {
     assert_eq!((kept.images, kept.images_removed), (0, 0));
 }
 
+/// A soft mask declared of 4 x 2 pixels, whose JBIG2 data say 10,000 x 10,000: more than a
+/// redaction decodes, so that the image is taken out whole.
+#[test]
+fn an_image_whose_mask_is_larger_than_declared_is_taken_out_whole() {
+    let mask = |side: u32| {
+        stream(
+            "/Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray \
+             /BitsPerComponent 1 /Filter [/ASCIIHexDecode /JBIG2Decode]",
+            &format!(
+                "0000000030000100000013{side:08x}{side:08x}{}>",
+                "00".repeat(11)
+            ),
+        )
+    };
+    for (side, expected) in [(10, (1, 0)), (10_000, (0, 1))] {
+        let mut objects = picture_objects();
+        objects[1] = mask(side);
+        let mut doc = page(
+            "q 200 0 0 100 100 100 cm /Im Do Q",
+            "/XObject << /Im 5 0 R >>",
+            &objects,
+        );
+        let area = Rect::from_corners(50.0, 50.0, 200.0, 250.0);
+        let done = redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+        assert_eq!((done.images, done.images_removed), expected, "{side}");
+    }
+}
+
 /// What a reader reads on page `page`: an `/ActualText` in place of the glyphs it covers.
 fn read(doc: &Document, page: usize) -> String {
     glyphs(doc, page, false)
