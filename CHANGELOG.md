@@ -41,6 +41,7 @@ All notable changes to sealwax are recorded here. The format follows
   field it is, not as a widget: the fields under it are counted by `metadata()` and the census,
   listed by `signature_fields`, verified, and kept out of a name already taken. They were left
   out before.
+- `sealwax-compose` and `sealwax-convert` are published with their licence files.
 
 ## [0.12.0] - 2026-12-05
 
