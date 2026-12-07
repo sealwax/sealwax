@@ -305,6 +305,87 @@ fn decoding_an_image_is_counted_whatever_the_size_it_shows() {
     assert_eq!(refused(off, resources, &image, 1_000_000), None);
 }
 
+/// The header of a JPEG 2000 image of `side` x `side` pixels and `components`, without its data.
+fn jpeg2000(side: u32, components: u16) -> Vec<u8> {
+    let mut out = vec![0xff, 0x4f, 0xff, 0x51];
+    out.extend((38 + 3 * components).to_be_bytes());
+    out.extend([0, 0]);
+    for value in [side, side, 0, 0, side, side, 0, 0] {
+        out.extend(value.to_be_bytes());
+    }
+    out.extend(components.to_be_bytes());
+    out.extend([7, 1, 1].repeat(usize::from(components)));
+    // How it is coded, at one resolution; how it is quantized; its first tile.
+    out.extend([0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
+    out.extend([0xff, 0x5c, 0, 4, 0x40, 0x40]);
+    out.extend([
+        0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, 0x93, 0xff, 0xd9,
+    ]);
+    out
+}
+
+/// A blank JBIG2 image of `side` x `side` pixels.
+fn jbig2(side: u32) -> Vec<u8> {
+    let mut out = vec![0, 0, 0, 0, 0x30, 0, 1, 0, 0, 0, 19];
+    out.extend(side.to_be_bytes());
+    out.extend(side.to_be_bytes());
+    out.extend([0; 11]);
+    out
+}
+
+/// A JPEG 2000 or JBIG2 image is decoded to the size its data give it.
+#[test]
+fn an_image_counts_at_the_size_its_own_data_give_it() {
+    let hexed = |data: &[u8]| -> Vec<u8> {
+        data.iter()
+            .flat_map(|byte| format!("{byte:02x}").into_bytes())
+            .chain(*b">")
+            .collect()
+    };
+    let declared = "/Type /XObject /Subtype /Image /Width 10 /Height 10 /BitsPerComponent 8 \
+                    /ColorSpace /DeviceGray /Filter";
+    let resources = "/XObject << /X 5 0 R >>";
+    let content = "q 100 0 0 100 0 0 cm /X Do Q";
+    let refused = |filter: &str, data: &[u8], max_bytes| {
+        let image = stream(&format!("{declared} {filter}"), data);
+        refused(content, resources, &image, max_bytes)
+    };
+    for (filter, small, large, huge) in [
+        (
+            "/JPXDecode",
+            jpeg2000(10, 1),
+            jpeg2000(2_000, 1),
+            jpeg2000(20_000, 1),
+        ),
+        ("/JBIG2Decode", jbig2(10), jbig2(2_000), jbig2(20_000)),
+    ] {
+        assert_eq!(refused(filter, &small, 1_000_000), None, "{filter}");
+        assert_eq!(
+            refused(filter, &large, 1_000_000),
+            Some("max_render_bytes"),
+            "{filter}"
+        );
+        // 400 million pixels, past the default.
+        assert_eq!(
+            refused(filter, &huge, u64::MAX),
+            Some("max_image_pixels"),
+            "{filter}"
+        );
+        let chain = format!("[/ASCIIHexDecode {filter}]");
+        assert_eq!(
+            refused(&chain, &hexed(&huge), u64::MAX),
+            Some("max_image_pixels"),
+            "{chain}"
+        );
+    }
+    // Components the colour space does not have are decoded too.
+    assert_eq!(refused("/JPXDecode", &jpeg2000(200, 1), 2_000_000), None);
+    assert_eq!(
+        refused("/JPXDecode", &jpeg2000(200, 100), 2_000_000),
+        Some("max_render_bytes")
+    );
+}
+
 /// What the interpreter cannot place, a matrix that has no inverse or coordinates past any
 /// number, leaves the rest counted.
 #[test]

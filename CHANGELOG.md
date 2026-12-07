@@ -47,6 +47,12 @@ All notable changes to sealwax are recorded here. The format follows
   field it is, not as a widget: the fields under it are counted by `metadata()` and the census,
   listed by `signature_fields`, verified, and kept out of a name already taken. They were left
   out before.
+- `max_image_pixels` bounds a JPEG 2000 or JBIG2 image at the size its own data give it, which is
+  the size it is decoded to, before rendering, `extract_image` or a redaction decode it; the size
+  its dictionary declares was the only one read before. An image's `/Mask` is bounded as its
+  `/SMask` is.
+- `max_stream_bytes` counts every image written in a page's content; it stopped at the first one
+  it had to decode.
 - Rendering counts each copy of a pattern's cell it draws towards `max_page_cost`, as the bound
   says; it counted the cell once.
 - `sealwax-compose` and `sealwax-convert` are published with their licence files.

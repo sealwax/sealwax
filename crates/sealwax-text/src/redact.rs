@@ -41,8 +41,10 @@ use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData, ImageDrawProps,
     InterpreterCache, InterpreterSettings, SoftMask, interpret,
 };
-use sealwax_core::{Dict, Document, Name, ObjId, Object, Rect, Stream};
+use sealwax_core::{Dict, Document, Limits, Name, ObjId, Object, Rect, Stream};
 
+use crate::coded::CodedImage;
+use crate::images::stream_of;
 use crate::scan::{Op, Operand, dict_entries, object_end, operands, operators};
 
 /// Glyph units per em (hayro-font's).
@@ -481,8 +483,8 @@ impl Default for State<'_> {
 struct Walker<'a, 'r> {
     areas: &'r [KurboRect],
     options: RedactOptions,
-    /// The most pixels an image is decoded with.
-    max_pixels: u64,
+    /// The document's, an image decoded with at most [`MAX_BLANKED_PIXELS`].
+    limits: Limits,
     /// The pixels still to decode for this page: four of the largest images, then images under
     /// an area are taken out whole.
     budget: u64,
@@ -519,11 +521,13 @@ fn plan(
     let Some(page) = pages.get(page_index) else {
         return Err(sealwax_core::Error::InvalidArgument { what: "page index" });
     };
+    let mut limits = *reader.limits();
+    limits.max_image_pixels = limits.max_image_pixels.min(MAX_BLANKED_PIXELS);
     let mut walker = Walker {
         areas,
         options,
-        max_pixels: reader.limits().max_image_pixels.min(MAX_BLANKED_PIXELS),
-        budget: 4 * reader.limits().max_image_pixels.min(MAX_BLANKED_PIXELS),
+        limits,
+        budget: 4 * limits.max_image_pixels,
         pdf,
         cache: InterpreterCache::new(),
         fonts: FontCache::new(),
@@ -1022,7 +1026,7 @@ impl<'a> Walker<'a, '_> {
     /// The pixels of the image `drawing` draws, as hayro decodes them for rendering.
     fn grab(&self, drawing: &[u8], resources: &Resources<'a>) -> Option<Blanked> {
         let mut grabber = Grabber {
-            max_pixels: self.max_pixels,
+            limits: self.limits,
             found: None,
         };
         let mut context = Context::new(
@@ -1224,9 +1228,9 @@ fn blank(data: &mut [u8], width: u32, height: u32, channels: u8, region: (f64, f
     }
 }
 
-/// A device keeping the first image drawn, decoded, when it has at most `max_pixels`.
+/// A device keeping the first image drawn, decoded, when it is within `limits`.
 struct Grabber {
-    max_pixels: u64,
+    limits: Limits,
     found: Option<Blanked>,
 }
 
@@ -1240,7 +1244,8 @@ impl<'a> Device<'a> for Grabber {
 
     fn draw_image(&mut self, image: Image<'a, '_>, _: ImageDrawProps<'a>) {
         if self.found.is_some()
-            || u64::from(image.width()) * u64::from(image.height()) > self.max_pixels
+            || u64::from(image.width()) * u64::from(image.height()) > self.limits.max_image_pixels
+            || CodedImage::check(stream_of(&image), &self.limits).is_err()
         {
             return;
         }
@@ -1249,10 +1254,6 @@ impl<'a> Device<'a> for Grabber {
                 |data, alpha| {
                     let interpolate = data.interpolate();
                     let (width, height) = (data.width(), data.height());
-                    // Decoded larger than its dictionary said.
-                    if u64::from(width) * u64::from(height) > self.max_pixels {
-                        return;
-                    }
                     let (channels, data) = match data {
                         ImageData::Rgb(rgb) => (3, rgb.data),
                         ImageData::Luma(luma) => (1, luma.data),
@@ -1270,9 +1271,6 @@ impl<'a> Device<'a> for Grabber {
             ),
             Image::Stencil(stencil) => stencil.with_stencil(
                 |luma, _| {
-                    if u64::from(luma.width) * u64::from(luma.height) > self.max_pixels {
-                        return;
-                    }
                     self.found = Some(Blanked {
                         width: luma.width,
                         height: luma.height,

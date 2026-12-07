@@ -21,6 +21,11 @@ hayro-interpret = "0.9"
 # advance when text is redacted (Apache-2.0 OR MIT, the same project; its features come from
 # hayro-interpret).
 hayro-font = { version = "0.5", default-features = false }
+# The decoders hayro-interpret uses for JPEG 2000 and JBIG2 images, read directly for the size the
+# data give an image before it is decoded (Apache-2.0 OR MIT, the same project; their versions
+# follow hayro-syntax's, their features come from it).
+hayro-jpeg2000 = { version = "0.5", default-features = false }
+hayro-jbig2 = { version = "0.4", default-features = false }
 # Unicode case folding for page search (MIT OR Apache-2.0).
 unicase = "2.10"
 png = "0.18"

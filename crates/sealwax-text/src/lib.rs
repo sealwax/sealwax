@@ -16,6 +16,7 @@
 mod actual;
 mod breaks;
 mod cache;
+mod coded;
 mod drawings;
 mod drawn;
 mod envelope;
@@ -29,6 +30,8 @@ mod redact;
 mod scan;
 
 pub use cache::release_cache;
+#[doc(hidden)]
+pub use coded::CodedImage;
 pub use drawings::{Drawings, Painted, drawings};
 pub use drawn::{Bounds, Drawn, DrawnGlyph, drawn};
 pub use glyphs::{TextGlyph, glyphs};

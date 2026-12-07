@@ -69,6 +69,19 @@ pub(crate) fn decoded_size(data: &[u8], steps: &[Step], at_most: u64) -> Option<
     Some(produced)
 }
 
+/// What `steps` decode `data` to, or `None` past `at_most`. What decodes before an error is kept.
+pub(crate) fn decoded(data: &[u8], steps: &[Step], at_most: u64) -> Option<Vec<u8>> {
+    let chain = steps
+        .iter()
+        .fold(Box::new(data) as Box<dyn Read + '_>, |input, step| {
+            decoder(*step, input)
+        });
+    let mut out = Vec::new();
+    // What an error leaves is what a reader keeps.
+    let _ = chain.take(at_most.saturating_add(1)).read_to_end(&mut out);
+    (u64::try_from(out.len()).unwrap_or(u64::MAX) <= at_most).then_some(out)
+}
+
 /// The decoder of `step`, reading `input`.
 fn decoder<'a>(step: Step, input: Box<dyn Read + 'a>) -> Box<dyn Read + 'a> {
     match step {

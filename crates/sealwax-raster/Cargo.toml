@@ -14,6 +14,7 @@ categories.workspace = true
 [dependencies]
 sealwax-core.workspace = true
 sealwax-annots.workspace = true
+sealwax-text.workspace = true
 # The rasterizer of the hayro family (MIT OR Apache-2.0): pure Rust, as hayro-syntax which reads
 # the documents. Kept out of the other crates.
 hayro = "0.9"
