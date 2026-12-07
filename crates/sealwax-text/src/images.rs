@@ -11,9 +11,10 @@ use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData, ImageDrawProps,
     InterpreterSettings, SoftMask, interpret,
 };
-use sealwax_core::{Document, ObjId};
+use sealwax_core::{Document, Limits, ObjId};
 
 use crate::cache::with_cache;
+use crate::coded::CodedImage;
 use crate::drawn::Bounds;
 
 /// The most images listed for a page: a page drawing more is cut there.
@@ -108,7 +109,7 @@ pub fn extract_image(
     let mut extractor = Extractor {
         index,
         seen: 0,
-        max_pixels: doc.limits().max_image_pixels,
+        limits: *doc.limits(),
         found: None,
     };
     walk(doc, page_index, &mut extractor)?;
@@ -279,7 +280,7 @@ fn filters(dict: &Dict<'_>) -> Vec<String> {
 }
 
 /// The stream of an image drawn.
-fn stream_of<'s>(image: &'s Image<'_, '_>) -> &'s Stream<'s> {
+pub(crate) fn stream_of<'s>(image: &'s Image<'_, '_>) -> &'s Stream<'s> {
     match image {
         Image::Raster(raster) => raster.stream(),
         Image::Stencil(stencil) => stencil.stream(),
@@ -312,7 +313,7 @@ impl<'a> Device<'a> for Lister {
 struct Extractor {
     index: usize,
     seen: usize,
-    max_pixels: u64,
+    limits: Limits,
     found: Option<sealwax_core::Result<ExtractedImage>>,
 }
 
@@ -331,7 +332,7 @@ impl<'a> Device<'a> for Extractor {
             return;
         }
         let (width, height) = (image.width(), image.height());
-        if u64::from(width) * u64::from(height) > self.max_pixels {
+        if u64::from(width) * u64::from(height) > self.limits.max_image_pixels {
             self.found = Some(Err(sealwax_core::Error::LimitExceeded {
                 what: "max_image_pixels",
             }));
@@ -363,18 +364,15 @@ impl<'a> Device<'a> for Extractor {
             }));
             return;
         }
-        let max_pixels = self.max_pixels;
+        if let Err(error) = CodedImage::check(stream, &self.limits) {
+            self.found = Some(Err(error));
+            return;
+        }
         let mut found = None;
         match image {
             Image::Raster(raster) => raster.with_rgba(
                 |data, alpha| {
                     let (width, height) = (data.width(), data.height());
-                    if u64::from(width) * u64::from(height) > max_pixels {
-                        found = Some(Err(sealwax_core::Error::LimitExceeded {
-                            what: "max_image_pixels",
-                        }));
-                        return;
-                    }
                     let (channels, samples) = match data {
                         ImageData::Rgb(rgb) => (3, rgb.data),
                         ImageData::Luma(luma) => (1, luma.data),
@@ -386,12 +384,6 @@ impl<'a> Device<'a> for Extractor {
             ),
             Image::Stencil(stencil) => stencil.with_stencil(
                 |luma, _| {
-                    if u64::from(luma.width) * u64::from(luma.height) > max_pixels {
-                        found = Some(Err(sealwax_core::Error::LimitExceeded {
-                            what: "max_image_pixels",
-                        }));
-                        return;
-                    }
                     // Painted where set: black there, white elsewhere.
                     let samples: Vec<u8> = luma.data.iter().map(|v| 255 - v).collect();
                     found = Some(png(luma.width, luma.height, 1, &samples, None));

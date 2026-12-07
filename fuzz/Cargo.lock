@@ -1184,6 +1184,7 @@ dependencies = [
  "png",
  "sealwax-annots",
  "sealwax-core",
+ "sealwax-text",
  "self_cell",
  "thiserror",
 ]
@@ -1209,6 +1210,8 @@ dependencies = [
  "flate2",
  "hayro-font",
  "hayro-interpret",
+ "hayro-jbig2",
+ "hayro-jpeg2000",
  "png",
  "sealwax-core",
  "self_cell",

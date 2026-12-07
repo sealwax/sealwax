@@ -7,11 +7,14 @@
 //! stencils, whose paint cannot be read otherwise. The bytes are measured on hayro 0.9, rounded
 //! up.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use hayro::hayro_interpret::encode::{EncodedShadingType, texture_dimensions};
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
-use hayro::hayro_interpret::hayro_syntax::object::{Name, Object, Stream};
+use hayro::hayro_interpret::hayro_syntax::Filter;
+use hayro::hayro_interpret::hayro_syntax::object::{Object, ObjectIdentifier, Stream};
 use hayro::hayro_interpret::hayro_syntax::page::Page;
 use hayro::hayro_interpret::pattern::{Pattern, ShadingPattern, TilingPattern};
 use hayro::hayro_interpret::shading::ShadingType;
@@ -23,6 +26,7 @@ use hayro::hayro_interpret::{
 };
 use hayro::kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use sealwax_core::{Error, Limits, Result};
+use sealwax_text::CodedImage;
 
 /// A pixel of an image or a pattern.
 const PIXEL: f64 = 4.0;
@@ -39,8 +43,8 @@ const GRADIENT_TOLERANCE: f32 = 0.01;
 /// takes no more than `limits` allow.
 ///
 /// # Errors
-/// [`Error::LimitExceeded`] naming `max_render_bytes`, or `max_page_cost` for patterns repeated
-/// too many times.
+/// [`Error::LimitExceeded`] naming `max_render_bytes`, `max_page_cost` for patterns repeated too
+/// many times, or the bound an image passes once its own data are read.
 pub(crate) fn check<'a>(
     page: &'a Page<'a>,
     cache: &InterpreterCache<'a>,
@@ -75,46 +79,43 @@ struct Meter {
     drawn: f64,
     /// The soft masks drawn: the renderer keeps each once.
     masks: HashSet<u128>,
-    max_bytes: f64,
-    max_drawn: f64,
+    /// What the data of the images say of them, read once for all the images drawn apart.
+    coded: Rc<RefCell<HashMap<ObjectIdentifier, Option<CodedImage>>>>,
+    /// The bound an image passes by itself.
+    refused: Option<&'static str>,
+    limits: Limits,
 }
 
 impl Meter {
-    #[allow(clippy::cast_precision_loss)]
     fn new(width: f64, height: f64, limits: &Limits) -> Self {
-        Self::within(
-            Rect::new(0.0, 0.0, width, height),
-            limits.max_render_bytes as f64,
-            limits.max_page_cost as f64,
-        )
-    }
-
-    fn within(target: Rect, max_bytes: f64, max_drawn: f64) -> Self {
         Self {
-            target,
+            target: Rect::new(0.0, 0.0, width, height),
             kept: 0.0,
             peak: 0.0,
             drawn: 0.0,
             masks: HashSet::new(),
-            max_bytes,
-            max_drawn,
+            coded: Rc::default(),
+            refused: None,
+            limits: *limits,
         }
     }
 
     /// A meter for an image drawn apart, of `width` x `height` pixels.
     fn apart(&self, width: f64, height: f64) -> Self {
-        Self::within(
-            Rect::new(0.0, 0.0, width, height),
-            self.max_bytes,
-            self.max_drawn,
-        )
+        Self {
+            coded: Rc::clone(&self.coded),
+            ..Self::new(width, height, &self.limits)
+        }
     }
 
     /// The bound passed, if one is: nothing more is counted then.
+    #[allow(clippy::cast_precision_loss)]
     fn passed(&self) -> Option<&'static str> {
-        if self.peak > self.max_bytes {
+        if self.refused.is_some() {
+            self.refused
+        } else if self.peak > self.limits.max_render_bytes as f64 {
             Some("max_render_bytes")
-        } else if self.drawn > self.max_drawn {
+        } else if self.drawn > self.limits.max_page_cost as f64 {
             Some("max_page_cost")
         } else {
             None
@@ -144,6 +145,7 @@ impl Meter {
         }
         let mut drawn = self.apart(self.target.width(), self.target.height());
         mask.interpret(&mut drawn);
+        self.refused = self.refused.or(drawn.refused);
         self.drawn += drawn.drawn;
         self.hold(self.target.area() * PIXEL + drawn.peak);
         self.keep(self.target.area());
@@ -196,29 +198,53 @@ impl Meter {
         }
         let times = (copies / COPIES_READ).max(1.0);
         let image = x.size * y.size * PIXEL;
+        self.refused = self.refused.or(drawn.refused);
         // A copy takes its clip even when it draws nothing.
         self.drawn += copies + drawn.drawn * times;
         self.hold(image + drawn.peak + drawn.kept * (times - 1.0));
         self.keep(image);
     }
 
+    /// What the data of `image` say of it, when it is decoded as they say.
+    fn coded(&mut self, image: &Stream<'_>) -> Option<CodedImage> {
+        // An image in the content has no number to know it by.
+        let id = image.dict().obj_id();
+        if let Some(coded) = id.and_then(|id| self.coded.borrow().get(&id).copied()) {
+            return coded;
+        }
+        let coded = match CodedImage::read(image, &self.limits) {
+            Ok(coded) => coded,
+            Err(error) => {
+                self.refused = Some(match error {
+                    Error::LimitExceeded { what } => what,
+                    _ => "max_image_pixels",
+                });
+                return None;
+            }
+        };
+        if let Some(id) = id {
+            self.coded.borrow_mut().insert(id, coded);
+        }
+        coded
+    }
+
     /// The pixels of `image`, decoded then brought to the size they show, `shown`; an image's
     /// alpha of the same size as its colours is not kept apart.
     fn image(&mut self, image: &Stream<'_>, size: (u32, u32), shown: (f64, f64), apart: bool) {
-        let (mut width, mut height) = (f64::from(size.0), f64::from(size.1));
-        let decoded = Decoded::read(image);
-        if decoded.reduced {
-            // A JPEG 2000 image is decoded halved as many times as it stays larger than shown.
-            let larger = (width / shown.0).min(height / shown.1).max(1.0);
-            let factor = larger.log2().floor().exp2();
-            (width, height) = (width / factor, height / factor);
-        }
+        let coded = self.coded(image);
+        let size = coded.map_or(size, |coded| (coded.width, coded.height));
+        // A JPEG 2000 image is decoded halved as many times as it stays larger than shown, when
+        // its data allow.
+        let halvings = coded.map_or(0.0, |coded| f64::from(coded.halvings));
+        let larger = (f64::from(size.0) / shown.0).min(f64::from(size.1) / shown.1);
+        let factor = larger.max(1.0).log2().floor().min(halvings).exp2();
+        let (width, height) = (f64::from(size.0) / factor, f64::from(size.1) / factor);
         let kept = if shown.0 < width || shown.1 < height {
             shown.0 * shown.1
         } else {
             width * height
         };
-        self.hold(width * height * decoded.pixel + kept * PIXEL);
+        self.hold(width * height * decoded_pixel(image, coded) + kept * PIXEL);
         if apart {
             self.keep(kept * PIXEL);
         }
@@ -478,47 +504,32 @@ impl Tiles {
     }
 }
 
-/// What decoding an image takes.
-struct Decoded {
-    /// Bytes for each pixel, until the renderer has its own copy.
-    pixel: f64,
-    /// Whether it is decoded smaller when it shows smaller.
-    reduced: bool,
-}
-
-impl Decoded {
-    fn read(image: &Stream<'_>) -> Self {
-        let dict = image.dict();
-        let stencil = dict
-            .get::<bool>(b"ImageMask")
-            .or_else(|| dict.get::<bool>(b"IM"))
-            .unwrap_or(false);
-        let (components, gray) = if stencil {
-            (1.0, true)
-        } else {
-            components(image)
-        };
-        let filter = dict
-            .get::<Object<'_>>(b"Filter")
-            .or_else(|| dict.get::<Object<'_>>(b"F"));
-        let last = match filter {
-            Some(Object::Name(name)) => Some(name),
-            Some(Object::Array(names)) => names.iter::<Name<'_>>().last(),
-            _ => None,
-        };
-        let bits = dict
-            .get::<u8>(b"BitsPerComponent")
-            .or_else(|| dict.get::<u8>(b"BPC"))
-            .unwrap_or(if stencil { 1 } else { 8 });
-        let colours = if gray { 1.0 } else { 3.0 };
-        let (pixel, reduced) = match last.as_deref() {
-            // Several buffers of 4 bytes for each component.
-            Some(b"JPXDecode") => (4.0 * (2.0 * components + 4.0), true),
-            Some(b"DCTDecode" | b"DCT") => (components + colours, false),
-            // The samples, in a buffer that grew to hold them.
-            _ => (2.25 * components * f64::from(bits) / 8.0 + colours, false),
-        };
-        Self { pixel, reduced }
+/// What decoding `image` takes for each pixel, until the renderer has its own copy.
+fn decoded_pixel(image: &Stream<'_>, coded: Option<CodedImage>) -> f64 {
+    let dict = image.dict();
+    let stencil = dict
+        .get::<bool>(b"ImageMask")
+        .or_else(|| dict.get::<bool>(b"IM"))
+        .unwrap_or(false);
+    let (components, gray) = if stencil {
+        (1.0, true)
+    } else {
+        components(image)
+    };
+    let bits = dict
+        .get::<u8>(b"BitsPerComponent")
+        .or_else(|| dict.get::<u8>(b"BPC"))
+        .unwrap_or(if stencil { 1 } else { 8 });
+    let colours = if gray { 1.0 } else { 3.0 };
+    match image.filters().last() {
+        // Several buffers of 4 bytes for each component.
+        Some(Filter::JpxDecode) => {
+            let components = coded.map_or(components, |coded| f64::from(coded.components));
+            4.0 * (2.0 * components + 4.0)
+        }
+        Some(Filter::DctDecode) => components + colours,
+        // The samples, in a buffer that grew to hold them.
+        _ => 2.25 * components * f64::from(bits) / 8.0 + colours,
     }
 }
 

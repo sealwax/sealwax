@@ -8,6 +8,7 @@
 //! costs is added up without drawing it, forms drawn ten times in forms drawn ten times included.
 //! What the interpreter would build from a font, an image or a shading is bounded too.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::{Page, Resources};
 use web_time::Instant;
 
-use crate::decode::{Step, decoded_size};
+use crate::decode::{Step, decoded, decoded_size};
 use crate::error::{Error, Result};
 
 /// How many operators pass between two looks at the clock.
@@ -44,8 +45,8 @@ pub struct Limits {
     /// form, tiling pattern, Type 3 glyph and annotation appearance it draws, counted each time it
     /// draws them.
     pub max_page_cost: u64,
-    /// Pixels of one image, as its dictionary declares them: the interpreter decodes an image to
-    /// that size.
+    /// Pixels of one image, as its dictionary declares them, and as its own data do when it is
+    /// decoded: a JPEG 2000 or JBIG2 image is decoded to the size they give it.
     pub max_image_pixels: u64,
     /// Decoded bytes of one mesh shading: the interpreter keeps a triangle for every few bytes.
     pub max_mesh_bytes: u64,
@@ -67,9 +68,11 @@ pub struct Limits {
     pub max_render_pixels: u64,
     /// Bytes the renderer holds at once to draw a page, or the part of it asked for, besides its
     /// image: the pixels of every image, at the size it shows, and of every pattern, over the
-    /// area it paints, each time one is drawn, with what decoding an image of the size its
-    /// dictionary declares takes. Estimated before anything is drawn: of the first pages of 1,118
-    /// public test documents at 200 pixels per inch, one takes 960 MB, the others 320 at most.
+    /// area it paints, each time one is drawn, with what decoding an image takes. Estimated
+    /// before anything is drawn: of the first pages of 1,118 public test documents at 200 pixels
+    /// per inch, one takes 960 MB, the others 320 at most. A poster several metres wide, made of
+    /// one image, can take more at a high scale: render it at a lower one, or raise this bound
+    /// where the memory allows.
     pub max_render_bytes: u64,
     /// Bytes a packaged document (a DOCX) may unpack to, all its parts together, as its archive
     /// declares them: a layout reads its parts whole, and a few kilobytes of ZIP can unpack to
@@ -157,28 +160,26 @@ impl Limits {
         if bound <= at_most {
             return Ok(None);
         }
-        let mut steps = Vec::with_capacity(filters.len());
-        for (index, filter) in filters.iter().enumerate() {
-            steps.push(match filter {
-                Filter::FlateDecode => Step::Flate,
-                Filter::LzwDecode => Step::Lzw {
-                    early_change: early_change(stream, index),
-                },
-                Filter::RunLengthDecode => Step::RunLength,
-                Filter::Ascii85Decode => Step::Ascii85,
-                Filter::AsciiHexDecode => Step::AsciiHex,
-                // `raw_data` is already decrypted.
-                Filter::Crypt if index == 0 => continue,
-                // An image filter, last, decodes to the pixels its dictionary declares, bounded
-                // apart. Elsewhere in a chain it is nothing sealwax can bound.
-                _ if index + 1 == filters.len() => continue,
-                _ => return Err(exceeded("max_stream_bytes")),
-            });
-        }
-        match decoded_size(&raw, &steps, at_most) {
+        match decoded_size(&raw, &steps(stream)?, at_most) {
             Some(counted) => Ok(Some(counted)),
             None => Err(exceeded("max_stream_bytes")),
         }
+    }
+
+    /// What the image filter of `stream`, its last, reads: its data, decoded by the filters
+    /// before that one.
+    ///
+    /// # Errors
+    /// [`Error::LimitExceeded`] when they decode to more than [`Limits::max_stream_bytes`].
+    pub fn image_data<'a>(&self, stream: &Stream<'a>) -> Result<Cow<'a, [u8]>> {
+        let raw = stream.raw_data();
+        let steps = steps(stream)?;
+        if steps.is_empty() {
+            return Ok(raw);
+        }
+        decoded(&raw, &steps, self.max_stream_bytes)
+            .map(Cow::Owned)
+            .ok_or(exceeded("max_stream_bytes"))
     }
 
     pub(crate) fn external_call<T>(&mut self, call: impl FnOnce() -> T) -> T {
@@ -201,6 +202,30 @@ impl Limits {
             _ => Ok(()),
         }
     }
+}
+
+/// The filters of `stream` decoded here: all but an image filter at the end.
+fn steps(stream: &Stream<'_>) -> Result<Vec<Step>> {
+    let filters = stream.filters();
+    let mut steps = Vec::with_capacity(filters.len());
+    for (index, filter) in filters.iter().enumerate() {
+        steps.push(match filter {
+            Filter::FlateDecode => Step::Flate,
+            Filter::LzwDecode => Step::Lzw {
+                early_change: early_change(stream, index),
+            },
+            Filter::RunLengthDecode => Step::RunLength,
+            Filter::Ascii85Decode => Step::Ascii85,
+            Filter::AsciiHexDecode => Step::AsciiHex,
+            // `raw_data` is already decrypted.
+            Filter::Crypt if index == 0 => continue,
+            // An image filter, last, decodes to the pixels of the image, bounded apart.
+            // Elsewhere in a chain it is nothing sealwax can bound.
+            _ if index + 1 == filters.len() => continue,
+            _ => return Err(exceeded("max_stream_bytes")),
+        });
+    }
+    Ok(steps)
 }
 
 /// The most interpreting pages spends on each bound of [`Limits`] but time: what calibrates them.
@@ -323,14 +348,17 @@ impl<'a> Walker<'a> {
 
     /// Check that `stream` decodes to at most `at_most` bytes before anything decodes it.
     fn stream(&mut self, stream: &Stream<'_>, at_most: u64) -> Result<()> {
-        let id = stream.obj_id();
-        let counted = match self.streams.get(&id) {
+        // An image in the content has no number: it is counted each time.
+        let id = stream.dict().obj_id();
+        let counted = match id.and_then(|id| self.streams.get(&id)) {
             Some(&counted) if counted <= at_most => Some(counted),
             _ => self.limits.check_stream_within(stream, at_most)?,
         };
         if let Some(counted) = counted {
             self.peaks.stream_bytes = self.peaks.stream_bytes.max(counted);
-            self.streams.insert(id, counted);
+            if let Some(id) = id {
+                self.streams.insert(id, counted);
+            }
         }
         Ok(())
     }
@@ -471,8 +499,10 @@ impl<'a> Walker<'a> {
         match xobject.dict().get::<Name<'a>>(b"Subtype").as_deref() {
             Some(b"Image") => {
                 self.image(xobject, false)?;
-                if let Some(mask) = xobject.dict().get::<Stream<'a>>(b"SMask") {
-                    self.image(&mask, false)?;
+                for key in [&b"SMask"[..], b"Mask"] {
+                    if let Some(mask) = xobject.dict().get::<Stream<'a>>(key) {
+                        self.image(&mask, false)?;
+                    }
                 }
                 Ok(1)
             }

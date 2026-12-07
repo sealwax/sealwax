@@ -470,3 +470,47 @@ fn shared_forms_are_measured_with_each_drawing_sites_resources() {
     );
     assert_eq!(check(data, Limits::default()).unwrap().page_cost, 12);
 }
+
+/// An image in the content has no object number to know it by.
+#[test]
+fn each_image_in_the_content_is_counted() {
+    // `RunLengthDecode` could make 64 bytes of each: only decoding tells.
+    let inline = |runs: usize| {
+        let data = format!("{}>", "81 00 ".repeat(runs));
+        format!("BI /W 10 /H 10 /CS /G /BPC 8 /F [/AHx /RL] ID {data} EI ")
+    };
+    let mut limits = Limits::default();
+    limits.max_stream_bytes = 1_000;
+    assert!(check(page(&inline(7), "", &[]), limits).is_ok());
+    assert_eq!(
+        exceeded(check(page(&inline(70), "", &[]), limits)),
+        "max_stream_bytes"
+    );
+    let both = inline(7) + &inline(70);
+    assert_eq!(
+        exceeded(check(page(&both, "", &[]), limits)),
+        "max_stream_bytes"
+    );
+}
+
+#[test]
+fn both_masks_of_an_image_are_counted() {
+    let image = |size: &str, more: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Image {size} /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 {more} /Length 1 >>\nstream\n\0\nendstream"
+        )
+    };
+    let mut limits = Limits::default();
+    limits.max_image_pixels = 99;
+    let mask = image("/Width 10 /Height 10", "");
+    for key in ["SMask", "Mask"] {
+        let masked = image("/Width 5 /Height 5", &format!("/{key} 11 0 R"));
+        let data = page(
+            "/Im0 Do",
+            "/XObject << /Im0 10 0 R >>",
+            &[(10, &masked), (11, &mask)],
+        );
+        assert_eq!(exceeded(check(data, limits)), "max_image_pixels", "{key}");
+    }
+}

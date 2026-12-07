@@ -156,3 +156,45 @@ fn an_image_is_extracted_as_stored_or_as_a_png_of_its_pixels() {
         Err(Error::InvalidArgument { what: "page index" })
     ));
 }
+
+/// A blank JBIG2 image of 20,000 x 20,000 pixels, declared of 10 x 10: past the default bound.
+#[test]
+fn an_image_larger_than_declared_is_refused_before_it_is_decoded() {
+    let mut large = vec![0, 0, 0, 0, 0x30, 0, 1, 0, 0, 0, 19];
+    large.extend([20_000_u32.to_be_bytes(), 20_000_u32.to_be_bytes()].concat());
+    large.extend([0; 11]);
+    let image = |more: &str, data: &[u8]| {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8 {more}"
+            ),
+            data,
+        )
+    };
+    for (drawn, mask) in [
+        (image("/Filter /JBIG2Decode", &large), image("", &[0; 100])),
+        (
+            image("/SMask 6 0 R", &[0; 100]),
+            image("/Filter /JBIG2Decode", &large),
+        ),
+    ] {
+        let doc = build(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R \
+              /Resources << /XObject << /I 5 0 R >> >> >>"
+                .to_vec(),
+            stream("", b"q 100 0 0 100 0 0 cm /I Do Q"),
+            drawn,
+            mask,
+        ]);
+        assert_eq!(images(&doc, 0).unwrap().len(), 1);
+        assert!(matches!(
+            extract_image(&doc, 0, 0),
+            Err(Error::LimitExceeded {
+                what: "max_image_pixels"
+            })
+        ));
+    }
+}

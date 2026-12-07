@@ -42,7 +42,7 @@ worker.
   - decoded stream sizes, at every stage of a filter chain, so that decompression bombs are
     refused before they expand;
   - annotations on a page, and the pictures of an XFDF;
-  - pixels of a rendered page;
+  - pixels of a rendered page, and the memory drawing it takes;
   - and a deadline, which every operation checks as it goes.
 
   Pages are checked before they are interpreted (rendered, tagged, their text counted). The bounds
