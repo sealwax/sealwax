@@ -21,6 +21,7 @@ export interface Limits {
   minDashPeriod?: number;
   maxAnnotations?: number;
   maxRenderPixels?: number;
+  maxRenderBytes?: number;
 }
 
 export interface OpenOptions {

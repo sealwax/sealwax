@@ -206,6 +206,163 @@ fn past_the_pixel_bound_a_scale_or_a_page_is_refused_by_name() {
     ));
 }
 
+/// What refuses a page of 100 x 100 points drawing `content` at scale 1 with `resources`, object
+/// 5 being `extra`, when drawing it may take `max_bytes`.
+fn refused(content: &str, resources: &str, extra: &[u8], max_bytes: u64) -> Option<&'static str> {
+    let page = format!("/MediaBox [0 0 100 100] /Resources << {resources} >>");
+    let data = document(content.as_bytes(), &page, "", &[extra.to_vec()]);
+    let mut limits = Limits::default();
+    limits.max_render_bytes = max_bytes;
+    let doc = Document::open(data, &OpenOptions::default().limits(limits)).unwrap();
+    match render_png(&doc, 0, 1.0) {
+        Ok(_) => None,
+        Err(Error::Pdf(PdfError::LimitExceeded { what })) => Some(what),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// A pattern whose cell, `side` points wide and high, is repeated every `step`.
+fn pattern(side: u32, step: u32) -> Vec<u8> {
+    stream(
+        &format!(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /Resources << >> \
+             /BBox [0 0 {side} {side}] /XStep {step} /YStep {step}"
+        ),
+        b"1 0 0 rg 0 0 1 1 re f",
+    )
+}
+
+/// The renderer keeps the pixels of all a page draws until it is done: 40,000 bytes for anything
+/// that covers these 10,000 pixels, each time it is drawn.
+#[test]
+fn what_drawing_a_page_keeps_is_bounded_each_time_it_is_drawn() {
+    let gray = "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let image = stream(&format!("{gray} /Width 100 /Height 100"), &[0; 10_000]);
+    let mesh = stream(
+        "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 \
+         /BitsPerFlag 8 /Decode [0 100 0 100 0 1]",
+        &[0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0],
+    );
+    for (drawn, resources, extra) in [
+        (
+            "q 100 0 0 100 0 0 cm /X Do Q ",
+            "/XObject << /X 5 0 R >>",
+            image,
+        ),
+        (
+            "/Pattern cs /X scn 0 0 100 100 re f ",
+            "/Pattern << /X 5 0 R >>",
+            pattern(100, 200),
+        ),
+        ("/X sh ", "/Shading << /X 5 0 R >>", mesh),
+    ] {
+        let times = |times| drawn.repeat(times);
+        assert_eq!(
+            refused(&times(2), resources, &extra, 400_000),
+            None,
+            "{drawn}"
+        );
+        assert_eq!(
+            refused(&times(10), resources, &extra, 400_000),
+            Some("max_render_bytes"),
+            "{drawn}"
+        );
+        assert_eq!(
+            refused(&times(10), resources, &extra, 800_000),
+            None,
+            "{drawn}"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_is_counted_over_the_area_it_paints() {
+    let small = "/Pattern cs /X scn 10 10 5 5 re f ".repeat(100);
+    let resources = "/Pattern << /X 5 0 R >>";
+    assert_eq!(
+        refused(&small, resources, &pattern(100, 200), 400_000),
+        None
+    );
+}
+
+#[test]
+fn decoding_an_image_is_counted_whatever_the_size_it_shows() {
+    let resources = "/XObject << /X 5 0 R >>";
+    let image = stream(
+        "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8 \
+         /Width 1000 /Height 1000",
+        &[0; 1_000_000],
+    );
+    let dot = "q 1 0 0 1 0 0 cm /X Do Q ";
+    assert_eq!(
+        refused(dot, resources, &image, 1_000_000),
+        Some("max_render_bytes")
+    );
+    // Its pixels are let go once it is drawn: many take no more than one.
+    assert_eq!(refused(&dot.repeat(20), resources, &image, 4_000_000), None);
+    // Off the page, it is not decoded.
+    let off = "q 1 0 0 1 200 200 cm /X Do Q ";
+    assert_eq!(refused(off, resources, &image, 1_000_000), None);
+}
+
+/// What the interpreter cannot place, a matrix that has no inverse or coordinates past any
+/// number, leaves the rest counted.
+#[test]
+fn what_has_no_place_does_not_stop_the_count() {
+    let image = stream(
+        "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8 \
+         /Width 100 /Height 100",
+        &[0; 10_000],
+    );
+    let flat = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /Resources << >>";
+    let resources = "/XObject << /X 5 0 R >> /Pattern << /Flat 6 0 R /Still 7 0 R >>";
+    // Ten times over, past the largest number.
+    let scale = format!("{0} {0} -{0} {0} 0 0 cm ", "9".repeat(38)).repeat(10);
+    let images = "q 100 0 0 100 0 0 cm /X Do Q ".repeat(10);
+    for lost in [
+        "/Pattern cs /Flat scn 0 0 100 100 re f".to_owned(),
+        "/Pattern cs /Still scn 0 0 100 100 re f".to_owned(),
+        format!("q {scale} 1 1 m 9 1 l 5 5 l f Q"),
+        format!("q {scale} 1 1 m 9 1 l 5 5 l S Q"),
+        format!("q {scale} /X Do Q"),
+    ] {
+        let content = format!("{lost} {images}");
+        let page = format!("/MediaBox [0 0 100 100] /Resources << {resources} >>");
+        let cell = |entries: &str| stream(&format!("{flat} /BBox [0 0 9 9] {entries}"), b"");
+        let extra = [
+            image.clone(),
+            cell("/XStep 9 /YStep 9 /Matrix [0 0 0 0 0 0]"),
+            cell("/XStep 0 /YStep 0"),
+        ];
+        let mut limits = Limits::default();
+        limits.max_render_bytes = 400_000;
+        let data = document(content.as_bytes(), &page, "", &extra);
+        let doc = Document::open(data, &OpenOptions::default().limits(limits)).unwrap();
+        assert!(
+            matches!(
+                render_png(&doc, 0, 1.0),
+                Err(Error::Pdf(PdfError::LimitExceeded {
+                    what: "max_render_bytes"
+                }))
+            ),
+            "{lost}"
+        );
+    }
+}
+
+#[test]
+fn each_copy_of_a_patterns_cell_counts_towards_the_cost_of_the_page() {
+    let resources = "/Pattern << /X 5 0 R >>";
+    let content = "/Pattern cs /X scn 0 0 100 100 re f";
+    let bytes = Limits::unbounded().max_render_bytes;
+    assert_eq!(refused(content, resources, &pattern(10, 1), bytes), None);
+    // 100,000 x 100,000 copies of it overlap at every point.
+    assert_eq!(
+        refused(content, resources, &pattern(100_000, 1), bytes),
+        Some("max_page_cost")
+    );
+}
+
 /// A page drawing an asymmetric shape: what turns shows.
 fn arrow(rotate: u16) -> Document {
     open(document(

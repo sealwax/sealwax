@@ -8,6 +8,7 @@
 //! a little differently.
 
 mod cache;
+mod memory;
 
 use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -16,11 +17,16 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use hayro::hayro_interpret::{InterpreterSettings, TransformExt as _};
 use hayro::hayro_syntax::Pdf;
+use hayro::hayro_syntax::page::Page;
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
-use hayro::{PixmapSettings, RenderCache, RenderSettings, render as render_page, render_into};
-use sealwax_core::{Dict, Document, Name, Object, OpenOptions, Rect, SaveOptions, Stream};
+use hayro::{PixmapSettings, RenderSettings, render as render_page, render_into};
+use sealwax_core::{
+    Dict, Document, Limits, Name, Object, OpenOptions, PageGeometry, Rect, SaveOptions, Stream,
+};
+
+use cache::Caches;
 
 pub use cache::release_cache;
 
@@ -73,6 +79,17 @@ pub struct Clip {
     pub y: u32,
     pub width: u32,
     pub height: u32,
+}
+
+impl Clip {
+    /// Its left and top, its width and height, when it is within an image of `columns` x `rows`.
+    fn within(self, (columns, rows): (f64, f64)) -> sealwax_core::Result<(f64, f64, f64, f64)> {
+        let [x, y, width, height] = [self.x, self.y, self.width, self.height].map(f64::from);
+        let within = width > 0.0 && height > 0.0 && x + width <= columns && y + height <= rows;
+        within
+            .then_some((x, y, width, height))
+            .ok_or(sealwax_core::Error::InvalidArgument { what: "clip" })
+    }
 }
 
 impl RenderOptions {
@@ -156,10 +173,12 @@ impl Raster {
 /// that is not a positive number, or a clip that is empty or not within the page's image;
 /// [`sealwax_core::Error::LimitExceeded`] naming `max_render_pixels` for an image (the clip's,
 /// when there is one) larger than [`sealwax_core::Limits::max_render_pixels`] (or with a side past
-/// 65,535 pixels), or the bound of [`Document::check_page`] the page passes;
+/// 65,535 pixels), `max_render_bytes` for a page that takes more than
+/// [`sealwax_core::Limits::max_render_bytes`] to draw so, `max_page_cost` for one whose patterns
+/// repeat what they draw more times than that, or the bound of [`Document::check_page`] the page
+/// passes;
 /// [`sealwax_core::Error::Timeout`] past the deadline; [`Error::Unrenderable`] when the renderer
 /// fails.
-#[expect(clippy::too_many_lines)]
 pub fn render(
     doc: &Document,
     page_index: usize,
@@ -181,110 +200,123 @@ pub fn render(
     let page = pages
         .get(page_index)
         .ok_or(sealwax_core::Error::InvalidArgument { what: "page index" })?;
-    let (width, height) = page.render_dimensions();
-    let turns = options.quarter_turns.rem_euclid(4);
-    let (width, height) = if turns % 2 == 1 {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    let too_large = sealwax_core::Error::LimitExceeded {
-        what: "max_render_pixels",
-    };
-    let pixels = |points: f32| -> f64 {
-        (f64::from(points) * scale - PIXEL_TOLERANCE)
-            .ceil()
-            .max(1.0)
-    };
-    let (page_columns, page_rows) = (pixels(width), pixels(height));
-    let (left, top, columns, rows) = match options.clip {
-        Some(clip) => {
-            let within = clip.width > 0
-                && clip.height > 0
-                && f64::from(clip.x) + f64::from(clip.width) <= page_columns
-                && f64::from(clip.y) + f64::from(clip.height) <= page_rows;
-            if !within {
-                return Err(sealwax_core::Error::InvalidArgument { what: "clip" }.into());
-            }
-            (
-                f64::from(clip.x),
-                f64::from(clip.y),
-                f64::from(clip.width),
-                f64::from(clip.height),
-            )
-        }
-        None => (0.0, 0.0, page_columns, page_rows),
-    };
-    let side = |pixels: f64| -> Option<u16> {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        (pixels <= f64::from(u16::MAX)).then_some(pixels as u16)
-    };
-    let (Some(columns), Some(rows)) = (side(columns), side(rows)) else {
-        return Err(too_large.into());
-    };
-    if u64::from(columns) * u64::from(rows) > doc.limits().max_render_pixels {
-        return Err(too_large.into());
-    }
+    let frame = Frame::new(page.render_dimensions(), options, doc.limits())?;
     if cancelled() {
         return Ok(None);
     }
-    // The page as shown, then turned in its own points: the quarter turns a `/Rotate` adds.
-    let (w, h) = (f64::from(width), f64::from(height));
-    let turned = match turns {
-        1 => Affine::new([0.0, 1.0, -1.0, 0.0, w, 0.0]),
-        2 => Affine::new([-1.0, 0.0, 0.0, -1.0, w, h]),
-        3 => Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, h]),
-        _ => Affine::IDENTITY,
-    };
     // The page as hayro read it for the cache kept: the same document, so the same page.
-    let drawn = cache::draw(
-        doc,
-        u64::from(columns) * u64::from(rows),
-        |pdf, cache| -> Option<Pixmap> {
-            let pages = pdf.pages();
-            let page = pages.get(page_index)?;
-            let mut context = RenderContext::new(columns, rows);
-            // A clip moves the page by whole pixels: each pixel's coverage stays what it is in
-            // the whole page's image.
-            let transform = Affine::translate((-left, -top))
-                * Affine::scale(scale)
-                * turned
-                * page.initial_transform(true).to_kurbo();
-            render_into(
-                page,
-                cache,
-                &InterpreterSettings::default(),
-                &RenderSettings::default(),
-                &mut context,
-                transform,
-            );
-            context.flush();
-            if cancelled() {
-                return None;
-            }
-            let mut pixmap = Pixmap::new(columns, rows);
-            context.render_with(
-                &mut pixmap,
-                &mut Resources::default(),
-                RasterizerSettings {
-                    target_init: TargetInit::Clear(WHITE),
-                    ..RasterizerSettings::default()
-                },
-            );
-            Some(pixmap)
-        },
-    )
+    let drawn = cache::draw(doc, frame.pixels(), |pdf, caches| {
+        match pdf.pages().get(page_index) {
+            Some(page) => frame.draw(page, caches, doc.limits(), cancelled),
+            None => Ok(None),
+        }
+    })
     // A panic of the renderer is an error of this page, not of the process.
-    .map_err(|_| Error::Unrenderable)?;
+    .map_err(|_| Error::Unrenderable)??;
     doc.check_time()?;
-    let Some(pixmap) = drawn else {
-        return Ok(None);
-    };
-    Ok(Some(Raster {
-        width: u32::from(columns),
-        height: u32::from(rows),
+    Ok(drawn.map(|pixmap| Raster {
+        width: u32::from(frame.columns),
+        height: u32::from(frame.rows),
         pixels: opaque_rgba(pixmap.data_as_u8_slice()),
     }))
+}
+
+/// The image a render makes of a page.
+struct Frame {
+    columns: u16,
+    rows: u16,
+    /// From the page as shown, in points, to the image.
+    transform: Affine,
+}
+
+impl Frame {
+    /// The image `options` ask of a page that shows `width` x `height` points.
+    fn new(
+        (width, height): (f32, f32),
+        options: &RenderOptions,
+        limits: &Limits,
+    ) -> sealwax_core::Result<Self> {
+        let turns = options.quarter_turns.rem_euclid(4);
+        let (width, height) = if turns % 2 == 1 {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let (width, height) = (f64::from(width), f64::from(height));
+        let pixels = |points: f64| (points * options.scale - PIXEL_TOLERANCE).ceil().max(1.0);
+        let page = (pixels(width), pixels(height));
+        let (left, top, columns, rows) = match options.clip {
+            Some(clip) => clip.within(page)?,
+            None => (0.0, 0.0, page.0, page.1),
+        };
+        let side = |pixels: f64| -> Option<u16> {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            (pixels <= f64::from(u16::MAX)).then_some(pixels as u16)
+        };
+        // The page as shown, then turned in its own points: the quarter turns a `/Rotate` adds.
+        let turned = match turns {
+            1 => Affine::new([0.0, 1.0, -1.0, 0.0, width, 0.0]),
+            2 => Affine::new([-1.0, 0.0, 0.0, -1.0, width, height]),
+            3 => Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, height]),
+            _ => Affine::IDENTITY,
+        };
+        side(columns)
+            .zip(side(rows))
+            .map(|(columns, rows)| Self {
+                columns,
+                rows,
+                // A clip moves the page by whole pixels: each pixel's coverage stays what it is
+                // in the whole page's image.
+                transform: Affine::translate((-left, -top)) * Affine::scale(options.scale) * turned,
+            })
+            .filter(|frame| frame.pixels() <= limits.max_render_pixels)
+            .ok_or(sealwax_core::Error::LimitExceeded {
+                what: "max_render_pixels",
+            })
+    }
+
+    fn pixels(&self) -> u64 {
+        u64::from(self.columns) * u64::from(self.rows)
+    }
+
+    /// `page` drawn over white; `None` once `cancelled`.
+    fn draw<'a>(
+        &self,
+        page: &'a Page<'a>,
+        caches: &Caches<'a>,
+        limits: &Limits,
+        cancelled: &dyn Fn() -> bool,
+    ) -> sealwax_core::Result<Option<Pixmap>> {
+        let size = (self.columns, self.rows);
+        let transform = self.transform * page.initial_transform(true).to_kurbo();
+        memory::check(page, &caches.meter, transform, size, limits)?;
+        if cancelled() {
+            return Ok(None);
+        }
+        let mut context = RenderContext::new(self.columns, self.rows);
+        render_into(
+            page,
+            &caches.renderer,
+            &InterpreterSettings::default(),
+            &RenderSettings::default(),
+            &mut context,
+            transform,
+        );
+        context.flush();
+        if cancelled() {
+            return Ok(None);
+        }
+        let mut pixmap = Pixmap::new(self.columns, self.rows);
+        context.render_with(
+            &mut pixmap,
+            &mut Resources::default(),
+            RasterizerSettings {
+                target_init: TargetInit::Clear(WHITE),
+                ..RasterizerSettings::default()
+            },
+        );
+        Ok(Some(pixmap))
+    }
 }
 
 /// Page `page_index` (from 0) rendered at `scale` pixels per point, as [`render`] renders it, to
@@ -333,10 +365,10 @@ fn png_rgb(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
 ///
 /// # Errors
 /// As [`Document::open`] for `data` (a password-protected PDF is refused), as
-/// [`Document::check_pages`] (the options' limits), as [`sealwax_annots::flatten`], and
+/// [`Document::check_pages`] (the options' limits), as [`sealwax_annots::flatten`], as [`render`]
+/// for a page past `max_render_pixels`, `max_render_bytes` or `max_page_cost` once rendered, and
 /// [`Error::Unrenderable`], also when the renderer fails on a page. Past the limits' deadline,
 /// [`sealwax_core::Error::Timeout`].
-#[expect(clippy::too_many_lines)]
 pub fn grayscale(data: &[u8], dpi: f32, options: &OpenOptions) -> Result<Vec<u8>> {
     if !(dpi.is_finite() && dpi > 0.0) {
         return Err(sealwax_core::Error::InvalidArgument { what: "dpi" }.into());
@@ -352,91 +384,121 @@ pub fn grayscale(data: &[u8], dpi: f32, options: &OpenOptions) -> Result<Vec<u8>
         return Err(Error::Unrenderable);
     }
     let mut out = Document::empty_with(*doc.limits())?;
-    let cache = RenderCache::new();
+    let caches = Caches::default();
     for (page, page_geometry) in pdf.pages().iter().zip(&geometry) {
         doc.check_time()?;
-        let crop = page_geometry.crop_box;
-        let unit = if page_geometry.user_unit > 0.0 {
-            page_geometry.user_unit
-        } else {
-            1.0
-        };
-        #[allow(clippy::cast_possible_truncation)]
-        let longest = (crop.width().max(crop.height()) * unit) as f32;
-        let page_dpi = if longest > 0.0 {
-            dpi.min(MAX_SIDE_PX * 72.0 / longest)
-        } else {
-            dpi
-        };
-        // The page as shown (rotated), in whole pixels as PDF SDKs size their bitmaps (the integer
-        // part, in double precision); hayro computes in single precision, which loses a column
-        // (612 points at 200 dpi are 1,699.99998 pixels there).
-        let (shown_width, shown_height) = match page_geometry.rotation.degrees() {
-            90 | 270 => (crop.height(), crop.width()),
-            _ => (crop.width(), crop.height()),
-        };
-        let scale = f64::from(page_dpi) * unit / 72.0;
-        let axis = |points: f64| -> f32 {
-            if points.is_nan() || points <= 0.0 {
-                #[allow(clippy::cast_possible_truncation)]
-                return scale as f32;
-            }
-            let pixels = (points * scale + 1e-6).floor().max(1.0);
-            #[allow(clippy::cast_possible_truncation)]
-            let factor = ((pixels + 0.01) / points) as f32;
-            factor
-        };
-        let settings = PixmapSettings {
-            x_scale: axis(shown_width),
-            y_scale: axis(shown_height),
-            ..PixmapSettings::default()
-        };
-        // Use the dimensions of the actual raster allocation, including the renderer's rounding.
-        let (width, height) = page.render_dimensions();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let pixels = u64::from((width * settings.x_scale) as u16)
-            * u64::from((height * settings.y_scale) as u16);
-        if pixels > doc.limits().max_render_pixels {
-            return Err(sealwax_core::Error::LimitExceeded {
-                what: "max_render_pixels",
-            }
-            .into());
-        }
-        // A panic of the renderer is an error of this page, not of the process.
-        let pixmap = catch_unwind(AssertUnwindSafe(|| {
-            render_page(
-                page,
-                &cache,
-                &InterpreterSettings::default(),
-                &RenderSettings::default(),
-                &settings,
-            )
-        }))
-        .map_err(|_| Error::Unrenderable)?;
-        let (width, height) = (pixmap.width(), pixmap.height());
-        let gray = luminance(pixmap.data_as_u8_slice());
-        let image = out.add_object(gray_image(&gray, width, height))?;
-        let size = |pixels: u16| f64::from(pixels) * 72.0 / f64::from(page_dpi);
-        let (page_width, page_height) = (size(width), size(height));
-        let content = format!(
-            "q {} 0 0 {} 0 0 cm /Im0 Do Q",
-            number(page_width),
-            number(page_height)
-        );
-        let contents = out.add_object(flate(Dict::new(), content.as_bytes()))?;
-        let mut xobjects = Dict::new();
-        xobjects.insert("Im0", Object::Ref(image));
-        let mut resources = Dict::new();
-        resources.insert("XObject", xobjects);
-        let mut new_page = Dict::new();
-        new_page.insert("Resources", resources);
-        new_page.insert("Contents", Object::Ref(contents));
-        out.push_page(
-            new_page,
-            Rect::from_corners(0.0, 0.0, page_width, page_height),
-        )?;
+        let (settings, page_dpi) = gray_scale(page_geometry, dpi);
+        let pixmap = draw_gray(page, &caches, &settings, doc.limits())?;
+        push_gray(&mut out, &pixmap, page_dpi)?;
     }
     Ok(out.save(&SaveOptions::default())?)
+}
+
+/// The scale a page is rendered at for `dpi`, and its resolution: lower for a page whose longest
+/// side would pass [`MAX_SIDE_PX`].
+fn gray_scale(page: &PageGeometry, dpi: f32) -> (PixmapSettings, f32) {
+    let crop = page.crop_box;
+    let unit = if page.user_unit > 0.0 {
+        page.user_unit
+    } else {
+        1.0
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let longest = (crop.width().max(crop.height()) * unit) as f32;
+    let page_dpi = if longest > 0.0 {
+        dpi.min(MAX_SIDE_PX * 72.0 / longest)
+    } else {
+        dpi
+    };
+    // The page as shown (rotated), in whole pixels as PDF SDKs size their bitmaps (the integer
+    // part, in double precision); hayro computes in single precision, which loses a column
+    // (612 points at 200 dpi are 1,699.99998 pixels there).
+    let (shown_width, shown_height) = match page.rotation.degrees() {
+        90 | 270 => (crop.height(), crop.width()),
+        _ => (crop.width(), crop.height()),
+    };
+    let scale = f64::from(page_dpi) * unit / 72.0;
+    let axis = |points: f64| -> f32 {
+        if points.is_nan() || points <= 0.0 {
+            #[allow(clippy::cast_possible_truncation)]
+            return scale as f32;
+        }
+        let pixels = (points * scale + 1e-6).floor().max(1.0);
+        #[allow(clippy::cast_possible_truncation)]
+        let factor = ((pixels + 0.01) / points) as f32;
+        factor
+    };
+    let settings = PixmapSettings {
+        x_scale: axis(shown_width),
+        y_scale: axis(shown_height),
+        ..PixmapSettings::default()
+    };
+    (settings, page_dpi)
+}
+
+/// `page` drawn at the scale `settings` say, within `limits`.
+fn draw_gray<'a>(
+    page: &'a Page<'a>,
+    caches: &Caches<'a>,
+    settings: &PixmapSettings,
+    limits: &Limits,
+) -> Result<Pixmap> {
+    // Use the dimensions of the actual raster allocation, including the renderer's rounding.
+    let (width, height) = page.render_dimensions();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let size = (
+        (width * settings.x_scale) as u16,
+        (height * settings.y_scale) as u16,
+    );
+    if u64::from(size.0) * u64::from(size.1) > limits.max_render_pixels {
+        return Err(sealwax_core::Error::LimitExceeded {
+            what: "max_render_pixels",
+        }
+        .into());
+    }
+    let transform =
+        Affine::scale_non_uniform(f64::from(settings.x_scale), f64::from(settings.y_scale))
+            * page.initial_transform(true).to_kurbo();
+    // A panic of the renderer is an error of this page, not of the process.
+    let drawn = catch_unwind(AssertUnwindSafe(|| {
+        memory::check(page, &caches.meter, transform, size, limits)?;
+        Ok::<_, sealwax_core::Error>(render_page(
+            page,
+            &caches.renderer,
+            &InterpreterSettings::default(),
+            &RenderSettings::default(),
+            settings,
+        ))
+    }))
+    .map_err(|_| Error::Unrenderable)?;
+    Ok(drawn?)
+}
+
+/// Add a page that shows `pixmap` in gray, at `dpi`, to `out`.
+fn push_gray(out: &mut Document, pixmap: &Pixmap, dpi: f32) -> Result<()> {
+    let (width, height) = (pixmap.width(), pixmap.height());
+    let gray = luminance(pixmap.data_as_u8_slice());
+    let image = out.add_object(gray_image(&gray, width, height))?;
+    let size = |pixels: u16| f64::from(pixels) * 72.0 / f64::from(dpi);
+    let (page_width, page_height) = (size(width), size(height));
+    let content = format!(
+        "q {} 0 0 {} 0 0 cm /Im0 Do Q",
+        number(page_width),
+        number(page_height)
+    );
+    let contents = out.add_object(flate(Dict::new(), content.as_bytes()))?;
+    let mut xobjects = Dict::new();
+    xobjects.insert("Im0", Object::Ref(image));
+    let mut resources = Dict::new();
+    resources.insert("XObject", xobjects);
+    let mut new_page = Dict::new();
+    new_page.insert("Resources", resources);
+    new_page.insert("Contents", Object::Ref(contents));
+    out.push_page(
+        new_page,
+        Rect::from_corners(0.0, 0.0, page_width, page_height),
+    )?;
+    Ok(())
 }
 
 /// The luminance (ITU-R BT.601) of premultiplied RGBA pixels, over white.

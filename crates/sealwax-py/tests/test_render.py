@@ -3,6 +3,7 @@
 import struct
 import zlib
 
+import pytest
 from conftest import build, stream
 
 import sealwax
@@ -72,6 +73,11 @@ def test_past_the_pixel_bound_the_limit_is_named():
     else:
         raise AssertionError("not refused")
     assert sealwax.Limits(max_render_pixels=7).max_render_pixels == 7
+    document = sealwax.Document.from_bytes(page(), limits=sealwax.Limits(max_render_bytes=1))
+    with pytest.raises(sealwax.PdfLimitError) as refused:
+        document.render_png(0, 1.0)
+    assert refused.value.limit == "max_render_bytes"
+    assert sealwax.Limits().max_render_bytes == 1 << 30
     for scale in (0.0, -1.0, float("nan")):
         try:
             document.render_png(0, scale)

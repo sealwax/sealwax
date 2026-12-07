@@ -61,8 +61,8 @@ impl Document {
     /// each part: render the part the screen shows in one call rather than many small tiles.
     ///
     /// # Errors
-    /// A `PdfError` (a `PdfLimitError` past `maxRenderPixels`), or a `RangeError` (a `clip`
-    /// not within the page's image).
+    /// A `PdfError` (a `PdfLimitError` past `maxRenderPixels`, or `maxRenderBytes` for what
+    /// drawing takes), or a `RangeError` (a `clip` not within the page's image).
     #[wasm_bindgen(js_name = renderPng)]
     pub fn render_png(
         &self,
@@ -92,7 +92,8 @@ impl Document {
     /// leaves the screen is cancelled the same way.
     ///
     /// # Errors
-    /// A `PdfError` (a `PdfLimitError` past `maxRenderPixels`), or a `RangeError`.
+    /// A `PdfError` (a `PdfLimitError` past `maxRenderPixels` or `maxRenderBytes`), or a
+    /// `RangeError`.
     #[wasm_bindgen(js_name = renderRgba, unchecked_return_type = "RenderedPage | null")]
     pub fn render_rgba(
         &self,

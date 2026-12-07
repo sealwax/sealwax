@@ -33,7 +33,9 @@ impl Document {
     /// `scale`, rounded up as PyMuPDF and PDFium size their images. A document modified since it
     /// was opened (a field filled) is rendered as it stands, saved and read again once until it
     /// changes again. Past `Limits.max_render_pixels` (or a side of 65,535 pixels),
-    /// `PdfLimitError` with `limit` "max_render_pixels"; past the deadline, `PdfTimeoutError`;
+    /// `PdfLimitError` with `limit` "max_render_pixels"; when drawing the page so would take more
+    /// than `Limits.max_render_bytes`, with "max_render_bytes"; past the deadline,
+    /// `PdfTimeoutError`;
     /// `ValueError` for a scale that is not a positive number, a page the document does not
     /// have, or a `clip` not within the page's image. `clip`, `(x, y, width, height)` in pixels
     /// of the whole page's image (from its top-left corner), renders that part alone, its pixels
