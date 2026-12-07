@@ -19,6 +19,12 @@ All notable changes to sealwax are recorded here. The format follows
   read it.
 - `SignatureField::widgets` (Rust): the kids of a signature field that are widgets, the ones
   `remove_signatures` and `clear_template` take out with its signature.
+- `Limits::max_render_bytes` (`max_render_bytes` in Python, `maxRenderBytes` in WebAssembly;
+  1 GiB by default): what the renderer may hold to draw a page, besides its image. It keeps the
+  pixels of every image and pattern a page draws until the page is done; they are now added up
+  before anything is drawn, and a page past the bound is refused (`LimitExceeded`) by `render`,
+  `render_png` and `grayscale`. A page refused can be drawn at a lower scale, or with a higher
+  bound.
 
 ### Changed
 
@@ -41,6 +47,8 @@ All notable changes to sealwax are recorded here. The format follows
   field it is, not as a widget: the fields under it are counted by `metadata()` and the census,
   listed by `signature_fields`, verified, and kept out of a name already taken. They were left
   out before.
+- Rendering counts each copy of a pattern's cell it draws towards `max_page_cost`, as the bound
+  says; it counted the cell once.
 - `sealwax-compose` and `sealwax-convert` are published with their licence files.
 
 ## [0.12.0] - 2026-12-05

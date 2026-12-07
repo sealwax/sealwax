@@ -250,6 +250,7 @@ class Limits:
         min_dash_period: float | None = None,
         max_annotations: int | None = None,
         max_render_pixels: int | None = None,
+        max_render_bytes: int | None = None,
         max_unpacked_bytes: int | None = None,
     ) -> None: ...
     @staticmethod
@@ -276,6 +277,8 @@ class Limits:
     def max_annotations(self) -> int: ...
     @property
     def max_render_pixels(self) -> int: ...
+    @property
+    def max_render_bytes(self) -> int: ...
     @property
     def max_unpacked_bytes(self) -> int: ...
 

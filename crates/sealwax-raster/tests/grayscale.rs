@@ -2,8 +2,8 @@
 
 use std::io::Read as _;
 
-use sealwax_core::{Document, Object, OpenOptions};
-use sealwax_raster::{DEFAULT_DPI, MAX_SIDE_PX, grayscale};
+use sealwax_core::{Document, Error as PdfError, Limits, Object, OpenOptions};
+use sealwax_raster::{DEFAULT_DPI, Error, MAX_SIDE_PX, grayscale};
 
 /// Pages of the given sizes (points), each filled in red on its left half, the second rotated
 /// a quarter, with a square annotation (blue) on the first.
@@ -141,4 +141,20 @@ fn a_large_page_is_rendered_at_a_lower_resolution() {
     #[allow(clippy::cast_precision_loss)]
     let longest = (*iw).max(*ih) as f32;
     assert!(longest <= MAX_SIDE_PX + 1.0, "{longest}");
+}
+
+#[test]
+fn what_drawing_a_page_takes_is_bounded() {
+    let mut limits = Limits::default();
+    limits.max_render_bytes = 100;
+    assert!(matches!(
+        grayscale(
+            &pdf(&[(100, 100)]),
+            72.0,
+            &OpenOptions::default().limits(limits)
+        ),
+        Err(Error::Pdf(PdfError::LimitExceeded {
+            what: "max_render_bytes"
+        }))
+    ));
 }

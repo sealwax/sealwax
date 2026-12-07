@@ -148,6 +148,12 @@ test("failures are the package's own errors, without a document's content", () =
     return true;
   });
   assert.throws(() => Document.fromBytes(busy, { limits: { maxOperators: -1 } }), RangeError);
+  const small = Document.fromBytes(form(), { limits: { maxRenderBytes: 1 } });
+  assert.throws(() => small.renderPng(0, 1), (error) => {
+    assert.ok(error instanceof PdfLimitError);
+    assert.equal(error.limit, "max_render_bytes");
+    return true;
+  });
 });
 
 test("the deadline holds without the clock panicking", async () => {

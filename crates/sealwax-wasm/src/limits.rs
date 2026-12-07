@@ -35,7 +35,7 @@ pub(crate) fn limits(value: Option<JsValue>) -> Result<Limits, JsValue> {
     } else {
         Limits::default()
     };
-    let fields: [(&str, &mut u64); 9] = [
+    let fields: [(&str, &mut u64); 10] = [
         ("maxOperators", &mut limits.max_operators),
         ("maxShownBytes", &mut limits.max_shown_bytes),
         ("maxPageCost", &mut limits.max_page_cost),
@@ -45,6 +45,7 @@ pub(crate) fn limits(value: Option<JsValue>) -> Result<Limits, JsValue> {
         ("maxStreamBytes", &mut limits.max_stream_bytes),
         ("maxAnnotations", &mut limits.max_annotations),
         ("maxRenderPixels", &mut limits.max_render_pixels),
+        ("maxRenderBytes", &mut limits.max_render_bytes),
     ];
     for (key, field) in fields {
         if let Some(number) = bound(&value, key)? {

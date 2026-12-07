@@ -13,11 +13,18 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use hayro::RenderCache;
+use hayro::hayro_interpret::InterpreterCache;
 use hayro::hayro_syntax::Pdf;
 use sealwax_core::Document;
 use self_cell::self_cell;
 
-type Drawn<'a> = RenderCache<'a>;
+/// What is kept of a document's fonts and colours, for the renderer and for the
+/// [meter](crate::memory) that reads a page before it: the renderer does not share its own.
+#[derive(Default)]
+pub(crate) struct Caches<'a> {
+    pub(crate) renderer: RenderCache<'a>,
+    pub(crate) meter: InterpreterCache<'a>,
+}
 
 self_cell!(
     /// A document, and the renderer's cache of what was drawn from it.
@@ -25,7 +32,7 @@ self_cell!(
         owner: Arc<Pdf>,
 
         #[not_covariant]
-        dependent: Drawn,
+        dependent: Caches,
     }
 );
 
@@ -50,7 +57,7 @@ thread_local! {
 pub(crate) fn draw<R>(
     doc: &Document,
     pixels: u64,
-    draw: impl for<'a> FnOnce(&'a Pdf, &RenderCache<'a>) -> R,
+    draw: impl for<'a> FnOnce(&'a Pdf, &Caches<'a>) -> R,
 ) -> Result<R, Box<dyn Any + Send>> {
     let pdf = doc.hayro_shared();
     KEPT.with(|slot| match slot.try_borrow_mut() {
@@ -62,12 +69,12 @@ pub(crate) fn draw<R>(
                 // The cache kept before goes first: two never live at once.
                 *slot = None;
                 *slot = Some(Slot {
-                    kept: Kept::new(pdf, |_| RenderCache::new()),
+                    kept: Kept::new(pdf, |_| Caches::default()),
                     drawn: 0,
                 });
             }
             let Some(kept) = slot.as_mut() else {
-                return catch_unwind(AssertUnwindSafe(|| draw(doc.hayro(), &RenderCache::new())));
+                return catch_unwind(AssertUnwindSafe(|| draw(doc.hayro(), &Caches::default())));
             };
             kept.drawn = kept.drawn.saturating_add(pixels);
             let drawn = catch_unwind(AssertUnwindSafe(|| {
@@ -79,7 +86,7 @@ pub(crate) fn draw<R>(
             }
             drawn
         }
-        Err(_) => catch_unwind(AssertUnwindSafe(|| draw(doc.hayro(), &RenderCache::new()))),
+        Err(_) => catch_unwind(AssertUnwindSafe(|| draw(doc.hayro(), &Caches::default()))),
     })
 }
 
