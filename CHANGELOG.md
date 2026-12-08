@@ -8,15 +8,15 @@ All notable changes to sealwax are recorded here. The format follows
 
 ### Fixed
 
-- `rebuilt_for_redaction` left redacted content in the file when the resources of a page still
-  named it: those of another page sharing them, as pages often do, or a second name of the same
-  form or image. Nothing drew it, and it could be taken out of the file. The forms, images and
-  tiling patterns no page draws now stay behind, alternate images included. So do the private data
-  of applications (`/PieceInfo`), the metadata, the attached files (`/AF`, `/MCAF`), `/OPI` and
-  `/Ref` of what the pages draw: only those of the page did, and a form could keep its text as it
-  was in its own. Copies made before are worth making again. What still comes along is all that the resources
-  name when a content cannot be decoded, the images of the glyphs of a Type 3 font still in use, the
-  files attached to annotations left visible, and the rest of the property lists, whose
+- `rebuilt_for_redaction` left redacted content in the file when the resources of a page still named
+  it: those of another page sharing them, as pages often do, or a second name of the same form or
+  image. Nothing drew it, and it could be taken out of the file. The forms, images and tiling
+  patterns no page draws now stay behind, alternate images included. So do the private data of
+  applications (`/PieceInfo`), the metadata, the attached files (`/AF`, `/MCAF`), `/OPI` and `/Ref`
+  of what the pages draw: only those of the page did, and a form could keep its text as it was in
+  its own. Copies made before are worth making again. What still comes along is all that the
+  resources name when a content cannot be decoded, the images of the glyphs of a Type 3 font still
+  in use, the files attached to annotations left visible, and the rest of the property lists, whose
   `/ActualText` and `/Alt` are text.
 - Small files that made hayro run for minutes, whatever the deadline, or abort the process, are
   refused (`LimitExceeded`): images written in the content whose end takes too long to find
