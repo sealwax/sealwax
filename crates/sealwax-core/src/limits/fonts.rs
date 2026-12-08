@@ -3,38 +3,26 @@
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 use hayro_syntax::page::Resources;
 
+use super::text::is_type3;
 use super::walker::{resource_key, start_of};
 use super::{Walker, exceeded};
 use crate::error::Result;
 
 impl<'a> Walker<'a> {
-    /// What drawing one glyph of the font graphics state `state` sets costs past the glyph
-    /// itself, if it sets one.
-    pub(super) fn state_font(
-        &mut self,
-        state: &Dict<'a>,
-        resources: &Resources<'a>,
-    ) -> Result<Option<u64>> {
-        let set = state.get::<Array<'a>>(b"Font");
-        match set.and_then(|set| set.iter::<Object<'a>>().next()) {
-            Some(Object::Dict(font)) => self.font(&font, resources).map(Some),
-            _ => Ok(None),
-        }
-    }
-
     /// What drawing one glyph of `font` costs past the glyph itself, after checking what the
     /// interpreter would build from it.
     pub(super) fn font(&mut self, font: &Dict<'a>, resources: &Resources<'a>) -> Result<u64> {
-        let subtype = font.get::<Name<'a>>(b"Subtype");
-        let inherits =
-            subtype.as_deref() == Some(b"Type3") && font.get::<Dict<'a>>(b"Resources").is_none();
+        let inherits = is_type3(font) && font.get::<Dict<'a>>(b"Resources").is_none();
         let key = (
             start_of(font.data()),
             inherits.then(|| resource_key(resources)),
+            None,
         );
-        if let Some(cost) = self.fonts.get(&key) {
-            return Ok(*cost);
+        if let Some(cost) = self.fonts.get(&key).copied() {
+            self.record_needs(&key, resources)?;
+            return Ok(cost);
         }
+        self.start_needs();
         self.streams_under(
             font,
             &[
@@ -44,7 +32,7 @@ impl<'a> Walker<'a> {
                 b"FontDescriptor",
             ],
         )?;
-        let cost = match subtype.as_deref() {
+        let cost = match font.get::<Name<'a>>(b"Subtype").as_deref() {
             Some(b"Type0") => {
                 let descendants = font.get::<Array<'a>>(b"DescendantFonts");
                 if let Some(descendant) = descendants.and_then(|d| d.iter::<Dict<'a>>().next()) {
@@ -63,9 +51,8 @@ impl<'a> Walker<'a> {
                     for key in procedures.keys() {
                         self.tick()?;
                         if let Some(procedure) = procedures.get::<Stream<'a>>(key.as_ref()) {
-                            most = most.max(
-                                self.form(&procedure, Some(own.as_ref().unwrap_or(resources)))?,
-                            );
+                            let resources = own.as_ref().unwrap_or(resources);
+                            most = most.max(self.form(&procedure, resources, None)?);
                         }
                     }
                 }
@@ -74,6 +61,8 @@ impl<'a> Walker<'a> {
             _ => 0,
         };
         self.fonts.insert(key, cost);
+        self.end_needs(key);
+        self.record_needs(&key, resources)?;
         Ok(cost)
     }
 
@@ -102,4 +91,10 @@ impl<'a> Walker<'a> {
         }
         Ok(())
     }
+}
+
+/// The font graphics state `state` sets, if it sets one.
+pub(super) fn state_font<'a>(state: &Dict<'a>) -> Option<Dict<'a>> {
+    let set = state.get::<Array<'a>>(b"Font")?;
+    set.iter::<Object<'a>>().next()?.into_dict()
 }

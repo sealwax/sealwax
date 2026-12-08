@@ -1,9 +1,12 @@
 //! What images, shadings, patterns and graphics states make the interpreter read and draw.
 
+use hayro_syntax::content::Instruction;
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 use hayro_syntax::page::Resources;
 
 use super::streams::side;
+use super::walker::reading;
+use super::work::as_u64;
 use super::{Walker, exceeded};
 use crate::error::Result;
 
@@ -29,6 +32,7 @@ impl<'a> Walker<'a> {
         &mut self,
         xobject: &Stream<'a>,
         resources: &Resources<'a>,
+        font: Option<&Dict<'a>>,
     ) -> Result<u64> {
         match xobject.dict().get::<Name<'a>>(b"Subtype").as_deref() {
             Some(b"Image") => {
@@ -37,7 +41,7 @@ impl<'a> Walker<'a> {
                 self.streams_under(xobject.dict(), &spaces)?;
                 for key in spaces {
                     let space = xobject.dict().get::<Name<'a>>(key);
-                    self.named_space(space.as_deref(), resources)?;
+                    self.named_space(space.as_ref(), resources)?;
                 }
                 for key in [&b"SMask"[..], b"Mask"] {
                     if let Some(mask) = xobject.dict().get::<Stream<'a>>(key) {
@@ -47,9 +51,30 @@ impl<'a> Walker<'a> {
                 }
                 Ok(1)
             }
-            Some(b"Form") => self.form(xobject, Some(resources)),
-            _ => Ok(0),
+            Some(b"Form") => self.form(xobject, resources, font),
+            _ => {
+                // Another reader may draw it.
+                self.record(xobject);
+                Ok(0)
+            }
         }
+    }
+
+    /// The images `instruction`, a `BI`, has.
+    pub(super) fn written_images(
+        &mut self,
+        instruction: &Instruction<'_, '_>,
+        resources: &Resources<'a>,
+    ) -> Result<u64> {
+        for operand in instruction.operands() {
+            if let Object::Stream(image) = operand {
+                self.image(image)?;
+                let space = image.dict().get::<Name<'_>>(b"CS");
+                let space = space.or_else(|| image.dict().get(b"ColorSpace"));
+                self.named_space(space.as_ref(), resources)?;
+            }
+        }
+        Ok(0)
     }
 
     /// An image: its pixels, then what its data decodes to, up to eight bytes a pixel.
@@ -75,19 +100,21 @@ impl<'a> Walker<'a> {
             Object::Stream(mesh) => mesh.dict(),
             _ => return Ok(1),
         };
-        self.streams_under(dict, &[b"ColorSpace", b"CS", b"Function"])?;
+        let read = self.streams_under(dict, &[b"ColorSpace", b"CS", b"Function"])?;
         let Object::Stream(mesh) = shading else {
-            return Ok(1);
+            return Ok(reading(read).saturating_add(1));
         };
         self.stream(mesh, self.limits.max_stream_bytes)?;
+        let mut bytes = 0;
         if let Ok(data) = mesh.decoded_data() {
-            let bytes = u64::try_from(data.len()).unwrap_or(u64::MAX);
+            bytes = as_u64(data.len());
+            self.read(data.len())?;
             self.peaks.mesh_bytes = self.peaks.mesh_bytes.max(bytes);
             if bytes > self.limits.max_mesh_bytes {
                 return Err(exceeded("max_mesh_bytes"));
             }
         }
-        Ok(1)
+        Ok(reading(read.saturating_add(bytes)).saturating_add(1))
     }
 
     pub(super) fn pattern(
@@ -96,7 +123,7 @@ impl<'a> Walker<'a> {
         resources: &Resources<'a>,
     ) -> Result<u64> {
         match pattern {
-            Object::Stream(tiling) => self.form(tiling, Some(resources)),
+            Object::Stream(tiling) => self.form(tiling, resources, None),
             Object::Dict(shading_pattern) => match shading_pattern.get::<Object<'a>>(b"Shading") {
                 Some(shading) => self.shading(&shading),
                 None => Ok(0),
@@ -114,14 +141,15 @@ impl<'a> Walker<'a> {
         if let Some(Object::Array(dashes)) = dashes.and_then(|d| d.iter::<Object<'a>>().next()) {
             self.dashes(&dashes)?;
         }
-        self.streams_under(state, &[b"TR", b"TR2"])?;
-        let Some(mask) = state.get::<Dict<'a>>(b"SMask") else {
-            return Ok(0);
-        };
-        self.streams_under(&mask, &[b"TR"])?;
-        match mask.get::<Stream<'a>>(b"G") {
-            Some(group) => self.form(&group, Some(resources)),
-            None => Ok(0),
+        // The functions are made again each time.
+        let mut read = self.streams_under(state, &[b"TR", b"TR2"])?;
+        let mut drawn = 0;
+        if let Some(mask) = state.get::<Dict<'a>>(b"SMask") {
+            read = read.saturating_add(self.streams_under(&mask, &[b"TR"])?);
+            if let Some(group) = mask.get::<Stream<'a>>(b"G") {
+                drawn = self.form(&group, resources, None)?;
+            }
         }
+        Ok(reading(read).saturating_add(drawn))
     }
 }

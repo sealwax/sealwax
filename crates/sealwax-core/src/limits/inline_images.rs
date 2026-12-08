@@ -15,12 +15,14 @@ use hayro_syntax::object::{Name, Object};
 use hayro_syntax::reader::{Reader, ReaderExt};
 use memchr::memmem;
 
-use super::exceeded;
 use super::work::read_in_vain;
+use super::{Limits, exceeded};
 use crate::error::Result;
 
 /// The most the search may cost for one content, about a byte read for each: a third of a second.
 const MAX_COST: u64 = 1 << 26;
+/// What is spent between two looks at the clock.
+const CLOCK_EVERY: u64 = 1 << 20;
 /// How deep the search may nest.
 const MAX_DEPTH: u32 = 64;
 /// What going from one `EI` or `BI` to the next costs.
@@ -34,19 +36,19 @@ const MAX_OPERANDS: usize = 33;
 
 /// Check that hayro finds the end of the images written in `data` within bounds, and tell what it
 /// spends each time.
-pub(super) fn check(data: &[u8]) -> Result<u64> {
+pub(super) fn check(data: &[u8], limits: &Limits) -> Result<u64> {
     if ![&b"BI"[..], b"#42", b"#49"]
         .iter()
         .any(|written| memmem::find(data, written).is_some())
     {
         return Ok(0);
     }
-    images_of(data).map(|(_, spent)| spent.cost)
+    images_of(data, limits).map(|(_, spent)| spent.cost)
 }
 
 /// Where the images written in `data` end, and what finding it takes.
-fn images_of(data: &[u8]) -> Result<(Vec<usize>, Spent)> {
-    let mut search = Search::new(data);
+fn images_of(data: &[u8], limits: &Limits) -> Result<(Vec<usize>, Spent)> {
+    let mut search = Search::new(data, limits);
     let mut spent = Spent::default();
     let mut ends = Vec::new();
     while let Some((at, kept)) = search.next_image(ends.last().copied().unwrap_or(0)) {
@@ -101,10 +103,13 @@ struct Search<'d> {
     contents: HashMap<usize, Outcome<bool>>,
     /// What was spent here.
     spent: Spent,
+    limits: &'d Limits,
+    /// What was spent when the clock is looked at next.
+    next_look: u64,
 }
 
 impl<'d> Search<'d> {
-    fn new(data: &'d [u8]) -> Self {
+    fn new(data: &'d [u8], limits: &'d Limits) -> Self {
         let mut plain = data.to_vec();
         for at in memmem::find_iter(data, b"BI") {
             plain[at + 1] = 1;
@@ -120,6 +125,8 @@ impl<'d> Search<'d> {
             ends: HashMap::new(),
             contents: HashMap::new(),
             spent: Spent::default(),
+            limits,
+            next_look: 0,
         }
     }
 
@@ -333,6 +340,10 @@ impl<'d> Search<'d> {
     fn spend(&mut self, spent: &mut Spent, bytes: usize) -> Result<()> {
         let cost = u64::try_from(bytes).unwrap_or(u64::MAX);
         spent.read(cost)?;
+        if self.spent.cost >= self.next_look {
+            self.next_look = self.spent.cost.saturating_add(CLOCK_EVERY);
+            self.limits.check_time()?;
+        }
         self.spent.read(cost)
     }
 }
@@ -518,7 +529,7 @@ mod tests {
                 .flat_map(|_| PARTS[next(PARTS.len())])
                 .copied()
                 .collect();
-            let (found, _) = images_of(&data).unwrap();
+            let (found, _) = images_of(&data, &Limits::default()).unwrap();
             let found: Vec<usize> = found
                 .into_iter()
                 .map(|end| data[..end].len() - blanks_before(&data[..end]))
@@ -538,27 +549,34 @@ mod tests {
     fn images_whose_end_takes_too_long_to_find_are_refused() {
         // The time doubles with each image.
         let doubling = b"BI /W 1 /H 1 ID a EI EI ";
-        assert!(check(&doubling.repeat(10)).is_ok());
-        assert!(check(&doubling.repeat(40)).is_err());
-        assert!(check(&doubling.repeat(100_000)).is_err());
+        assert!(check(&doubling.repeat(10), &Limits::default()).is_ok());
+        assert!(check(&doubling.repeat(40), &Limits::default()).is_err());
+        assert!(check(&doubling.repeat(100_000), &Limits::default()).is_err());
         // One call in the other for each image.
         let mut nested = b"q BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q %EI\n".repeat(12_000);
         nested.extend_from_slice(b"(x) Tj");
-        assert!(check(&nested).is_err());
+        assert!(check(&nested, &Limits::default()).is_err());
         // Each end looked for through all those that follow.
         let mut each = b"BI /W 1 /H 1 ID ".to_vec();
         each.extend(b"EI ".repeat(40_000));
         each.extend_from_slice(b"\x80 EI Q");
-        assert!(check(&each).is_err());
+        assert!(check(&each, &Limits::default()).is_err());
     }
 
     /// Thousands of images, as maps and scanned pages have them.
     #[test]
+    fn a_deadline_passed_ends_the_search() {
+        let limits = Limits::default().timeout(std::time::Duration::ZERO);
+        let passed = check(b"BI /W 1 /H 1 ID a EI ", &limits);
+        assert!(matches!(passed, Err(crate::Error::Timeout)));
+    }
+
+    #[test]
     fn many_images_are_no_trouble() {
         let mut data =
             b"q 1 0 0 1 0 0 cm BI /W 2 /H 2 /BPC 8 /CS /G ID \x80EI\x81 EI Q\n".repeat(20_000);
-        assert!(check(&data).is_ok());
+        assert!(check(&data, &Limits::default()).is_ok());
         data = b"BI /W 1 /H 1 ID a EI BT (THEIR) Tj ET\n".repeat(20_000);
-        assert!(check(&data).is_ok());
+        assert!(check(&data, &Limits::default()).is_ok());
     }
 }

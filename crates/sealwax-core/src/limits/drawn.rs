@@ -1,12 +1,15 @@
 //! What the pages draw, kept as [`Walker`] walks them: a copy of the pages alone leaves the rest
 //! behind. What hayro does not read and another reader may draw counts as drawn.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use hayro_syntax::object::{Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::{Page, Resources};
 
-use super::walker::{resource_key, start_of};
+use super::fonts::state_font;
+use super::named::{Kind, written};
+use super::walker::{CostKey, resource_key, start_of};
 use super::{Limits, Walker};
 use crate::error::Result;
 
@@ -35,7 +38,11 @@ impl<'a> Walker<'a> {
             return Ok(());
         }
         for name in names(unread) {
-            self.record_name(&name, resources)?;
+            for kind in DRAWN {
+                if !self.record_name(kind, &name, resources)? {
+                    self.need(kind, &name);
+                }
+            }
         }
         Ok(())
     }
@@ -45,15 +52,52 @@ impl<'a> Walker<'a> {
         if self.drawn.is_none() || !self.unread.whole.insert(resource_key(resources)) {
             return Ok(());
         }
-        for named in [
-            &resources.x_objects,
-            &resources.patterns,
-            &resources.ext_g_states,
-            &resources.fonts,
-        ] {
-            for name in named.keys() {
-                self.record_name(&name, resources)?;
+        for kind in DRAWN {
+            for name in kind.of(resources).keys() {
+                self.record_name(kind, &name, resources)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Keep that the form or the font being walked names what its resources do not have: other
+    /// readers then look for it in those of what draws it.
+    pub(super) fn need(&mut self, kind: Kind, name: &Name<'_>) {
+        if self.drawn.is_some()
+            && DRAWN.contains(&kind)
+            && let Some(needs) = self.unread.walked.last_mut()
+            && needs.len() < MAX_NEEDS
+        {
+            needs.insert((kind, name.to_vec()));
+        }
+    }
+
+    /// Start to keep what a form or a font needs.
+    pub(super) fn start_needs(&mut self) {
+        if self.drawn.is_some() {
+            self.unread.walked.push(HashSet::new());
+        }
+    }
+
+    /// Keep what `key`, now walked, needs.
+    pub(super) fn end_needs(&mut self, key: CostKey) {
+        if let Some(needs) = self.unread.walked.pop()
+            && !needs.is_empty()
+        {
+            self.unread.needs.insert(key, Rc::new(needs));
+        }
+    }
+
+    /// Record what `key` needs in `resources`, those of what draws it, which may itself be drawn
+    /// with others.
+    pub(super) fn record_needs(&mut self, key: &CostKey, resources: &Resources<'a>) -> Result<()> {
+        let Some(needs) = self.unread.needs.get(key).cloned() else {
+            return Ok(());
+        };
+        for (kind, name) in needs.iter() {
+            let name = Name::new_unescaped(name);
+            self.record_name(*kind, &name, resources)?;
+            self.need(*kind, &name);
         }
         Ok(())
     }
@@ -77,43 +121,43 @@ impl<'a> Walker<'a> {
     }
 
     /// Record what `annotation` shows under the pointer, or once its redaction is applied.
-    pub(super) fn record_other_appearances(&mut self, annotation: &Dict<'a>) -> Result<()> {
+    pub(super) fn record_other_appearances(
+        &mut self,
+        annotation: &Dict<'a>,
+        resources: &Resources<'a>,
+    ) -> Result<()> {
         if self.drawn.is_none() {
             return Ok(());
         }
         if let Some(appearances) = annotation.get::<Dict<'a>>(b"AP") {
-            self.appearances(&appearances, b"R")?;
-            self.appearances(&appearances, b"D")?;
+            self.appearances(&appearances, b"R", resources)?;
+            self.appearances(&appearances, b"D", resources)?;
         }
-        self.appearances(annotation, b"RO")?;
+        self.appearances(annotation, b"RO", resources)?;
         Ok(())
     }
 
-    /// Keep what `name` is in `resources`, to walk it once what names it is walked: what is unread
-    /// may name all there is, which would nest as deep.
-    fn record_name(&mut self, name: &Name<'_>, resources: &Resources<'a>) -> Result<()> {
+    /// Keep what `name` is in `resources`, if it is there, to walk it once what names it is walked:
+    /// what is unread may name all there is, which would nest as deep.
+    fn record_name(
+        &mut self,
+        kind: Kind,
+        name: &Name<'_>,
+        resources: &Resources<'a>,
+    ) -> Result<bool> {
         self.tick()?;
-        let named = [
-            (Kind::XObject, &resources.x_objects),
-            (Kind::Pattern, &resources.patterns),
-            (Kind::State, &resources.ext_g_states),
-            (Kind::Font, &resources.fonts),
-        ];
-        for (kind, named) in named {
-            let Some(object) = named.get::<Object<'a>>(name) else {
-                continue;
-            };
-            let start = match &object {
-                Object::Stream(stream) => start_of(stream.dict().data()),
-                Object::Dict(dict) => start_of(dict.data()),
-                _ => continue,
-            };
-            let key = (kind, start, resource_key(resources));
-            if self.unread.known.insert(key) {
-                self.unread.pending.push((kind, object, resources.clone()));
-            }
+        let Some(object) = kind.of(resources).get::<Object<'a>>(name) else {
+            return Ok(false);
+        };
+        if let Some(written) = written(&object)
+            && self
+                .unread
+                .known
+                .insert((kind, start_of(written), resource_key(resources)))
+        {
+            self.unread.pending.push((kind, object, resources.clone()));
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Walk what [`Walker::record_name`] kept.
@@ -121,14 +165,16 @@ impl<'a> Walker<'a> {
         while let Some((kind, object, resources)) = self.unread.pending.pop() {
             match (kind, object) {
                 (Kind::XObject, Object::Stream(xobject)) => {
-                    self.xobject(&xobject, &resources)?;
+                    self.xobject(&xobject, &resources, None)?;
                 }
                 (Kind::Pattern, pattern) => {
                     self.pattern(&pattern, &resources)?;
                 }
                 // The soft mask of a state and the glyphs of a font are forms.
                 (Kind::State, Object::Dict(state)) => {
-                    self.state_font(&state, &resources)?;
+                    if let Some(font) = state_font(&state) {
+                        self.font(&font, &resources)?;
+                    }
                     self.graphics_state(&state, &resources)?;
                 }
                 (Kind::Font, Object::Dict(font)) => {
@@ -141,16 +187,15 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// What a name is looked for as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Kind {
-    XObject,
-    Pattern,
-    State,
-    Font,
-}
+/// What leads to a form, an image or a tiling pattern.
+const DRAWN: [Kind; 4] = [Kind::XObject, Kind::Pattern, Kind::State, Kind::Font];
+/// The most names a form or a font is known to need.
+const MAX_NEEDS: usize = 1024;
 
-/// What contents hayro does not read to their end may draw.
+/// What a form or a font names that its resources do not have.
+type Needs = HashSet<(Kind, Vec<u8>)>;
+
+/// What hayro does not draw, and another reader may.
 #[derive(Default)]
 pub(super) struct Unread<'a> {
     pending: Vec<(Kind, Object<'a>, Resources<'a>)>,
@@ -158,6 +203,10 @@ pub(super) struct Unread<'a> {
     known: HashSet<(Kind, usize, [usize; 7])>,
     /// The resources kept whole.
     whole: HashSet<[usize; 7]>,
+    /// What the forms and fonts being walked need, each in the one before.
+    walked: Vec<Needs>,
+    /// What those walked need, when it is something.
+    needs: HashMap<CostKey, Rc<Needs>>,
 }
 
 /// The names written in `data`, whatever they are there for.

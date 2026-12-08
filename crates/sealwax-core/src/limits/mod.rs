@@ -18,12 +18,14 @@ mod cross_reference;
 mod drawn;
 mod fonts;
 mod inline_images;
+mod named;
 mod operands;
 mod painted;
 mod reached;
 mod repair;
 mod streams;
 mod structure;
+mod text;
 mod walker;
 mod work;
 
@@ -34,8 +36,8 @@ pub(crate) use walker::Walker;
 /// documents need, and far below what exhausts a worker: measured on 4,124 documents (dev and
 /// public corpora, 16/11/2026), a content stream had at most 430,000 operators, a page cost at
 /// most 480,000, a text operator showed at most 65,538 bytes, an image had at most 212 million
-/// pixels and a mesh shading 72 KB. What reading costs, counted since, adds a tenth to the largest
-/// page cost.
+/// pixels and a mesh shading 72 KB. With what reading costs, counted since, a page of the public
+/// ones costs at most 1.2 million.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Limits {
@@ -45,7 +47,7 @@ pub struct Limits {
     pub max_shown_bytes: u64,
     /// What drawing one page costs: its operators and the bytes it shows, with those of each
     /// form, tiling pattern, Type 3 glyph and annotation appearance it draws, counted each time it
-    /// draws them. Reading a content counts too, one for 64 bytes.
+    /// draws them. Reading a content, and what it names, counts too, one for 64 bytes.
     pub max_page_cost: u64,
     /// Pixels of one image, as its dictionary declares them, and as its own data do when it is
     /// decoded: a JPEG 2000 or JBIG2 image is decoded to the size they give it.
