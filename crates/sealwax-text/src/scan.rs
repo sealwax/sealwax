@@ -1,6 +1,11 @@
 //! A light reading of content streams: where each operator and its operands lie, so that a
 //! stream can be rewritten around some of them before hayro interprets it.
 
+use std::borrow::Cow;
+
+use hayro_interpret::hayro_syntax::content::UntypedIter;
+use hayro_interpret::hayro_syntax::object::{Array, Object};
+
 /// An operator of a content stream: from its first operand to its end.
 pub(crate) struct Op {
     pub(crate) start: usize,
@@ -35,41 +40,31 @@ fn skip_string(data: &[u8], mut at: usize) -> usize {
     data.len()
 }
 
-/// The end of an inline image whose `BI` ends at `at`: past `EI`, the first one standing alone
-/// after the data.
+/// The end of the inline image whose `BI` is at `at`, past its `EI`: the one hayro takes, `EI` may
+/// come in its data too. The end of `data` when it finds none, and draws nothing more.
 fn inline_image_end(data: &[u8], at: usize) -> usize {
-    let mut cursor = at;
-    while cursor + 1 < data.len() {
-        if data[cursor] == b'I'
-            && data[cursor + 1] == b'D'
-            && cursor > 0
-            && !is_regular(data[cursor - 1])
-            && data.get(cursor + 2).is_none_or(|b| !is_regular(*b))
-        {
-            break;
-        }
-        cursor += 1;
-    }
-    cursor += 3;
-    while cursor + 1 < data.len() {
-        if data[cursor] == b'E'
-            && data[cursor + 1] == b'I'
-            && is_white(data[cursor - 1])
-            && data.get(cursor + 2).is_none_or(|b| is_white(*b))
-        {
-            return cursor + 2;
-        }
-        cursor += 1;
-    }
-    data.len()
+    let mut instructions = UntypedIter::new(&data[at..]);
+    let image = instructions
+        .next()
+        .and_then(|instruction| match instruction.operands().last() {
+            Some(Object::Stream(image)) => Some(image.raw_data()),
+            _ => None,
+        });
+    let Some(Cow::Borrowed(image)) = image else {
+        return data.len();
+    };
+    // Where the image lies in `data`, which it is a part of.
+    let start = (image.as_ptr() as usize).saturating_sub(data.as_ptr() as usize);
+    (start + image.len() + b"EI".len()).min(data.len())
 }
 
 /// The operators of `data`.
 pub(crate) fn operators(data: &[u8]) -> Vec<Op> {
     let mut ops = Vec::new();
     let mut operands: Option<usize> = None;
-    // A word inside an array is an operand, as readers take it: `[(a) 0 Tc (b)] TJ` is one `TJ`.
-    let mut depth = 0usize;
+    // The arrays and dictionaries open, by how each starts. A word inside one is an operand, as
+    // readers take it: `[(a) 0 Tc (b)] TJ` is one `TJ`.
+    let mut open: Vec<u8> = Vec::new();
     let mut at = 0;
     loop {
         while at < data.len() && is_white(data[at]) {
@@ -88,20 +83,26 @@ pub(crate) fn operators(data: &[u8]) -> Vec<Op> {
         let mut operator = false;
         match b {
             b'(' => at = skip_string(data, at),
-            b'<' if data.get(at + 1) == Some(&b'<') => at += 2,
+            b'<' if data.get(at + 1) == Some(&b'<') => {
+                open.push(b);
+                at += 2;
+            }
             b'<' => {
                 at = data[at..]
                     .iter()
                     .position(|c| *c == b'>')
                     .map_or(data.len(), |p| at + p + 1);
             }
-            b'>' if data.get(at + 1) == Some(&b'>') => at += 2,
+            b'>' if data.get(at + 1) == Some(&b'>') => {
+                open.pop_if(|start| *start == b'<');
+                at += 2;
+            }
             b'[' => {
-                depth += 1;
+                open.push(b);
                 at += 1;
             }
             b']' => {
-                depth = depth.saturating_sub(1);
+                open.pop_if(|start| *start == b'[');
                 at += 1;
             }
             b'/' => {
@@ -116,7 +117,7 @@ pub(crate) fn operators(data: &[u8]) -> Vec<Op> {
                     at += 1;
                 }
                 let word = &data[start..at];
-                operator = depth == 0
+                operator = open.is_empty()
                     && !(b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'))
                     && !matches!(word, b"true" | b"false" | b"null");
             }
@@ -126,8 +127,8 @@ pub(crate) fn operators(data: &[u8]) -> Vec<Op> {
             continue;
         }
         let word = start..at;
-        if &data[word.clone()] == b"BI" {
-            at = inline_image_end(data, at);
+        if *unescaped(&data[word.clone()]) == *b"BI" {
+            at = inline_image_end(data, start);
         }
         ops.push(Op {
             start: operands.take().unwrap_or(start),
@@ -279,110 +280,69 @@ pub(crate) enum Operand {
     Other,
 }
 
-/// The operands of `data`, the bytes before an operator.
-#[expect(clippy::too_many_lines)]
-pub(crate) fn operands(data: &[u8]) -> Vec<Operand> {
-    let mut at = 0;
-    let mut stack: Vec<Vec<Operand>> = vec![Vec::new()];
-    while at < data.len() {
-        let b = data[at];
-        if is_white(b) {
-            at += 1;
-            continue;
-        }
-        let operand = match b {
-            b'%' => {
-                while at < data.len() && !matches!(data[at], b'\r' | b'\n') {
-                    at += 1;
-                }
-                continue;
-            }
-            b'(' => {
-                let end = skip_string(data, at);
-                let operand =
-                    Operand::String(literal(&data[at + 1..end.saturating_sub(1).max(at + 1)]));
-                at = end;
-                operand
-            }
-            b'<' if data.get(at + 1) == Some(&b'<') => {
-                // A dictionary: skipped whole, nested ones included.
-                let mut depth = 0usize;
-                while at < data.len() {
-                    if data[at..].starts_with(b"<<") {
-                        depth += 1;
-                        at += 2;
-                    } else if data[at..].starts_with(b">>") {
-                        depth = depth.saturating_sub(1);
-                        at += 2;
-                        if depth == 0 {
-                            break;
-                        }
-                    } else if data[at] == b'(' {
-                        at = skip_string(data, at);
-                    } else {
-                        at += 1;
-                    }
-                }
-                Operand::Other
-            }
-            b'<' => {
-                let end = data[at..]
-                    .iter()
-                    .position(|c| *c == b'>')
-                    .map_or(data.len(), |p| at + p);
-                let operand = Operand::String(hex(&data[at + 1..end]));
-                at = (end + 1).min(data.len());
-                operand
-            }
-            b'[' => {
-                stack.push(Vec::new());
-                at += 1;
-                continue;
-            }
-            b']' => {
-                at += 1;
-                if stack.len() > 1 {
-                    let items = stack.pop().unwrap_or_default();
-                    Operand::Array(items)
-                } else {
-                    continue;
-                }
-            }
-            b'/' => {
-                let start = at + 1;
-                at = start;
-                while at < data.len() && is_regular(data[at]) {
-                    at += 1;
-                }
-                Operand::Name(name(&data[start..at]))
-            }
-            _ if !is_regular(b) => {
-                at += 1;
-                Operand::Other
-            }
-            _ => {
-                let start = at;
-                while at < data.len() && is_regular(data[at]) {
-                    at += 1;
-                }
-                std::str::from_utf8(&data[start..at])
-                    .ok()
-                    .and_then(|word| word.parse::<f64>().ok())
-                    .map_or(Operand::Other, Operand::Number)
-            }
-        };
-        if let Some(top) = stack.last_mut() {
-            top.push(operand);
+/// The operator of `op`, its `#xx` escapes read, as hayro reads them in an operator too.
+pub(crate) fn operator<'d>(data: &'d [u8], op: &Op) -> Cow<'d, [u8]> {
+    unescaped(&data[op.operator.clone()])
+}
+
+fn unescaped(word: &[u8]) -> Cow<'_, [u8]> {
+    if word.contains(&b'#') {
+        Cow::Owned(name(word))
+    } else {
+        Cow::Borrowed(word)
+    }
+}
+
+/// The operands `op` takes, read by hayro so that they are those it draws with: it skips stray
+/// delimiters, and starts again after a word that is no operand (`null`, `12abc`). None when it
+/// reads no such operator there.
+pub(crate) fn operands(data: &[u8], op: &Op) -> Vec<Operand> {
+    let operator = operator(data, op);
+    let mut found = Vec::new();
+    let mut instructions = UntypedIter::new(&data[op.start..op.operator.end]);
+    while let Some(instruction) = instructions.next() {
+        if **instruction.operator == *operator {
+            found = instruction.operands().map(operand).collect();
         }
     }
-    // An array left open is closed where the operands end.
-    while stack.len() > 1 {
-        let items = stack.pop().unwrap_or_default();
-        if let Some(top) = stack.last_mut() {
-            top.push(Operand::Array(items));
-        }
+    found.drain(..found.len().saturating_sub(taken(&operator)));
+    found
+}
+
+/// How many operands `operator` takes, the last ones: hayro ignores those before them.
+fn taken(operator: &[u8]) -> usize {
+    match operator {
+        b"cm" | b"Tm" | b"c" | b"d1" => 6,
+        b"re" | b"v" | b"y" => 4,
+        b"\"" => 3,
+        b"m" | b"l" | b"Td" | b"TD" | b"Tf" | b"BDC" => 2,
+        b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"w" | b"gs" | b"Do" | b"Tj" | b"TJ" | b"'" => 1,
+        _ => usize::MAX,
     }
-    stack.pop().unwrap_or_default()
+}
+
+fn operand(object: &Object<'_>) -> Operand {
+    match object {
+        Object::Array(items) => Operand::Array(array_items(items)),
+        other => scalar(other),
+    }
+}
+
+/// The items of an array; an array in it is nothing text needs.
+fn array_items(items: &Array<'_>) -> Vec<Operand> {
+    items
+        .iter::<Object<'_>>()
+        .map(|item| scalar(&item))
+        .collect()
+}
+
+fn scalar(object: &Object<'_>) -> Operand {
+    match object {
+        Object::Number(number) => Operand::Number(number.as_f64()),
+        Object::Name(name) => Operand::Name(name.to_vec()),
+        Object::String(text) => Operand::String(text.as_bytes().to_vec()),
+        _ => Operand::Other,
+    }
 }
 
 /// A name's bytes, its `#xx` escapes read.
@@ -406,85 +366,20 @@ fn name(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A literal string's bytes, between its parentheses (ISO 32000-1, 7.3.4.2).
-fn literal(raw: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut at = 0;
-    while at < raw.len() {
-        let b = raw[at];
-        at += 1;
-        match b {
-            b'\\' => {
-                let Some(&next) = raw.get(at) else {
-                    break;
-                };
-                at += 1;
-                match next {
-                    b'n' => out.push(b'\n'),
-                    b'r' => out.push(b'\r'),
-                    b't' => out.push(b'\t'),
-                    b'b' => out.push(0x08),
-                    b'f' => out.push(0x0C),
-                    b'0'..=b'7' => {
-                        let mut value = u32::from(next - b'0');
-                        for _ in 0..2 {
-                            match raw.get(at) {
-                                Some(digit @ b'0'..=b'7') => {
-                                    value = value * 8 + u32::from(digit - b'0');
-                                    at += 1;
-                                }
-                                _ => break,
-                            }
-                        }
-                        out.push((value & 0xFF) as u8);
-                    }
-                    // A line continued: the end of line is not part of the string.
-                    b'\r' => {
-                        if raw.get(at) == Some(&b'\n') {
-                            at += 1;
-                        }
-                    }
-                    b'\n' => {}
-                    other => out.push(other),
-                }
-            }
-            // An end of line in a string is a line feed.
-            b'\r' => {
-                if raw.get(at) == Some(&b'\n') {
-                    at += 1;
-                }
-                out.push(b'\n');
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// A hexadecimal string's bytes, between its angle brackets: white space ignored, a missing last
-/// digit read as 0.
-fn hex(raw: &[u8]) -> Vec<u8> {
-    let digits: Vec<u8> = raw
-        .iter()
-        .filter_map(|b| (*b as char).to_digit(16))
-        .map(|d| d as u8)
-        .collect();
-    digits
-        .chunks(2)
-        .map(|pair| pair[0] << 4 | pair.get(1).copied().unwrap_or(0))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{Operand, dict_entries, object_end, operands};
+    use super::{Operand, dict_entries, object_end, operands, operators};
+
+    fn read(data: &[u8]) -> Vec<Operand> {
+        operands(data, operators(data).last().unwrap())
+    }
 
     #[test]
     fn operands_are_read_with_their_escapes() {
         assert_eq!(
-            operands(b"[(a\\(b\\)\\101\\\n c) -120 <48 6> /F#31] 12.5"),
+            read(b"[(a\\(b\\)\\101\\\n c) -120 <48 6> /F#31] 12.5 x"),
             vec![
                 Operand::Array(vec![
                     Operand::String(b"a(b)A c".to_vec()),
@@ -496,9 +391,42 @@ mod tests {
             ]
         );
         assert_eq!(
-            operands(b"/Span <</MCID 3>>"),
+            read(b"/Span <</MCID 3>> BDC"),
             vec![Operand::Name(b"Span".to_vec()), Operand::Other]
         );
+    }
+
+    #[test]
+    fn an_inline_image_ends_where_hayro_ends_it() {
+        let words = |data: &[u8]| -> Vec<Vec<u8>> {
+            operators(data)
+                .iter()
+                .map(|op| data[op.start..op.end].to_vec())
+                .collect()
+        };
+        let image = b"BI /W 4 /H 1 /BPC 8 /CS /G ID \xff EI \xfe\x00 ( EI";
+        let data = [&b"q "[..], image, b" Q (a) Tj"].concat();
+        assert_eq!(words(&data), [&b"q"[..], image, b"Q", b"(a) Tj"]);
+        // Without an end, it is all there is.
+        let data = b"q BI /W 1 /H 1 ID aaaa Q (a) Tj";
+        assert_eq!(words(data), [&b"q"[..], &data[2..]]);
+    }
+
+    #[test]
+    fn an_operator_takes_the_operands_next_to_it() {
+        let moved = [Operand::Number(3.0), Operand::Number(4.0)];
+        for data in [
+            &b"3 4 Td"[..],
+            b"1 2 3 4 Td",
+            b") 3 } 4 > Td",
+            b"1 null 3 4 Td",
+            b"1 12abc 3 4 Td",
+            b"3 4 T#64",
+        ] {
+            assert_eq!(read(data), moved, "{}", String::from_utf8_lossy(data));
+        }
+        // More than hayro reads: it stops there.
+        assert_eq!(read(&[b"1 ".repeat(40), b"Td".to_vec()].concat()), []);
     }
 
     #[test]
