@@ -10,6 +10,7 @@ use hayro_syntax::object::{Dict, MaybeRef, Object, ObjectIdentifier};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
 
 use super::cross_reference::{Entries, Held, Objects};
+use super::inline_images::is_blank;
 use super::members::members;
 use super::structure::{PARAMETERS, Structure, dictionary_of, has_reference};
 use crate::error::Result;
@@ -72,7 +73,7 @@ impl<'d> Structure<'d> {
                 return Ok(false);
             }
             for (_, start) in objects.starts_of(number) {
-                if !self.holds(*start, &held, root)? {
+                if !self.holds(*start, &held, root, objects)? {
                     return Ok(false);
                 }
             }
@@ -81,7 +82,13 @@ impl<'d> Structure<'d> {
     }
 
     /// Whether the object stream that starts at `start` has `held` at their places.
-    fn holds(&mut self, start: usize, held: &[&Held], root: ObjectIdentifier) -> Result<bool> {
+    fn holds(
+        &mut self,
+        start: usize,
+        held: &[&Held],
+        root: ObjectIdentifier,
+        objects: &Objects,
+    ) -> Result<bool> {
         self.limits.check_time()?;
         let dict = dictionary_of(self.data, start);
         let stream = dict.map(|dict| self.stream_at(dict)).transpose()?.flatten();
@@ -89,6 +96,13 @@ impl<'d> Structure<'d> {
         let Some(stream) = stream.filter(|it| !has_reference(it.dict(), &PARAMETERS)) else {
             return Ok(false);
         };
+        // So may its length, when it ends past the first `endstream`.
+        let raw = stream.raw_data();
+        let longest = self.longest(&stream, &raw, objects)?;
+        let more = longest.get(raw.len()..).unwrap_or_default();
+        if !more.iter().all(|byte| is_blank(*byte)) {
+            return Ok(false);
+        }
         let Ok(data) = stream.decoded_data() else {
             return Ok(false);
         };

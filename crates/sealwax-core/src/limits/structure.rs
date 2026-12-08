@@ -256,7 +256,7 @@ impl<'d> Structure<'d> {
 
     /// The most `stream`, read as `raw` up to the first `endstream`, may hold when another object
     /// gives its length: all the rest of the file if that one cannot be read yet.
-    fn longest<'b>(
+    pub(super) fn longest<'b>(
         &mut self,
         stream: &Stream<'d>,
         raw: &'b [u8],

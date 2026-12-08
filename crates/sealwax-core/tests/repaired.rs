@@ -60,6 +60,51 @@ fn document(first: &[u8], change: Option<(&str, &str)>) -> Vec<u8> {
     data
 }
 
+/// As [`document`], the length of the object stream, `more` after its first `endstream`, being in
+/// another object.
+fn with_length_elsewhere(more: &str) -> Vec<u8> {
+    let mut data = b"%PDF-1.7\n".to_vec();
+    data.extend(unused());
+    let members = "1 0 2 34 3 76 << /Type /Catalog /Pages 2 0 R >> \
+                   << /Type /Pages /Kids [3 0 R] /Count 1 >> \
+                   << /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>";
+    let digits: String = members.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let digits = format!("{digits}{more}");
+    let mut rows = String::from("02 00000004 00 02 00000004 01 02 00000004 02 ");
+    for object in [
+        format!(
+            "4 0 obj\n<< /N 3 /First 14 /Filter /ASCIIHexDecode /Length 5 0 R >>\nstream\n\
+             {digits}\nendstream\nendobj\n"
+        ),
+        format!("5 0 obj\n{}\nendobj\n", digits.len()),
+    ] {
+        rows += &format!("01 {:08x} 00 ", data.len());
+        data.extend(object.bytes());
+    }
+    let section = data.len();
+    rows += &format!("01 {section:08x} 00>");
+    data.extend(
+        format!(
+            "6 0 obj\n<< /Type /XRef /Size 7 /Index [1 6] /W [1 4 1] /Root 1 0 R \
+             /Filter /ASCIIHexDecode /Length {} >>\nstream\n{rows}\nendstream\nendobj\n\
+             startxref\n{section}\n%%EOF\n",
+            rows.len()
+        )
+        .bytes(),
+    );
+    data
+}
+
+/// hayro knows the length of an object stream that another object gives: what it decodes, or that
+/// it cannot, may depend on what follows the first `endstream`.
+#[test]
+fn an_object_stream_is_read_as_far_as_another_object_says() {
+    assert_eq!(refused(with_length_elsewhere("")), None);
+    assert_eq!(refused(with_length_elsewhere(" \n")), None);
+    let refusal = Some("max_stream_bytes");
+    assert_eq!(refused(with_length_elsewhere("\nendstream zz")), refusal);
+}
+
 /// What the document in `data` is refused for with at most a megabyte to decode.
 fn refused(data: Vec<u8>) -> Option<&'static str> {
     let mut limits = Limits::default();
