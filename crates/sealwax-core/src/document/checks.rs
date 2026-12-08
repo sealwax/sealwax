@@ -1,9 +1,12 @@
 //! A document checked against its limits: the deadline, and what interpreting its pages would
 //! cost, without interpreting them.
 
+use std::collections::HashSet;
+
 use crate::document::Document;
 use crate::error::{Error, Result};
 use crate::limits::{Limits, Peaks, Walker};
+use crate::object::ObjId;
 
 impl Document {
     pub fn check_time(&self) -> Result<()> {
@@ -89,18 +92,52 @@ impl Document {
     /// # Errors
     /// [`Error::Timeout`], [`Error::LimitExceeded`] for a stream past its bound.
     pub fn measure_pages(&self) -> Result<Peaks> {
-        // Streams stay bounded: measuring must not decode what the limits would refuse.
-        let mut walker = Walker::new(Limits {
-            deadline: self.limits.deadline,
-            max_stream_bytes: self.limits.max_stream_bytes,
-            ..Limits::unbounded()
-        });
+        let mut walker = Walker::new(self.measuring());
         self.limits.check_time()?;
         for page in self.pdf.pages().iter() {
             walker.page(page)?;
             self.limits.check_time()?;
         }
         Ok(walker.peaks)
+    }
+
+    /// The limits of a walk that measures: streams stay bounded, it must not decode what the
+    /// limits would refuse.
+    fn measuring(&self) -> Limits {
+        Limits {
+            deadline: self.limits.deadline,
+            max_stream_bytes: self.limits.max_stream_bytes,
+            ..Limits::unbounded()
+        }
+    }
+
+    /// The forms, images and tiling patterns the pages draw, their annotations' included.
+    ///
+    /// # Errors
+    /// As [`Document::measure_pages`]; as [`Document::reopened_keeping_numbers`] for a modified
+    /// document, read again.
+    pub(crate) fn drawn_streams(&self) -> Result<HashSet<ObjId>> {
+        let reread;
+        let reader = if self.is_modified() {
+            reread = self.reopened_keeping_numbers()?;
+            &reread
+        } else {
+            self
+        };
+        let mut walker = Walker::recording(self.measuring());
+        for page in reader.pdf.pages().iter() {
+            walker.page(page)?;
+            self.limits.check_time()?;
+        }
+        let drawn = walker.into_drawn().into_iter();
+        Ok(drawn
+            .filter_map(|id| {
+                Some(ObjId {
+                    number: id.obj_number,
+                    generation: u16::try_from(id.gen_number).ok()?,
+                })
+            })
+            .collect())
     }
 
     /// Exclude time spent in a caller-supplied external service from the document deadline.

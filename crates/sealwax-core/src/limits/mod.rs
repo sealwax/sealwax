@@ -18,6 +18,7 @@ use web_time::Instant;
 use crate::decode::{Step, decoded, decoded_size};
 use crate::error::{Error, Result};
 
+mod drawn;
 mod structure;
 mod walker;
 

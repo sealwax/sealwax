@@ -1,8 +1,8 @@
 //! Documents made of the pages of others: an empty document, and pages appended from another,
 //! with everything they reach copied and renumbered.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::document::{Document, OpenOptions};
@@ -97,7 +97,7 @@ impl Document {
     pub fn compose(sources: &[&Document], picks: &[PagePick], keep_form: bool) -> Result<Document> {
         let rules = CopyRules {
             keep_form,
-            redacted: false,
+            ..CopyRules::default()
         };
         Self::compose_with(sources, picks, &rules)
     }
@@ -110,7 +110,7 @@ impl Document {
     ) -> Result<Document> {
         let keep_form = rules.keep_form;
         let invalid = Error::InvalidArgument { what: "page list" };
-        let mut named = std::collections::HashSet::new();
+        let mut named = HashSet::new();
         for pick in picks {
             let Some(source) = sources.get(pick.source) else {
                 return Err(invalid);
@@ -124,7 +124,7 @@ impl Document {
         out.limits = sources[first.source].limits;
         let mut placed: Vec<Option<(ObjId, PageGeometry)>> = vec![None; picks.len()];
         let mut fields: Vec<ObjId> = Vec::new();
-        let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut names: HashSet<String> = HashSet::new();
         let mut defaults = Dict::new();
         let mut optional_content = None;
         for (index, source) in sources.iter().enumerate() {
@@ -232,7 +232,7 @@ impl Document {
         let ids = other.page_ids();
         let geometry = other.geometry();
         let inherited = other.inherited_resources()?;
-        let kept: std::collections::HashSet<usize> = wanted.iter().map(|(page, _)| *page).collect();
+        let kept: HashSet<usize> = wanted.iter().map(|(page, _)| *page).collect();
         let mut copies: HashMap<ObjId, ObjId> = HashMap::new();
         let mut pending: Vec<ObjId> = Vec::new();
         let mut left_out = None;
@@ -244,7 +244,7 @@ impl Document {
             left_out = Some(id);
             Ok(id)
         };
-        let mut kept_annotations = std::collections::HashSet::new();
+        let mut kept_annotations = HashSet::new();
         let mut other_annotations = Vec::new();
         for (index, id) in ids.iter().enumerate() {
             let id = id.ok_or(Error::Unsupported {
@@ -265,7 +265,7 @@ impl Document {
                 slot.insert(copy);
             }
         }
-        let mut dropped: std::collections::HashSet<ObjId> = std::collections::HashSet::new();
+        let mut dropped: HashSet<ObjId> = HashSet::new();
         if rules.redacted {
             for annotation in &kept_annotations {
                 if let Some(Object::Dict(dict)) = other.object(*annotation)?
@@ -380,7 +380,10 @@ impl Document {
                 other.check_time()?;
                 self.check_time()?;
             }
-            let object = other.object(id)?.unwrap_or(Object::Null);
+            let object = other
+                .object(id)?
+                .filter(|object| !rules.leaves_behind(id, object))
+                .unwrap_or(Object::Null);
             let copied = copy(self, object, &mut copies, &mut pending, 0)?;
             self.set_object(copies[&id], copied);
         }
@@ -411,11 +414,11 @@ impl Document {
         &mut self,
         widgets: &[ObjId],
         fields: &mut Vec<ObjId>,
-        names: &mut std::collections::HashSet<String>,
+        names: &mut HashSet<String>,
     ) -> Result<()> {
-        let kept: std::collections::HashSet<ObjId> = widgets.iter().copied().collect();
+        let kept: HashSet<ObjId> = widgets.iter().copied().collect();
         let mut tops = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for widget in widgets {
             let mut node = *widget;
             for _ in 0..MAX_NESTING {
@@ -435,7 +438,7 @@ impl Document {
             }
         }
         let earlier = names.clone();
-        let mut visited = std::collections::HashSet::new();
+        let mut visited = HashSet::new();
         for top in tops {
             if !self.prune(top, &kept, &mut visited, 0)? {
                 continue;
@@ -465,8 +468,8 @@ impl Document {
     fn prune(
         &mut self,
         id: ObjId,
-        kept: &std::collections::HashSet<ObjId>,
-        visited: &mut std::collections::HashSet<ObjId>,
+        kept: &HashSet<ObjId>,
+        visited: &mut HashSet<ObjId>,
         depth: usize,
     ) -> Result<bool> {
         if depth > MAX_NESTING || !visited.insert(id) {
@@ -548,7 +551,7 @@ struct Copied {
 }
 
 /// How pages are copied.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct CopyRules {
     /// The form comes along ([`Document::compose`]).
     pub(crate) keep_form: bool,
@@ -556,14 +559,29 @@ pub(crate) struct CopyRules {
     /// ([`Document::rebuilt_for_redaction`]): pages keep [`REDACTED_PAGE_KEYS`] alone, lose
     /// their widgets and hidden annotations, and the optional content comes along.
     pub(crate) redacted: bool,
+    /// For such a copy, the forms, images and tiling patterns the pages draw: no other is copied.
+    drawn: HashSet<ObjId>,
 }
 
 impl CopyRules {
-    pub(crate) fn redacted() -> Self {
+    pub(crate) fn redacted(drawn: HashSet<ObjId>) -> Self {
         Self {
             keep_form: false,
             redacted: true,
+            drawn,
         }
+    }
+
+    /// Whether `object`, numbered `id`, is a form, an image or a tiling pattern no page draws.
+    fn leaves_behind(&self, id: ObjId, object: &Object) -> bool {
+        let Object::Stream(stream) = object else {
+            return false;
+        };
+        let subtype = stream.dict.get(b"Subtype").and_then(Object::as_name);
+        self.redacted
+            && !self.drawn.contains(&id)
+            && (matches!(subtype, Some(b"Form" | b"Image"))
+                || stream.dict.contains_key(b"PatternType"))
     }
 }
 

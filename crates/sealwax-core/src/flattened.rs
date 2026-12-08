@@ -160,15 +160,17 @@ impl Document {
     /// - The optional content (`/OCProperties`) is kept, so that a layer turned off stays off.
     /// - The rest stays behind: the form, the document information, the XMP metadata, the
     ///   outline, the embedded files, the structure tree (a tagged document is no longer
-    ///   tagged), and the streams the pages no longer draw.
+    ///   tagged), and the forms, images and tiling patterns no page draws, even when the
+    ///   resources of a page still name them (several pages often share theirs).
     ///
     /// # Errors
-    /// As [`Document::compose`].
+    /// As [`Document::compose`], and as [`Document::measure_pages`]: the pages are read to know
+    /// what they draw.
     pub fn rebuilt_for_redaction(&self) -> Result<Document> {
         let picks: Vec<PagePick> = (0..self.page_count())
             .map(|page| PagePick::new(0, page, 0))
             .collect();
-        Self::compose_with(&[self], &picks, &CopyRules::redacted())
+        Self::compose_with(&[self], &picks, &CopyRules::redacted(self.drawn_streams()?))
     }
 
     /// The annotations of page `id`, as written in its `/Annots` (references or dictionaries),

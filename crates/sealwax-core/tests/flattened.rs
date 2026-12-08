@@ -270,6 +270,95 @@ fn a_redacted_copy_keeps_its_pages_and_nothing_that_may_hide_what_was_redacted()
     assert_eq!(page.get(b"Annots").unwrap().as_array().unwrap().len(), 1);
 }
 
+/// Everything the pages draw comes along, whatever draws it; what only their resources name does
+/// not.
+#[test]
+fn a_redacted_copy_keeps_the_streams_the_pages_draw_and_no_other() {
+    let image = |marker: &str| {
+        stream(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            marker,
+        )
+    };
+    let form = |content: &str| stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", content);
+    // Past 33 operands hayro reads no further: another reader may.
+    let content = format!(
+        "/Draws Do /Glyphs gs BT (a) Tj ET /Masked gs /Pattern cs /Tile scn 0 0 9 9 re f {} n \
+         /Unread Do",
+        "0 ".repeat(40)
+    );
+    let pattern = "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources 5 0 R >>"
+            .to_owned(),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [7 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R >>".to_owned(),
+        "<< /XObject << /Draws 8 0 R /InForm 9 0 R /InGlyph 10 0 R /InMask 11 0 R /InTile 12 0 R \
+         /Unread 13 0 R /Gone 14 0 R /GoneForm 15 0 R >> /Pattern << /Tile 16 0 R /GoneTile 17 0 R >> \
+         /ExtGState << /Glyphs << /Font [18 0 R 9] >> /Masked << /SMask << /S /Alpha /G 19 0 R >> >> \
+         >> >>"
+            .to_owned(),
+        stream("", &content),
+        "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /AP << /N 20 0 R /D 21 0 R >> >>"
+            .to_owned(),
+        form("/InForm Do /Draws Do"),
+        image("KEPT-FORM"),
+        image("KEPT-GLYPH"),
+        image("KEPT-MASK"),
+        image("KEPT-TILE"),
+        image("KEPT-UNREAD"),
+        image("GONE-IMAGE"),
+        form("(GONE-FORM) Tj"),
+        stream(pattern, "/InTile Do"),
+        stream(pattern, "(GONE-TILE) Tj"),
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+         /CharProcs << /a 22 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 \
+         /LastChar 97 /Widths [1] >>"
+            .to_owned(),
+        form("/InMask Do"),
+        form("(KEPT-NORMAL) Tj"),
+        form("(KEPT-DOWN) Tj"),
+        stream("", "1 0 d0 /InGlyph Do"),
+    ];
+    let numbered: Vec<(u32, &str)> = (1..).zip(objects.iter().map(String::as_str)).collect();
+    let doc = open(common::pdf(&numbered, false));
+    let bytes = saved(&doc.rebuilt_for_redaction().unwrap());
+    for kept in ["FORM", "GLYPH", "MASK", "TILE", "UNREAD", "NORMAL", "DOWN"] {
+        assert!(contains(&bytes, &format!("KEPT-{kept}")), "{kept} lost");
+    }
+    assert!(!contains(&bytes, "GONE-"));
+}
+
+/// What a content that cannot be decoded draws is not known: all its resources name stays.
+#[test]
+fn a_redacted_copy_keeps_what_unreadable_content_may_draw() {
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8",
+        "KEPT-IMAGE",
+    );
+    let doc = open(common::pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+                 /Resources << /XObject << /Im 5 0 R >> >> >>",
+            ),
+            (4, &stream("/Filter /JPXDecode", "not an image")),
+            (5, &image),
+        ],
+        false,
+    ));
+    assert!(contains(
+        &saved(&doc.rebuilt_for_redaction().unwrap()),
+        "KEPT-IMAGE"
+    ));
+}
+
 /// A form another engine flattened: its signature field 4, painted and taken out of the page,
 /// still holds the signature 5, which `/Perms` names; `/DSS` (6) holds a certificate when
 /// `signed`. Without `signed`, the field 4 is a text field and the catalog has neither.

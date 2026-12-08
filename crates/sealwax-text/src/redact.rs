@@ -1741,7 +1741,6 @@ fn effective_resources(
 
 /// The content of `source` with its text-showing operators written again and its `Do`s of
 /// copied forms drawing the copies, and its resources naming them.
-#[expect(clippy::too_many_lines)]
 fn rewrite_content(
     doc: &mut Document,
     plan: &Plan,
@@ -1763,18 +1762,10 @@ fn rewrite_content(
     if let Some(cuts) = plan.cuts.get(&source) {
         replacements.extend(cuts.iter().cloned());
     }
-    // The patterns only what was taken out painted with leave the resources, and the operators
-    // making them the colour then make it black: nothing left paints with it.
-    let scope = resources_source(plan, source);
-    let kept = plan.patterns_kept.get(&scope);
-    let patterns_gone: HashSet<Vec<u8>> = plan
-        .patterns_taken
-        .get(&scope)
-        .into_iter()
-        .flatten()
-        .filter(|name| kept.is_none_or(|kept| !kept.contains(*name)))
-        .cloned()
-        .collect();
+    let mut dict = dict_of(doc, resources.as_ref())?;
+    let mut patterns = dict_of(doc, dict.get(b"Pattern"))?;
+    let patterns_gone = patterns_gone(plan, source, &patterns);
+    // The operators making them the colour then make it black: nothing left paints with it.
     for (range, name, stroke) in plan.pattern_sets.get(&source).into_iter().flatten() {
         if patterns_gone.contains(name) {
             let black: &[u8] = if *stroke { b"0 G" } else { b"0 g" };
@@ -1801,27 +1792,8 @@ fn rewrite_content(
         }
     }
     let data = replaced(content, replacements);
-    let mut dict = match &resources {
-        Some(Object::Ref(id)) => match doc.object(*id)? {
-            Some(Object::Dict(dict)) => dict,
-            _ => Dict::new(),
-        },
-        Some(Object::Dict(dict)) => dict.clone(),
-        _ => Dict::new(),
-    };
-    let mut xobjects = match dict.get(b"XObject") {
-        Some(Object::Ref(id)) => match doc.object(*id)? {
-            Some(Object::Dict(xobjects)) => xobjects,
-            _ => Dict::new(),
-        },
-        Some(Object::Dict(xobjects)) => xobjects.clone(),
-        _ => Dict::new(),
-    };
-    let gone: Vec<Vec<u8>> = drawn
-        .gone(plan, source, &data)
-        .into_iter()
-        .filter(|name| xobjects.get(name).is_some())
-        .collect();
+    let mut xobjects = dict_of(doc, dict.get(b"XObject"))?;
+    let gone = drawn.gone(plan, source, &data, &xobjects);
     if added.is_empty() && gone.is_empty() && patterns_gone.is_empty() {
         return Ok((data, resources));
     }
@@ -1836,20 +1808,48 @@ fn rewrite_content(
     }
     dict.insert("XObject", Object::Dict(xobjects));
     if !patterns_gone.is_empty() {
-        let mut patterns = match dict.get(b"Pattern") {
-            Some(Object::Ref(id)) => match doc.object(*id)? {
-                Some(Object::Dict(patterns)) => patterns,
-                _ => Dict::new(),
-            },
-            Some(Object::Dict(patterns)) => patterns.clone(),
-            _ => Dict::new(),
-        };
         for name in &patterns_gone {
             patterns.remove(name);
         }
         dict.insert("Pattern", Object::Dict(patterns));
     }
     Ok((data, Some(Object::Dict(dict))))
+}
+
+/// The dictionary `object` is or leads to; an empty one otherwise.
+fn dict_of(doc: &Document, object: Option<&Object>) -> sealwax_core::Result<Dict> {
+    Ok(match resolved(doc, object)? {
+        Some(Object::Dict(dict)) => dict,
+        _ => Dict::new(),
+    })
+}
+
+/// The names of `patterns`, those `source` reads, that leave the resources: those only what was
+/// taken out painted with, and the other names of the same patterns, which nothing paints with.
+fn patterns_gone(plan: &Plan, source: Source, patterns: &Dict) -> HashSet<Vec<u8>> {
+    let scope = resources_source(plan, source);
+    let empty = HashSet::new();
+    let taken = plan.patterns_taken.get(&scope).unwrap_or(&empty);
+    let kept = plan.patterns_kept.get(&scope).unwrap_or(&empty);
+    let gone: HashSet<Vec<u8>> = taken.difference(kept).cloned().collect();
+    let aliases = aliases(patterns, &gone, |name| kept.contains(name));
+    gone.into_iter().chain(aliases).collect()
+}
+
+/// The names in `named` that lead where one of the names `gone` does, `used` ones apart: the
+/// content taken out would still be reached through them.
+fn aliases(named: &Dict, gone: &HashSet<Vec<u8>>, used: impl Fn(&[u8]) -> bool) -> Vec<Vec<u8>> {
+    let objects: HashSet<ObjId> = gone
+        .iter()
+        .filter_map(|name| named.get(name).and_then(Object::as_ref_id))
+        .collect();
+    named
+        .iter()
+        .filter(|(_, object)| object.as_ref_id().is_some_and(|id| objects.contains(&id)))
+        .map(|(name, _)| name.as_bytes())
+        .filter(|name| !gone.contains(*name) && !used(name))
+        .map(<[u8]>::to_vec)
+        .collect()
 }
 
 /// Who draws what before anything is written anew, read once for all the copies.
@@ -1888,11 +1888,12 @@ impl Drawn {
         }
     }
 
-    /// The names that leave the resources of `source`, whose content is now `after`: those drawn
-    /// before (an image blanked or taken out, a form copied) that nothing reading them draws any
-    /// longer. The page would still reach what was taken out. A name nothing here drew stays: a
-    /// Type 3 glyph or a soft mask may draw it.
-    fn gone(&self, plan: &Plan, source: Source, after: &[u8]) -> Vec<Vec<u8>> {
+    /// The names of `xobjects` that leave the resources of `source`, whose content is now
+    /// `after`: those drawn before (an image blanked or taken out, a form copied) that nothing
+    /// reading them draws any longer, and the other names of the same objects. The page would
+    /// still reach what was taken out. Any other name nothing here drew stays: a Type 3 glyph or
+    /// a soft mask may draw it.
+    fn gone(&self, plan: &Plan, source: Source, after: &[u8], xobjects: &Dict) -> Vec<Vec<u8>> {
         let mut needed = drawn_names(after);
         let mut reading: Vec<usize> = self.children.get(&source).cloned().unwrap_or_default();
         while let Some(draw) = reading.pop() {
@@ -1903,13 +1904,16 @@ impl Drawn {
             needed.extend(self.by_form.get(&entry.form).into_iter().flatten().cloned());
             reading.extend(self.children.get(&Source::Draw(draw)).into_iter().flatten());
         }
-        self.from
+        let gone: HashSet<Vec<u8>> = self
+            .from
             .get(&resources_source(plan, source))
             .into_iter()
             .flatten()
-            .filter(|name| !needed.contains(*name))
+            .filter(|name| !needed.contains(*name) && xobjects.get(name).is_some())
             .cloned()
-            .collect()
+            .collect();
+        let aliases = aliases(xobjects, &gone, |name| needed.contains(name));
+        gone.into_iter().chain(aliases).collect()
     }
 }
 
