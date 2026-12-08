@@ -6,11 +6,14 @@ use hayro_syntax::content::{Instruction, UntypedIter};
 use hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::{Page, Resources};
 
-use super::{Limits, Peaks, exceeded};
+use super::{Limits, Peaks, end_in, exceeded, inline_images};
 use crate::error::Result;
 
 /// How many operators pass between two looks at the clock.
 const TICKS_PER_CLOCK: u32 = 4096;
+/// How deep forms, tiling patterns and glyph procedures may draw one another: reading them nests
+/// as deep, and the stack it takes is not bounded otherwise.
+const MAX_NESTED: usize = 100;
 
 // Resource dictionaries borrow immutable input bytes throughout one walk. Distinguish the
 // dictionaries a form or Type 3 glyph procedure inherits at different drawing sites.
@@ -165,6 +168,7 @@ impl<'a> Walker<'a> {
 
     #[expect(clippy::too_many_lines)]
     fn content(&mut self, data: &[u8], resources: &Resources<'a>) -> Result<u64> {
+        inline_images::check(data)?;
         let mut cost = 0;
         let mut operators: u64 = 0;
         // What a glyph of the current font costs past its own (a Type 3 glyph is drawn by a
@@ -298,6 +302,9 @@ impl<'a> Walker<'a> {
         let key = id.map(|id| (id, inherited.filter(|_| own.is_none()).map(resource_key)));
         if let Some(cost) = key.and_then(|key| self.costs.get(&key)) {
             return Ok(*cost);
+        }
+        if self.open.len() >= MAX_NESTED {
+            return Err(exceeded("forms in forms"));
         }
         if let Some(id) = id
             && !self.open.insert(id)
@@ -528,14 +535,6 @@ fn any_name<'a>(instruction: &Instruction<'_, 'a>) -> Option<Name<'a>> {
 fn first_of_two<'b, 'a>(instruction: &Instruction<'b, 'a>) -> Option<&'b Object<'a>> {
     let before = instruction.operands().count().checked_sub(2)?;
     instruction.operands().nth(before)
-}
-
-/// Where `part` ends in `data`, when it is a part of it (an operator without escapes is).
-fn end_in(data: &[u8], part: &[u8]) -> Option<usize> {
-    let start = (part.as_ptr() as usize).checked_sub(data.as_ptr() as usize)?;
-    start
-        .checked_add(part.len())
-        .filter(|end| *end <= data.len())
 }
 
 /// The bytes the strings of a text-showing operator hold.

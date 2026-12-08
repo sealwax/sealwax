@@ -610,3 +610,80 @@ fn what_follows_a_stray_entry_is_counted() {
         );
     }
 }
+
+fn refused_for(data: Vec<u8>) -> Option<&'static str> {
+    let doc = Document::open(data, &OpenOptions::default()).unwrap();
+    match doc.check_page(0) {
+        Ok(()) => None,
+        Err(Error::LimitExceeded { what }) => Some(what),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// hayro takes the operands next to the operator: those before them hid these from the walk. A
+/// graphics state sets a font and dashes too.
+#[test]
+fn what_an_operator_takes_counts_wherever_it_is() {
+    let stream = |dict: &str, data: &str| {
+        format!(
+            "<< {dict} /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        )
+    };
+    let glyph = stream("", &"n ".repeat(1_000));
+    let tiling = stream(
+        "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 \
+         /Resources << >>",
+        &"n ".repeat(1_000),
+    );
+    let more = [
+        (
+            5,
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+             /CharProcs << /a 6 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 \
+             /LastChar 97 /Widths [1] >>",
+        ),
+        (6, glyph.as_str()),
+        (7, tiling.as_str()),
+    ];
+    let resources = "/Font << /F 5 0 R >> /Pattern << /P 7 0 R >> \
+                     /ExtGState << /Font << /Font [5 0 R 9] >> /Dashes << /D [[0.00001] 0] >> >>";
+    let shown = format!("({}) Tj", "a".repeat(30_000));
+    for (content, refused) in [
+        (format!("/F 9 Tf {shown}"), Some("max_page_cost")),
+        (format!("0 /F 9 Tf {shown}"), Some("max_page_cost")),
+        (format!("/Font gs {shown}"), Some("max_page_cost")),
+        (shown.clone(), None),
+        ("/P 0.5 scn ".repeat(30_000), Some("max_page_cost")),
+        ("[0.00001] 0 d".to_owned(), Some("min_dash_period")),
+        ("1 [0.00001] 0 d".to_owned(), Some("min_dash_period")),
+        ("/Dashes gs".to_owned(), Some("min_dash_period")),
+    ] {
+        let start: String = content.chars().take(40).collect();
+        assert_eq!(
+            refused_for(page(&content, resources, &more)),
+            refused,
+            "{start}"
+        );
+    }
+}
+
+/// Both aborted the process, the stack overflowing.
+#[test]
+fn what_nests_too_deep_is_refused() {
+    let nested = |depth: u32| {
+        let forms: Vec<String> = (0..depth)
+            .map(|at| form("/X Do", &format!("/XObject << /X {} 0 R >>", at + 6)))
+            .collect();
+        let last = form("n", "");
+        let forms = forms.iter().chain([&last]).map(String::as_str);
+        let more: Vec<(u32, &str)> = (5..).zip(forms).collect();
+        refused_for(page("/X Do", "/XObject << /X 5 0 R >>", &more))
+    };
+    assert_eq!(nested(99), None);
+    assert_eq!(nested(100), Some("forms in forms"));
+    assert_eq!(nested(20_000), Some("forms in forms"));
+
+    let images = "BI /W 1 /H 1 ID a EI EI ".repeat(40);
+    assert_eq!(refused_for(page(&images, "", &[])), Some("inline images"));
+}

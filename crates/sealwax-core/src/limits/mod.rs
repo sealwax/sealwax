@@ -19,6 +19,7 @@ use crate::decode::{Step, decoded, decoded_size};
 use crate::error::{Error, Result};
 
 mod drawn;
+mod inline_images;
 mod structure;
 mod walker;
 
@@ -298,4 +299,12 @@ fn early_change(stream: &Stream<'_>, index: usize) -> bool {
     parameters
         .and_then(|p| p.get::<i64>(b"EarlyChange"))
         .is_none_or(|value| value != 0)
+}
+
+/// Where `part` ends in `data`, when it is a part of it (an operator without escapes is).
+fn end_in(data: &[u8], part: &[u8]) -> Option<usize> {
+    let start = (part.as_ptr() as usize).checked_sub(data.as_ptr() as usize)?;
+    start
+        .checked_add(part.len())
+        .filter(|end| *end <= data.len())
 }
