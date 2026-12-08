@@ -513,12 +513,13 @@ impl Tiles {
     }
 }
 
-/// What decoding `image` takes for each pixel, until the renderer has its own copy.
+/// What decoding `image` takes for each pixel, until the renderer has its own copy. hayro reads the
+/// short name of an entry first, in the content or not.
 fn decoded_pixel(image: &Stream<'_>, coded: Option<CodedImage>) -> f64 {
     let dict = image.dict();
     let stencil = dict
-        .get::<bool>(b"ImageMask")
-        .or_else(|| dict.get::<bool>(b"IM"))
+        .get::<bool>(b"IM")
+        .or_else(|| dict.get::<bool>(b"ImageMask"))
         .unwrap_or(false);
     let (components, gray) = if stencil {
         (1.0, true)
@@ -526,8 +527,8 @@ fn decoded_pixel(image: &Stream<'_>, coded: Option<CodedImage>) -> f64 {
         components(image)
     };
     let bits = dict
-        .get::<u8>(b"BitsPerComponent")
-        .or_else(|| dict.get::<u8>(b"BPC"))
+        .get::<u8>(b"BPC")
+        .or_else(|| dict.get::<u8>(b"BitsPerComponent"))
         .unwrap_or(if stencil { 1 } else { 8 });
     let colours = if gray { 1.0 } else { 3.0 };
     match image.filters().last() {
@@ -552,8 +553,8 @@ fn components(image: &Stream<'_>) -> (f64, bool) {
         _ => (4.0, false),
     };
     let space = dict
-        .get::<Object<'_>>(b"ColorSpace")
-        .or_else(|| dict.get::<Object<'_>>(b"CS"));
+        .get::<Object<'_>>(b"CS")
+        .or_else(|| dict.get::<Object<'_>>(b"ColorSpace"));
     match space {
         Some(Object::Name(name)) => named(&name),
         Some(Object::Array(space)) => {

@@ -320,6 +320,32 @@ fn decoding_an_image_is_counted_whatever_the_size_it_shows() {
     assert_eq!(refused(off, resources, &image, 1_000_000), None);
 }
 
+/// hayro reads the short names first, in an image that is not written in the content too.
+#[test]
+fn an_image_is_counted_by_the_entries_hayro_reads() {
+    let image = |entries: &str| {
+        stream(
+            &format!("/Type /XObject /Subtype /Image /Width 1000 /Height 1000 {entries}"),
+            &[0; 4_000_000],
+        )
+    };
+    let refused = |entries: &str| {
+        let resources = "/XObject << /X 5 0 R >>";
+        refused(
+            "q 1 0 0 1 0 0 cm /X Do Q",
+            resources,
+            &image(entries),
+            4_000_000,
+        )
+    };
+    let gray = "/ColorSpace /DeviceGray /BitsPerComponent 8";
+    assert_eq!(refused(gray), None);
+    assert_eq!(
+        refused(&format!("{gray} /CS /DeviceCMYK /BPC 4")),
+        Some("max_render_bytes")
+    );
+}
+
 /// The header of a JPEG 2000 image of `side` x `side` pixels and `components`, without its data.
 fn jpeg2000(side: u32, components: u16) -> Vec<u8> {
     let mut out = vec![0xff, 0x4f, 0xff, 0x51];

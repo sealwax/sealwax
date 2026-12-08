@@ -11,21 +11,28 @@ All notable changes to sealwax are recorded here. The format follows
 - `rebuilt_for_redaction` left redacted content in the file when the resources of a page still
   named it: those of another page sharing them, as pages often do, or a second name of the same
   form or image. Nothing drew it, and it could be taken out of the file. The forms, images and
-  tiling patterns no page draws now stay behind. Copies made before are worth making again.
+  tiling patterns no page draws now stay behind, alternate images included. Copies made before are
+  worth making again.
 - Small files that made hayro run for minutes, whatever the deadline, or abort the process, are
   refused (`LimitExceeded`): images written in the content whose end takes too long to find
   (`inline images`), forms, patterns and glyphs drawing one another more than 100 deep
   (`forms in forms`), a fax image whose parameters give it more than `max_image_pixels`, whatever
   its dictionary declares.
+- Reading a content counts for `max_page_cost`, one for 64 bytes, each time it is drawn: 50 KB of a
+  nearly empty form drawn many times took minutes.
 - `max_stream_bytes` counts all hayro decodes to open a document: object streams without their
-  type, with an escaped one or after a long dictionary were not found, and 600 KB took 1 GB. A
-  cross-reference naming more than 8,388,608 objects (`cross-reference entries`), a damaged file
-  whose trailers make hayro decode more than 4 GB (`trailers`) and an object stream whose filters
-  are in another object are refused. The object streams of an encrypted document are still not
-  counted.
+  type, with an escaped one or after a long dictionary were not found, and 600 KB took 1 GB. An
+  object stream whose filters are in another object is refused. So are a cross-reference or object
+  streams naming more than 8,388,608 objects (`cross-reference entries`, `objects in object
+  streams`), a damaged file whose trailers make hayro decode more than 2 GB (`trailers`), and one
+  whose objects, written one in another, make it read the file many times over (`objects in
+  objects`). The object streams of an encrypted document are still not counted.
 - `max_stream_bytes` counts the streams of a page's content together, as they are joined, and the
-  colour profiles, palettes, functions and JBIG2 symbols the page uses. Filters, their parameters
-  and the sides of an image are read as hayro reads them when they are given twice.
+  colour profiles, palettes, functions, transfer functions, font programs and character maps, and
+  JBIG2 symbols the page uses. Filters, their parameters and the sides of an image are read as
+  hayro reads them when they are given twice.
+- `max_render_bytes` counts an image by the short names of its entries when it has both, as hayro
+  reads them.
 - The font and the dashes a graphics state sets count for `max_page_cost` and `min_dash_period`, as
   do those set by `Tf` and `d` after an extra operand.
 
