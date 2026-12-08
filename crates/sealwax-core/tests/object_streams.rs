@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::Write as _;
+use std::time::{Duration, Instant};
 
 use sealwax_core::{Document, Error, Limits, OpenOptions};
 
@@ -59,9 +60,15 @@ impl File {
     }
 
     /// End with a cross-reference stream that puts objects 1 to 3 in object 4.
-    fn end(mut self) -> Vec<u8> {
+    fn end(self) -> Vec<u8> {
+        self.end_after("", &[])
+    }
+
+    /// As [`File::end`], the cross-reference starting with the `ranges` of its `rows`.
+    fn end_after(mut self, ranges: &str, rows: &[[u8; 6]]) -> Vec<u8> {
         let number = self.object();
-        let mut rows = vec![0; 6];
+        let mut rows = rows.concat();
+        rows.extend([0; 6]);
         for index in 0..3 {
             rows.extend([2, 0, 0, 0, 4, index]);
         }
@@ -70,8 +77,12 @@ impl File {
             rows.extend(u32::try_from(*start).unwrap().to_be_bytes());
             rows.push(0);
         }
-        let entries = format!("/Type /XRef /Size {} /W [1 4 1] /Root 1 0 R", number + 1);
-        self.stream(&entries, &rows);
+        let size = number + 1;
+        let entries = format!(
+            "/Type /XRef /Size {size} /W [1 4 1] /Index [{ranges} 0 {size}] /Root 1 0 R \
+             /Filter /FlateDecode"
+        );
+        self.stream(&entries, &deflate(&rows));
         let start = *self.starts.last().unwrap();
         self.data
             .extend(format!("startxref\n{start}\n%%EOF\n").bytes());
@@ -236,4 +247,188 @@ fn a_cross_reference_naming_too_many_objects_is_refused() {
         refused(file.data, Limits::default()),
         Some("cross-reference entries")
     );
+}
+
+/// An object stream of `padding` bytes and more with the document, `dict` in its dictionary.
+fn container(file: &mut File, dict: &str, padding: usize) {
+    let (header, data) = members(padding);
+    let dict = format!("{dict} /N 3 /First {}", header.len());
+    file.stream(&dict, &deflate(&data));
+}
+
+/// A number past the last one ends the ranges for a reader that adds to it, not for hayro.
+#[test]
+fn ranges_up_to_the_last_number_are_followed() {
+    for (padding, expected) in [(1_000, None), (4 << 20, Some("max_stream_bytes"))] {
+        let mut file = File::new();
+        file.object();
+        container(&mut file, "/Filter /FlateDecode", padding);
+        let data = file.end_after("4294967295 1", &[[0; 6]]);
+        assert_eq!(refused(data, a_megabyte()), expected, "{padding}");
+    }
+}
+
+/// hayro reads the short name of the filters first, which another object may give here.
+#[test]
+fn filters_elsewhere_are_refused_behind_those_of_an_image() {
+    let mut file = File::new();
+    file.object();
+    container(&mut file, "/F 5 0 R /Filter [/DCTDecode]", 4 << 20);
+    file.object();
+    file.data.extend(b"/FlateDecode\nendobj\n");
+    assert_eq!(refused(file.end(), a_megabyte()), Some("max_stream_bytes"));
+}
+
+/// Object 4 starts in a comment of object 5: both have the data of one stream, each its filters.
+#[test]
+fn objects_that_share_their_data_count_each() {
+    for (padding, expected) in [(1_000, None), (4 << 20, Some("max_stream_bytes"))] {
+        let (header, data) = members(padding);
+        let packed = deflate(&data);
+        let mut file = File::new();
+        let around = file.data.len();
+        file.data.extend(b"5 0 obj\n<< /F /AHx %");
+        file.starts = vec![file.data.len(), around];
+        let entries = format!("/N 3 /First {} /Filter /FlateDecode", header.len());
+        let length = packed.len();
+        file.data
+            .extend(format!("4 0 obj <<\n{entries} /Length {length} >>\nstream\n").bytes());
+        file.data.extend(&packed);
+        file.data.extend(b"\nendstream\nendobj\n");
+        // The one around is named first, and has object 9.
+        let [a, b, c, d] = u32::try_from(around).unwrap().to_be_bytes();
+        let data = file.end_after("5 1 9 1", &[[1, a, b, c, d, 0], [2, 0, 0, 0, 5, 0]]);
+        assert_eq!(refused(data, a_megabyte()), expected, "{padding}");
+    }
+}
+
+/// Plain objects, and as object 4 a cross-reference stream of `bytes`, that no table names.
+fn with_unused_section(bytes: usize) -> (Vec<u8>, usize) {
+    let mut data = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+        2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+        3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>\nendobj\n"
+        .to_vec();
+    let section = data.len();
+    let packed = deflate(&vec![0; bytes]);
+    let dict = "/Type /XRef /Size 5 /W [1 1 1] /Filter /FlateDecode";
+    data.extend(format!("4 0 obj\n<< {dict} /Length {} >>\nstream\n", packed.len()).bytes());
+    data.extend(packed);
+    data.extend(b"\nendstream\nendobj\n");
+    (data, section)
+}
+
+/// hayro reads the sections a trailer names before the entries of its own table, whatever those
+/// are, and gives up past 256 sections only once it has read as many.
+#[test]
+fn sections_count_in_the_order_they_are_read() {
+    for (bytes, expected) in [(3_000, None), (4 << 20, Some("max_stream_bytes"))] {
+        let (mut data, section) = with_unused_section(bytes);
+        let start = data.len();
+        data.extend(b"xref\n4294967295 1\n0000000009 00000 n \ntrailer\n");
+        data.extend(
+            format!("<< /Root 1 0 R /Prev {section} >>\nstartxref\n{start}\n%%EOF\n").bytes(),
+        );
+        assert_eq!(refused(data, a_megabyte()), expected, "numbers: {bytes}");
+
+        let (mut data, section) = with_unused_section(bytes);
+        let mut previous = String::new();
+        for _ in 0..300 {
+            let start = data.len();
+            data.extend(format!("xref\n0 0\ntrailer\n<< /Root 1 0 R {previous} >>\n").bytes());
+            previous = format!("/Prev {start}");
+        }
+        let start = data.len();
+        let other = previous.replace("Prev", "XRefStm");
+        data.extend(
+            format!(
+                "xref\n0 0\ntrailer\n<< /Root 1 0 R /Prev {section} {other} >>\n\
+                 startxref\n{start}\n%%EOF\n"
+            )
+            .bytes(),
+        );
+        assert_eq!(refused(data, a_megabyte()), expected, "sections: {bytes}");
+    }
+}
+
+/// The rest of the file is not part of a stream whose length is in another object.
+#[test]
+fn an_object_stream_is_no_longer_than_the_length_another_object_gives() {
+    let mut file = File::new();
+    file.object();
+    let (header, data) = members(0);
+    let dict = format!("/Type /ObjStm /N 3 /First {}", header.len());
+    file.data
+        .extend(format!("<< {dict} /Length 5 0 R >>\nstream\n").bytes());
+    file.data.extend(&data);
+    file.data.extend(b"\nendstream\nendobj\n");
+    file.object();
+    file.data
+        .extend(format!("{}\nendobj\n", data.len()).bytes());
+    file.object();
+    file.stream("", &vec![b'x'; 4 << 20]);
+    assert_eq!(refused(file.end(), a_megabyte()), None);
+}
+
+/// hayro keeps where each object of an object stream is, and four bytes are enough to name one.
+#[test]
+fn object_streams_naming_too_many_objects_are_refused() {
+    let count = 9_000_000;
+    let mut file = File::new();
+    file.object();
+    let dict = format!(
+        "/Type /ObjStm /Filter /FlateDecode /N {count} /First {}",
+        count * 4
+    );
+    file.stream(&dict, &deflate(&b"1 0 ".repeat(count)));
+    assert_eq!(
+        refused(file.end(), Limits::default()),
+        Some("objects in object streams")
+    );
+}
+
+/// The end of this one is far from its start, and each entry leads to it.
+#[test]
+fn an_object_many_entries_name_is_read_once() {
+    let mut file = File::new();
+    file.object();
+    container(&mut file, "/Filter /FlateDecode", 0);
+    let start = u32::try_from(file.data.len()).unwrap().to_be_bytes();
+    file.object();
+    let filling = "x".repeat(1 << 20);
+    file.data
+        .extend(format!("<< /Length 1 >>\nstream\n{filling}\nendstream\nendobj\n").bytes());
+    let times = 100_000;
+    let [a, b, c, d] = start;
+    let mut rows = vec![[1, a, b, c, d, 0]; times];
+    rows.push([2, 0, 0, 0, 5, 0]);
+    let data = file.end_after(&format!("{}9 1", "5 1 ".repeat(times)), &rows);
+    assert_eq!(refused(data, Limits::default()), None);
+}
+
+/// The data of an image has the start of many objects: hayro gives up on these at once.
+#[test]
+fn data_that_look_like_objects_take_no_time() {
+    let mut file = File::new();
+    file.object();
+    container(&mut file, "/Type /ObjStm /Filter /FlateDecode", 0);
+    file.object();
+    file.stream(
+        "",
+        &b"<<[no <<<no <</A[[/B no << /A [1 (b) no ".repeat(100_000),
+    );
+    assert_eq!(refused(file.end(), Limits::default()), None);
+}
+
+/// Each dictionary is read to the end of the file, which the string in it lacks: the square of
+/// its size.
+#[test]
+fn dictionaries_without_an_end_are_not_read_past_the_deadline() {
+    let mut data = b"%PDF-1.7\n%/ObjStm\n".to_vec();
+    data.extend(b"<<( ".repeat(500_000));
+    let mut limits = Limits::default();
+    let start = Instant::now();
+    limits.deadline = Some(start + Duration::from_millis(100));
+    let opened = Document::open(data, &OpenOptions::default().limits(limits));
+    assert!(matches!(opened, Err(Error::Timeout)), "{opened:?}");
+    assert!(start.elapsed() < Duration::from_secs(10));
 }

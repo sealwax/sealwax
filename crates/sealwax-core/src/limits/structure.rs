@@ -5,23 +5,23 @@
 //! dictionary says. When the cross-reference is wrong, at any time later too, it reads the file
 //! from start to end and takes those whose `/Type` says so. Both are followed here as it does.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use hayro_syntax::Filter;
-use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Stream};
+use hayro_syntax::object::{Dict, MaybeRef, Object, ObjectIdentifier, Stream};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
 
+use super::cross_reference::{Entries, MAX_ENTRIES, Objects};
+use super::repair;
+use super::work::{Work, as_u64, read_in_vain};
 use super::{Limits, exceeded};
 use crate::error::Result;
 
 /// The sections of a cross-reference hayro follows.
 const MAX_SECTIONS: usize = 256;
-/// The objects in use all sections may name together: the most a document may have is 8,388,607.
-/// hayro keeps each, and a section of 256 MB could name as many objects as it has bytes.
-const MAX_ENTRIES: usize = 1 << 23;
 /// The bytes hayro may decode looking for the trailer of a damaged file: for each, it decodes
 /// again the object stream with the catalog.
-const MAX_TRAILER_BYTES: u64 = 1 << 32;
+const MAX_TRAILER_BYTES: u64 = 1 << 31;
 
 /// Check that the streams hayro decodes whole to open the document in `data` decode, together
 /// and at every stage of their filters, to at most [`Limits::max_stream_bytes`].
@@ -31,8 +31,10 @@ pub(crate) fn check_structure_streams(data: &[u8], limits: &Limits) -> Result<()
     let mut structure = Structure {
         data,
         limits,
+        work: Work::new(data.len(), limits),
         total: 0,
         largest: 0,
+        members: 0,
         checked: HashSet::new(),
     };
     structure.cross_reference()?;
@@ -45,50 +47,23 @@ pub(crate) fn check_structure_streams(data: &[u8], limits: &Limits) -> Result<()
 struct Structure<'d> {
     data: &'d [u8],
     limits: &'d Limits,
+    work: Work<'d>,
     /// What the streams checked decode to together, and the largest of them.
     total: u64,
     largest: u64,
-    /// Where the data of the object streams checked start.
+    /// The objects the object streams hold: hayro keeps where each is.
+    members: u64,
+    /// Where the objects and the dictionaries of the object streams checked start.
     checked: HashSet<usize>,
-}
-
-/// What the sections of a cross-reference say.
-#[derive(Default)]
-struct Entries {
-    /// Objects by number, with where each starts.
-    objects: Vec<(u32, usize)>,
-    /// The numbers of the object streams.
-    containers: HashSet<u32>,
-    /// The sections still to read.
-    pending: Vec<usize>,
-    count: usize,
-}
-
-impl Entries {
-    /// Add the section `dict` names in `key`.
-    fn follow(&mut self, dict: &Dict<'_>, key: &[u8]) {
-        let section = dict.get::<i32>(key).map(usize::try_from);
-        self.pending
-            .extend(section.and_then(std::result::Result::ok));
-    }
-
-    fn counted(&mut self) -> Result<()> {
-        self.count += 1;
-        if self.count > MAX_ENTRIES {
-            return Err(exceeded("cross-reference entries"));
-        }
-        Ok(())
-    }
 }
 
 impl<'d> Structure<'d> {
     /// Check the streams of the cross-reference `startxref` leads to, and the object streams it
     /// names.
     fn cross_reference(&mut self) -> Result<()> {
-        let mut entries = Entries::default();
-        entries.pending.extend(last_section(self.data));
+        let mut entries = Entries::new(self.data);
         let mut visited = HashSet::new();
-        while let Some(at) = entries.pending.pop() {
+        while let Some(at) = entries.next_section() {
             if !visited.insert(at) {
                 continue;
             }
@@ -100,24 +75,18 @@ impl<'d> Structure<'d> {
             reader.jump(at);
             reader.skip_white_spaces_and_comments();
             let mut object = reader.clone();
-            if object.read_without_context::<ObjectIdentifier>().is_some() {
-                if let Some(section) = stream_at(&mut object) {
-                    self.stream_section(&section, &mut entries)?;
-                }
-            } else {
-                table_section(&mut reader, &mut entries)?;
+            if object.read_without_context::<ObjectIdentifier>().is_none() {
+                entries.table(&mut reader)?;
+            } else if let Some(section) = self.stream_at(&mut object)? {
+                self.section(&section, &mut entries)?;
             }
         }
-        for (number, at) in &entries.objects {
-            if entries.containers.contains(number) {
-                self.container(*at)?;
-            }
-        }
-        Ok(())
+        let (objects, containers) = entries.read();
+        self.containers(&objects, &containers)
     }
 
-    /// Check and read the cross-reference stream `section`, up to what hayro cannot read.
-    fn stream_section(&mut self, section: &Stream<'d>, entries: &mut Entries) -> Result<()> {
+    /// Check and read cross-reference stream `section`.
+    fn section(&mut self, section: &Stream<'d>, entries: &mut Entries) -> Result<()> {
         let dict = section.dict();
         entries.follow(dict, b"Prev");
         // Without these, hayro does not decode it.
@@ -125,117 +94,86 @@ impl<'d> Structure<'d> {
         else {
             return Ok(());
         };
-        self.count(section)?;
-        let Ok(data) = section.decoded_data() else {
-            return Ok(());
-        };
-        let mut rows = Reader::new(&data);
-        let ranges = match dict.get::<Array<'_>>(b"Index") {
-            Some(index) => index.iter::<(u32, u32)>().collect(),
-            None => vec![(0, size)],
-        };
-        for (first, count) in ranges {
-            for number in first..first.saturating_add(count) {
-                let Some((kind, field)) = row(&mut rows, widths) else {
-                    return Ok(());
-                };
-                match kind {
-                    0 => continue,
-                    1 => entries
-                        .objects
-                        .extend(usize::try_from(field).map(|at| (number, at))),
-                    _ => {
-                        entries.containers.insert(field);
-                    }
-                }
-                entries.counted()?;
-            }
-        }
-        Ok(())
+        self.count(section, &Objects::default())?;
+        entries.rows(section, size, widths)
     }
 
     /// Check the object streams hayro finds when it reads the whole file.
     fn repaired(&mut self) -> Result<()> {
-        let ctx = ReaderContext::dummy();
-        let mut reader = Reader::new(self.data);
-        let mut objects = HashMap::new();
-        let mut containers = HashSet::new();
-        let (mut last, mut trailers, mut tokens) = (None, 0_u64, 0_u32);
-        while let Some(byte) = reader.peek_byte() {
-            tokens = tokens.wrapping_add(1);
-            if tokens.is_multiple_of(4096) {
-                self.limits.check_time()?;
-            }
-            let at = reader.offset();
-            if byte.is_ascii_digit() {
-                if let Some(id) = reader.read_without_context::<ObjectIdentifier>() {
-                    let mut object = reader.clone();
-                    object.skip_white_spaces_and_comments();
-                    if object.skip::<Object<'_>>(false).is_some() {
-                        // An object stream has generation 0.
-                        if id.gen_number == 0 {
-                            objects.insert(id.obj_number, at);
-                        }
-                        last = Some(id.obj_number);
-                    }
-                    continue;
-                }
-            } else if let Some(dict) = reader.read_with_context::<Dict<'_>>(&ctx) {
-                trailers += u64::from(dict.contains_key(b"Root"));
-                if dict.get::<Name<'_>>(b"Type").as_deref() == Some(b"ObjStm") {
-                    let mut stream = Reader::new(self.data);
-                    stream.jump(at);
-                    if let Some(stream) = stream_at(&mut stream) {
-                        self.object_stream(&stream)?;
-                        // The objects it holds are then looked for in the last object read,
-                        // which may be another one.
-                        containers.extend(last);
-                    }
-                }
-                continue;
-            }
-            reader.forward_while(|byte| !is_white_space(byte));
-            if reader.offset() == at {
-                reader.forward();
-            }
+        let found = repair::scan(self.data, &mut self.work)?;
+        for start in &found.typed {
+            self.object_stream(*start, &found.objects)?;
         }
-        for at in containers.iter().filter_map(|number| objects.get(number)) {
-            self.container(*at)?;
-        }
-        if trailers.saturating_mul(self.largest) > MAX_TRAILER_BYTES {
+        self.containers(&found.objects, &found.containers)?;
+        if found.trailers.saturating_mul(self.largest) > MAX_TRAILER_BYTES {
             return Err(exceeded("trailers"));
         }
         Ok(())
     }
 
-    /// Check the object that starts at `at`, an object stream if it is a stream.
-    fn container(&mut self, at: usize) -> Result<()> {
-        let mut reader = Reader::new(self.data);
-        reader.jump(at);
-        if reader.read_without_context::<ObjectIdentifier>().is_none() {
-            return Ok(());
-        }
-        match stream_at(&mut reader) {
-            Some(stream) => self.object_stream(&stream),
-            None => Ok(()),
-        }
-    }
-
-    fn object_stream(&mut self, stream: &Stream<'d>) -> Result<()> {
-        if self.checked.insert(self.start_of(stream)) {
-            self.count(stream)?;
+    /// Check those of `objects` whose number is in `containers`, object streams if they are
+    /// streams.
+    fn containers(&mut self, objects: &Objects, containers: &HashSet<u32>) -> Result<()> {
+        for number in containers {
+            for (_, start) in objects.starts_of(*number) {
+                self.work.read(0)?;
+                // Many entries may lead to one object.
+                if !self.checked.insert(*start) {
+                    continue;
+                }
+                let mut reader = Reader::new(self.data);
+                reader.jump(*start);
+                if reader.read_without_context::<ObjectIdentifier>().is_some() {
+                    reader.skip_white_spaces_and_comments();
+                    self.work.read(reader.offset().saturating_sub(*start))?;
+                    self.object_stream(reader.offset(), objects)?;
+                }
+            }
         }
         Ok(())
     }
 
-    /// Where the data of `stream` start.
-    fn start_of(&self, stream: &Stream<'d>) -> usize {
-        let data = stream.raw_data().as_ptr().addr();
-        data.saturating_sub(self.data.as_ptr().addr())
+    /// Check the object stream whose dictionary starts at `start`.
+    fn object_stream(&mut self, start: usize, objects: &Objects) -> Result<()> {
+        if !self.checked.insert(start) {
+            return Ok(());
+        }
+        let mut reader = Reader::new(self.data);
+        reader.jump(start);
+        let Some(stream) = self.stream_at(&mut reader)? else {
+            return Ok(());
+        };
+        let counted = self.count(&stream, objects)?;
+        // Two numbers and what separates them, for each object, before the first one.
+        let number = |key: &[u8]| stream.dict().get::<usize>(key).map_or(u64::MAX, as_u64);
+        let most = number(b"First").min(counted) / 4;
+        self.members = self.members.saturating_add(number(b"N").min(most));
+        if self.members > MAX_ENTRIES {
+            return Err(exceeded("objects in object streams"));
+        }
+        Ok(())
+    }
+
+    /// The stream whose dictionary comes next.
+    fn stream_at(&mut self, reader: &mut Reader<'d>) -> Result<Option<Stream<'d>>> {
+        reader.skip_white_spaces_and_comments();
+        let start = reader.offset();
+        let stream = reader.read_indirect::<Stream<'d>>(&ReaderContext::dummy());
+        self.work.read(match stream {
+            Some(_) => reader.offset().saturating_sub(start),
+            None => read_in_vain(reader),
+        })?;
+        Ok(stream)
     }
 
     /// Count what `stream` decodes to.
-    fn count(&mut self, stream: &Stream<'d>) -> Result<()> {
+    fn count(&mut self, stream: &Stream<'d>, objects: &Objects) -> Result<u64> {
+        self.limits.check_time()?;
+        // What another object says cannot be read yet, and no writer does it for the filters.
+        let filters: [&[u8]; 4] = [b"F", b"Filter", b"DP", b"DecodeParms"];
+        if filters.iter().any(|key| has_reference(stream.dict(), key)) {
+            return Err(exceeded("max_stream_bytes"));
+        }
         // hayro decodes no image here.
         let image = |filter: &Filter| {
             matches!(
@@ -247,99 +185,38 @@ impl<'d> Structure<'d> {
             )
         };
         if stream.filters().iter().any(image) {
-            return Ok(());
-        }
-        self.limits.check_time()?;
-        let dict = stream.dict();
-        // What another object says cannot be read yet: no writer does it for the filters, and the
-        // length does not matter to them, which end by themselves.
-        let filters: [&[u8]; 4] = [b"F", b"Filter", b"DP", b"DecodeParms"];
-        if filters.iter().any(|key| has_reference(dict, key)) {
-            return Err(exceeded("max_stream_bytes"));
+            return Ok(0);
         }
         let raw = stream.raw_data();
-        let data = if has_reference(dict, b"Length") {
-            self.data.get(self.start_of(stream)..).unwrap_or(&raw)
-        } else {
-            &raw
-        };
+        let data = self.longest(stream, &raw, objects)?;
         let left = self.limits.max_stream_bytes.saturating_sub(self.total);
         let counted = self.limits.count_data(stream, data, left)?;
         self.total = self.total.saturating_add(counted);
         self.largest = self.largest.max(counted);
-        Ok(())
+        Ok(counted)
     }
-}
 
-/// Where the last section of the cross-reference is said to start.
-fn last_section(data: &[u8]) -> Option<usize> {
-    let keyword = b"startxref";
-    let mut reader = Reader::new(data);
-    reader.jump(memchr::memmem::rfind(data, keyword)? + keyword.len());
-    reader.skip_white_spaces_and_comments();
-    usize::try_from(reader.read_without_context::<i32>()?).ok()
-}
-
-/// The stream whose dictionary comes next.
-fn stream_at<'d>(reader: &mut Reader<'d>) -> Option<Stream<'d>> {
-    reader.skip_white_spaces_and_comments();
-    reader.read_indirect::<Stream<'d>>(&ReaderContext::dummy())
-}
-
-/// The kind and the second field of the next row of a cross-reference stream. The kind takes a
-/// byte for hayro, whatever its width.
-fn row(rows: &mut Reader<'_>, [kind, second, third]: [u8; 3]) -> Option<(u8, u32)> {
-    let kind = if kind == 0 { 1 } else { rows.read_byte()? };
-    let field = rows.read_bytes(usize::from(second))?;
-    rows.skip_bytes(usize::from(third))?;
-    if field.is_empty() || field.len() > 8 || kind > 2 {
-        return None;
-    }
-    let value = field
-        .iter()
-        .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
-    match kind {
-        0 => Some((0, 0)),
-        _ => Some((kind, u32::try_from(value).ok()?)),
-    }
-}
-
-/// Read the cross-reference table at `reader`, up to what hayro cannot read.
-fn table_section(reader: &mut Reader<'_>, entries: &mut Entries) -> Result<()> {
-    const ENTRY: usize = 20;
-    if reader.forward_tag(b"xref").is_none() {
-        return Ok(());
-    }
-    loop {
-        reader.skip_white_spaces();
-        let Some(first) = reader.read_without_context::<u32>() else {
-            break;
+    /// The most `stream`, read as `raw` up to the first `endstream`, may hold when another object
+    /// gives its length: all the rest of the file if that one cannot be read yet.
+    fn longest<'b>(
+        &mut self,
+        stream: &Stream<'d>,
+        raw: &'b [u8],
+        objects: &Objects,
+    ) -> Result<&'b [u8]>
+    where
+        'd: 'b,
+    {
+        let Some(MaybeRef::Ref(length)) = stream.dict().get_raw::<Object<'_>>(b"Length") else {
+            return Ok(raw);
         };
-        reader.skip_white_spaces();
-        let Some(count) = reader.read_without_context::<u32>() else {
-            return Ok(());
-        };
-        reader.skip_white_spaces();
-        for number in first..first.saturating_add(count) {
-            let Some(entry) = reader.read_bytes(ENTRY) else {
-                return Ok(());
-            };
-            if entry.get(17) == Some(&b'n') {
-                let at = entry.get(..10).and_then(|at| str::from_utf8(at).ok());
-                let at = at.and_then(|at| at.parse().ok());
-                entries.objects.extend(at.map(|at: usize| (number, at)));
-                entries.counted()?;
-            }
-        }
+        let start = raw.as_ptr().addr();
+        let start = start.saturating_sub(self.data.as_ptr().addr());
+        let length = objects.number(self.data, length.obj_number, &mut self.work)?;
+        let length = length.unwrap_or(usize::MAX).max(raw.len());
+        let end = start.saturating_add(length).min(self.data.len());
+        Ok(self.data.get(start..end).unwrap_or(raw))
     }
-    if reader.forward_tag(b"trailer").is_some() {
-        reader.skip_white_spaces();
-        if let Some(trailer) = reader.read_with_context::<Dict<'_>>(&ReaderContext::dummy()) {
-            entries.follow(&trailer, b"Prev");
-            entries.follow(&trailer, b"XRefStm");
-        }
-    }
-    Ok(())
 }
 
 /// Whether entry `key` of `dict` is, or holds, a reference to another object.
@@ -391,8 +268,4 @@ fn is_name(mut data: &[u8], name: &[u8]) -> bool {
         data = rest;
         byte == Some(*expected)
     })
-}
-
-fn is_white_space(byte: u8) -> bool {
-    matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
 }
