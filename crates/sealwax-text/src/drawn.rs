@@ -144,7 +144,15 @@ impl<'a> Device<'a> for Collector<'_> {
 
     fn push_clip_path(&mut self, _: &ClipPath) {}
 
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
 
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
         let invisible = matches!(mode, DrawMode::Invisible);
@@ -157,7 +165,7 @@ impl<'a> Device<'a> for Collector<'_> {
                 HayroGlyph::Outline(outline) => {
                     let outline_box = *self
                         .outlines
-                        .entry(outline.identifier().cache_key())
+                        .entry(outline.identifier().glyph_key())
                         .or_insert_with(|| {
                             let path = outline.outline();
                             (!path.elements().is_empty()).then(|| path.bounding_box())

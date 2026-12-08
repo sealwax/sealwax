@@ -13,6 +13,9 @@ categories.workspace = true
 
 [dependencies]
 flate2 = "1"
+# What flate2 decodes with by default, used directly to measure damaged data: it gives what it
+# decoded before the damage (MIT OR Zlib OR Apache-2.0).
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 hayro-syntax.workspace = true
 # Finds the structure streams in a whole file when it opens, vectorised (MIT OR Unlicense).
 memchr = "2.7"

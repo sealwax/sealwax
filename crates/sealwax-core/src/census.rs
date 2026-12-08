@@ -153,7 +153,7 @@ impl Document {
         for (index, page) in pdf.pages().iter().enumerate() {
             let raw = page.raw();
             if let Some(annots) = raw.get::<Array<'_>>(b"Annots") {
-                for annot in annots.iter::<Dict<'_>>() {
+                for annot in annots.filter_iter::<Dict<'_>>() {
                     let subtype = name(&annot, b"Subtype").unwrap_or_else(|| "none".into());
                     let entry = census.annotations.entry(subtype).or_default();
                     entry.0 += 1;

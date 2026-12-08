@@ -4,7 +4,7 @@
 //! it shows, and of every pattern, over the area it paints, each time one is drawn, the soft
 //! masks, and the outlines. A page is therefore interpreted a first time with a [`Meter`], which
 //! adds these up as the renderer would and draws nothing; the only images it decodes are
-//! stencils, whose paint cannot be read otherwise. The bytes are measured on hayro 0.9, rounded
+//! stencils, whose paint cannot be read otherwise. The bytes are measured on hayro 0.10, rounded
 //! up.
 
 use std::cell::RefCell;
@@ -30,6 +30,8 @@ use sealwax_text::CodedImage;
 
 /// A pixel of an image or a pattern.
 const PIXEL: f64 = 4.0;
+/// A pixel of a shading while it is sampled.
+const SAMPLE: f64 = 16.0;
 /// Anything drawn, whatever its size.
 const DRAWN: f64 = 64.0;
 /// A pixel along an outline.
@@ -152,25 +154,27 @@ impl Meter {
     }
 
     /// `paint` over `area`, in pixels.
-    fn paint(&mut self, paint: &Paint<'_>, area: Rect, stroke: bool) {
+    fn paint(&mut self, paint: &Paint<'_>, area: Rect) {
         let Paint::Pattern(pattern) = paint else {
             return;
         };
         let area = area.intersect(self.target);
         match &**pattern {
             Pattern::Shading(shading) => {
-                if sampled(shading, area) {
-                    let (width, height) = texture_dimensions(area, 1.0);
-                    self.keep(f64::from(width) * f64::from(height) * PIXEL);
+                if sampled(shading) {
+                    let (width, height) = texture_dimensions(area.expand(), 1.0);
+                    let pixels = f64::from(width) * f64::from(height);
+                    self.hold(pixels * (SAMPLE + PIXEL));
+                    self.keep(pixels * PIXEL);
                 }
             }
-            Pattern::Tiling(tiling) => self.tiles(tiling, area, stroke),
+            Pattern::Tiling(tiling) => self.tiles(tiling, area),
         }
     }
 
     /// The renderer draws the cell of a pattern to an image, which it repeats; an area smaller
     /// than the cell has an image of its own size.
-    fn tiles(&mut self, tiling: &TilingPattern<'_>, area: Rect, stroke: bool) {
+    fn tiles(&mut self, tiling: &TilingPattern<'_>, area: Rect) {
         let area = tiling.matrix.inverse().transform_rect_bbox(area);
         let (x_advance, y_advance) = x_y_advances(&tiling.matrix);
         let (cell, across, down) = (tiling.bbox, x_advance.length(), y_advance.length());
@@ -193,7 +197,7 @@ impl Meter {
                 }
                 read += 1.0;
                 let offset = Affine::translate((across, down));
-                tiling.interpret(&mut drawn, to_image * offset, stroke);
+                tiling.interpret(&mut drawn, to_image * offset);
             }
         }
         let times = (copies / COPIES_READ).max(1.0);
@@ -261,7 +265,7 @@ impl Meter {
                 if matches!(paint, Paint::Pattern(_)) {
                     self.hold(self.target.area() * PIXEL);
                     self.keep(self.target.area());
-                    self.paint(paint, area, false);
+                    self.paint(paint, area);
                 }
             },
             Some((1, 1)),
@@ -280,7 +284,7 @@ impl<'a> Device<'a> for Meter {
         for line in lines(draw_mode) {
             self.outline(length);
             let reach = line.map_or(0.0, |line| line_width(props.transform, line.line_width));
-            self.paint(&props.paint, area.inflate(reach, reach), line.is_some());
+            self.paint(&props.paint, area.inflate(reach, reach));
         }
     }
 
@@ -296,6 +300,8 @@ impl<'a> Device<'a> for Meter {
         _opacity: f32,
         mask: Option<SoftMask<'a>>,
         _blend_mode: BlendMode,
+        _isolated: bool,
+        _knockout: bool,
     ) {
         if self.passed().is_none() {
             self.outline(0.0);
@@ -313,7 +319,7 @@ impl<'a> Device<'a> for Meter {
             return;
         }
         self.mask(props.soft_mask.as_ref());
-        for line in lines(draw_mode) {
+        for _ in lines(draw_mode) {
             let mut area: Option<Rect> = None;
             for glyph in glyph_run.glyphs() {
                 match &**glyph {
@@ -331,7 +337,7 @@ impl<'a> Device<'a> for Meter {
                 }
             }
             if let Some(area) = area {
-                self.paint(&props.paint, area, line.is_some());
+                self.paint(&props.paint, area);
             }
         }
     }
@@ -379,9 +385,8 @@ impl<'a> Device<'a> for Meter {
     fn pop_transparency_group(&mut self) {}
 }
 
-/// Whether the renderer draws `shading` over `area` from samples, one a pixel, and not as a
-/// gradient.
-fn sampled(shading: &ShadingPattern, area: Rect) -> bool {
+/// Whether the renderer draws `shading` from samples, one a pixel, and not as a gradient.
+fn sampled(shading: &ShadingPattern) -> bool {
     if !matches!(
         *shading.shading.shading_type,
         ShadingType::RadialAxial { .. }
@@ -391,7 +396,7 @@ fn sampled(shading: &ShadingPattern, area: Rect) -> bool {
     let encoded = shading.encode();
     match &encoded.shading_type {
         EncodedShadingType::RadialAxial(gradient) => gradient
-            .as_svg_gradient(&encoded, area, GRADIENT_TOLERANCE)
+            .as_svg_gradient(&encoded, GRADIENT_TOLERANCE)
             .is_none(),
         _ => true,
     }

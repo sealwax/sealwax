@@ -349,7 +349,7 @@ fn glyph_boxes(font: &Dict<'_>) -> Option<[f64; 4]> {
         if &data[op.operator.clone()] != b"d1" {
             continue;
         }
-        let numbers: Vec<f64> = operands(&data[op.start..op.operator.start])
+        let numbers: Vec<f64> = operands(&data, &op)
             .into_iter()
             .filter_map(|operand| match operand {
                 Operand::Number(n) => Some(n),

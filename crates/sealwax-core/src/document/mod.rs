@@ -51,7 +51,8 @@ impl Default for OpenOptions {
 
 impl OpenOptions {
     /// The user or owner password. Documents encrypted with an empty user password open without
-    /// one, as they do in every viewer.
+    /// one, as they do in every viewer, and with any: opening one does not tell that `password`
+    /// is its own.
     pub fn password(mut self, password: impl Into<String>) -> Self {
         self.password = password.into();
         self

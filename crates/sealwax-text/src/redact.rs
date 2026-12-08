@@ -25,7 +25,7 @@ use std::ops::Range;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use hayro_font::{Font, FontCache};
+use hayro_font::{CharCode, Font, FontCache};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_interpret::font::GlyphRun;
@@ -45,7 +45,7 @@ use sealwax_core::{Dict, Document, Limits, Name, ObjId, Object, Rect, Stream};
 
 use crate::coded::CodedImage;
 use crate::images::stream_of;
-use crate::scan::{Op, Operand, dict_entries, object_end, operands, operators};
+use crate::scan::{Op, Operand, dict_entries, object_end, operands, operator, operators};
 
 /// Glyph units per em (hayro-font's).
 const UNITS: f64 = 1000.0;
@@ -54,6 +54,9 @@ const DESCENT: f64 = 0.2;
 const ASCENT: f64 = 0.8;
 /// How deep form XObjects are followed.
 const MAX_DEPTH: usize = 12;
+/// How many graphics states are followed, saved one in another: hayro keeps 65,535, those it
+/// saves around each form included, and restores none past them.
+const MAX_SAVED: usize = 65_000;
 /// The most pixels an image is decoded with to blank some (a page scanned at 600 dpi has 35
 /// million): a larger one under an area is taken out whole.
 const MAX_BLANKED_PIXELS: u64 = 1 << 26;
@@ -217,35 +220,32 @@ pub fn redact(
 /// The properties written in `BDC` operator `op`.
 fn inline_properties(content: &[u8], op: &Op) -> Properties {
     let operands = &content[op.start..op.operator.start];
-    let Some((entries, dict)) = dict_entries(operands, object_end(operands, 0)) else {
-        return Properties::Inline {
-            mcid: None,
-            stripped: None,
-        };
-    };
-    let mcid = entries
-        .iter()
-        .find(|entry| entry.key == b"MCID")
-        .and_then(|entry| std::str::from_utf8(&operands[entry.value.clone()]).ok())
-        .and_then(|value| value.trim().parse().ok());
-    let stripped = entries
-        .iter()
-        .any(|entry| STANDS_FOR.contains(&entry.key.as_slice()))
-        .then(|| {
-            let mut out = operands[..dict.start].to_vec();
-            out.extend_from_slice(b"<<");
-            for entry in &entries {
-                if !STANDS_FOR.contains(&entry.key.as_slice()) {
-                    out.push(b' ');
-                    out.extend_from_slice(&operands[entry.whole.clone()]);
-                }
-            }
-            out.extend_from_slice(b" >>");
-            out.extend_from_slice(&operands[dict.end..]);
-            out.push(b' ');
-            out.extend_from_slice(&content[op.operator.clone()]);
-            (op.start..op.end, out)
-        });
+    // The last dictionary is the one read; a text in another would still be in the file.
+    let mut entries = Vec::new();
+    let mut mcid = None;
+    let mut at = 0;
+    while at < operands.len() {
+        if let Some((found, _)) = dict_entries(operands, at) {
+            mcid = found
+                .iter()
+                .find(|entry| entry.key == b"MCID")
+                .and_then(|entry| std::str::from_utf8(&operands[entry.value.clone()]).ok())
+                .and_then(|value| value.trim().parse().ok());
+            entries.extend(found);
+        }
+        at = object_end(operands, at);
+    }
+    let cuts: Vec<Replacement> = entries
+        .into_iter()
+        .filter(|entry| STANDS_FOR.contains(&entry.key.as_slice()))
+        .map(|entry| (entry.whole, Vec::new()))
+        .collect();
+    let stripped = (!cuts.is_empty()).then(|| {
+        let mut out = replaced(operands, cuts);
+        out.push(b' ');
+        out.extend_from_slice(&content[op.operator.clone()]);
+        (op.start..op.end, out)
+    });
     Properties::Inline { mcid, stripped }
 }
 
@@ -446,6 +446,10 @@ struct State<'a> {
     scale: f64,
     leading: f64,
     rise: f64,
+    /// The text matrix and the text line matrix: hayro saves them with the rest, and a form
+    /// drawn in a text object starts from them.
+    tm: Affine,
+    tlm: Affine,
     /// The patterns the fill and the stroke colours are (`scn`, `SCN`): a form inherits them.
     fill_pattern: Option<PatternColour>,
     stroke_pattern: Option<PatternColour>,
@@ -474,6 +478,8 @@ impl Default for State<'_> {
             scale: 1.0,
             leading: 0.0,
             rise: 0.0,
+            tm: Affine::IDENTITY,
+            tlm: Affine::IDENTITY,
             fill_pattern: None,
             stroke_pattern: None,
         }
@@ -498,6 +504,8 @@ struct Walker<'a, 'r> {
     /// The marked-content sequences open, through the forms drawn: indexes into the plan's
     /// sequences (`None` for a `BMC`, which has no properties).
     marked: Vec<Option<usize>>,
+    /// The graphics states saved, through the forms drawn.
+    saved: usize,
     /// How many times something was taken out.
     taken: usize,
 }
@@ -535,6 +543,7 @@ fn plan(
         plan: Plan::default(),
         shown: HashMap::new(),
         marked: Vec::new(),
+        saved: 0,
         taken: 0,
     };
     walker.walk(Source::Page, content, page.resources(), State::default(), 0)?;
@@ -580,8 +589,6 @@ impl<'a> Walker<'a, '_> {
     ) -> sealwax_core::Result<()> {
         let mut state = initial;
         let mut stack: Vec<State<'a>> = Vec::new();
-        let mut tm = Affine::IDENTITY;
-        let mut tlm = Affine::IDENTITY;
         // The path being built: its operators (another may come between them, a text object
         // drawn in the middle of a path), the box of its points in user space, and whether it
         // clips.
@@ -591,8 +598,8 @@ impl<'a> Walker<'a, '_> {
         // close with it.
         let base = self.marked.len();
         for (index, op) in operators(content).iter().enumerate() {
-            let operator = &content[op.operator.clone()];
-            let args = operands(&content[op.start..op.operator.start]);
+            let operator = &*operator(content, op);
+            let args = operands(content, op);
             let number = |at: usize| -> Option<f64> {
                 match args.get(at) {
                     Some(Operand::Number(n)) => Some(*n),
@@ -687,10 +694,17 @@ impl<'a> Walker<'a, '_> {
                     clips = false;
                 }
                 b"scn" | b"SCN" => {
-                    let name = match args.last() {
-                        Some(Operand::Name(name)) => Some(name.clone()),
+                    // hayro ignores a colour of anything but numbers and a name.
+                    if !args
+                        .iter()
+                        .all(|arg| matches!(arg, Operand::Number(_) | Operand::Name(_)))
+                    {
+                        continue;
+                    }
+                    let name = args.iter().rev().find_map(|arg| match arg {
+                        Operand::Name(name) => Some(name.clone()),
                         _ => None,
-                    };
+                    });
                     let stroke = operator == b"SCN";
                     if let Some(name) = &name {
                         self.plan.pattern_sets.entry(source).or_default().push((
@@ -720,9 +734,14 @@ impl<'a> Walker<'a, '_> {
                 b"w" => state.line_width = number(0).unwrap_or(state.line_width),
                 b"BMC" => self.marked.push(None),
                 b"BDC" => {
-                    let properties = match args.get(1) {
-                        Some(Operand::Name(name)) => Properties::Named(name.clone()),
-                        _ => inline_properties(content, op),
+                    // After the tag; `/Span /P 7 BDC` still names the texts of `/P`.
+                    let named = args.iter().skip(1).rev().find_map(|arg| match arg {
+                        Operand::Name(name) => Some(name.clone()),
+                        _ => None,
+                    });
+                    let properties = match (args.last(), named) {
+                        (Some(Operand::Other), _) | (_, None) => inline_properties(content, op),
+                        (_, Some(name)) => Properties::Named(name),
                     };
                     self.marked.push(Some(self.plan.sequences.len()));
                     self.plan.sequences.push(Sequence {
@@ -737,14 +756,27 @@ impl<'a> Walker<'a, '_> {
                     }
                 }
                 b"BI" => {
+                    // Without its end, what follows is not drawn by hayro, but may be by others.
+                    if !content[..op.end].ends_with(b"EI") {
+                        return Err(sealwax_core::Error::Malformed);
+                    }
                     let before = self.taken;
                     self.image(source, op, &content[op.start..op.end], resources, &state);
                     let used = state.fill_pattern.clone().into_iter().collect();
                     self.used_patterns(used, self.taken != before);
                 }
-                b"q" => stack.push(state.clone()),
+                b"q" => {
+                    if self.saved >= MAX_SAVED {
+                        return Err(sealwax_core::Error::LimitExceeded {
+                            what: "redaction saved states",
+                        });
+                    }
+                    self.saved += 1;
+                    stack.push(state.clone());
+                }
                 b"Q" => {
                     if let Some(saved) = stack.pop() {
+                        self.saved -= 1;
                         state = saved;
                     }
                 }
@@ -756,29 +788,29 @@ impl<'a> Walker<'a, '_> {
                     }
                 }
                 b"BT" => {
-                    tm = Affine::IDENTITY;
-                    tlm = Affine::IDENTITY;
+                    state.tm = Affine::IDENTITY;
+                    state.tlm = Affine::IDENTITY;
                 }
                 b"Td" | b"TD" => {
                     if let (Some(x), Some(y)) = (number(0), number(1)) {
                         if operator == b"TD" {
                             state.leading = -y;
                         }
-                        tlm *= Affine::translate((x, y));
-                        tm = tlm;
+                        state.tlm *= Affine::translate((x, y));
+                        state.tm = state.tlm;
                     }
                 }
                 b"Tm" => {
                     if let [Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)] =
                         [0, 1, 2, 3, 4, 5].map(number)
                     {
-                        tlm = Affine::new([a, b, c, d, e, f]);
-                        tm = tlm;
+                        state.tlm = Affine::new([a, b, c, d, e, f]);
+                        state.tm = state.tlm;
                     }
                 }
                 b"T*" => {
-                    tlm *= Affine::translate((0.0, -state.leading));
-                    tm = tlm;
+                    state.tlm *= Affine::translate((0.0, -state.leading));
+                    state.tm = state.tlm;
                 }
                 b"Tc" => state.char_space = number(0).unwrap_or(state.char_space),
                 b"Tw" => state.word_space = number(0).unwrap_or(state.word_space),
@@ -812,10 +844,18 @@ impl<'a> Walker<'a, '_> {
                     }
                 }
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
+                    // hayro ignores it whole without what it shows: the line stays too.
+                    let shown: Vec<Operand> = match (operator, args.last()) {
+                        (b"TJ", Some(Operand::Array(items))) => items.clone(),
+                        (_, Some(Operand::String(bytes))) => vec![Operand::String(bytes.clone())],
+                        _ => continue,
+                    };
+                    let before = state.tm;
                     let mut prefix = Vec::new();
-                    if operator == b"\""
-                        && let (Some(aw), Some(ac)) = (number(0), number(1))
-                    {
+                    if operator == b"\"" {
+                        let (Some(aw), Some(ac)) = (number(0), number(1)) else {
+                            continue;
+                        };
                         state.word_space = aw;
                         state.char_space = ac;
                         prefix.extend_from_slice(
@@ -823,16 +863,15 @@ impl<'a> Walker<'a, '_> {
                         );
                     }
                     if matches!(operator, b"'" | b"\"") {
-                        tlm *= Affine::translate((0.0, -state.leading));
-                        tm = tlm;
+                        state.tlm *= Affine::translate((0.0, -state.leading));
+                        state.tm = state.tlm;
                         prefix.extend_from_slice(b"T* ");
                     }
-                    let shown: Vec<Operand> = match (operator, args.last()) {
-                        (b"TJ", Some(Operand::Array(items))) => items.clone(),
-                        (_, Some(Operand::String(bytes))) => vec![Operand::String(bytes.clone())],
-                        _ => Vec::new(),
-                    };
-                    self.show(source, index, op, prefix, &shown, &state, &mut tm);
+                    self.show(source, index, op, prefix, &shown, &mut state);
+                    if operator == b"TJ" && matches!(args.last(), Some(Operand::String(_))) {
+                        // Some readers draw a string given to `TJ`; hayro does not.
+                        state.tm = before;
+                    }
                     let used: Vec<PatternColour> =
                         [state.fill_pattern.clone(), state.stroke_pattern.clone()]
                             .into_iter()
@@ -886,6 +925,7 @@ impl<'a> Walker<'a, '_> {
                         });
                     }
                     let id = object_id(stream.obj_id());
+                    self.limits.check_time()?;
                     if depth >= MAX_DEPTH {
                         return Err(sealwax_core::Error::LimitExceeded {
                             what: "redaction form depth",
@@ -919,6 +959,7 @@ impl<'a> Walker<'a, '_> {
             }
         }
         self.marked.truncate(base);
+        self.saved -= stack.len();
         Ok(())
     }
 
@@ -1047,8 +1088,8 @@ impl<'a> Walker<'a, '_> {
         grabber.found
     }
 
-    /// Place the codes `shown` shows, from text matrix `tm`, and note those under the areas.
-    #[allow(clippy::too_many_arguments)]
+    /// Place the codes `shown` shows, from the text matrix of `state`, which moves past them, and
+    /// note those under the areas.
     #[expect(clippy::too_many_lines)]
     fn show(
         &mut self,
@@ -1057,8 +1098,7 @@ impl<'a> Walker<'a, '_> {
         op: &Op,
         prefix: Vec<u8>,
         shown: &[Operand],
-        state: &State<'a>,
-        tm: &mut Affine,
+        state: &mut State<'a>,
     ) {
         let fallback = if state.font.is_none() {
             self.fallback()
@@ -1077,7 +1117,7 @@ impl<'a> Walker<'a, '_> {
             match item {
                 Operand::Number(n) => {
                     let moved = -n / UNITS * state.size * scale;
-                    *tm *= if horizontal {
+                    state.tm *= if horizontal {
                         Affine::translate((moved, 0.0))
                     } else {
                         Affine::translate((0.0, -n / UNITS * state.size))
@@ -1088,11 +1128,14 @@ impl<'a> Walker<'a, '_> {
                     let mut codes = Vec::new();
                     let mut at = 0;
                     while at < bytes.len() {
-                        let (code, length) = match font {
+                        let code = match font {
                             Some(font) => font.read_code(bytes, at),
-                            None => (u32::from(bytes[at]), 1),
+                            None => CharCode {
+                                value: u32::from(bytes[at]),
+                                len: 1,
+                            },
                         };
-                        let length = length.clamp(1, bytes.len() - at);
+                        let length = usize::from(code.len).clamp(1, bytes.len() - at);
                         let (advance, displacement, ink) = match font {
                             Some(font) => (
                                 font.code_advance(code),
@@ -1101,13 +1144,13 @@ impl<'a> Walker<'a, '_> {
                             ),
                             None => (Vec2::ZERO, Vec2::ZERO, None),
                         };
-                        let word = if code == 32 && length == 1 {
+                        let word = if code.value == 32 && length == 1 {
                             state.word_space
                         } else {
                             0.0
                         };
                         let place = state.ctm
-                            * *tm
+                            * state.tm
                             * temp
                             * Affine::scale(1.0 / UNITS)
                             * Affine::translate(displacement);
@@ -1157,7 +1200,7 @@ impl<'a> Walker<'a, '_> {
                         let adjustment = (state.size != 0.0)
                             .then(|| -(along + (state.char_space + word) * UNITS / state.size));
                         let base = along / UNITS * state.size + state.char_space + word;
-                        *tm *= if horizontal {
+                        state.tm *= if horizontal {
                             Affine::translate((base * scale, 0.0))
                         } else {
                             Affine::translate((0.0, base))
@@ -1237,7 +1280,15 @@ struct Grabber {
 impl<'a> Device<'a> for Grabber {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
     fn draw_glyph_run(&mut self, _: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {}
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
@@ -1288,7 +1339,7 @@ impl<'a> Device<'a> for Grabber {
 
 /// The box of the outline of the glyph `code` shows, in glyph units; `None` for a glyph without
 /// one (a space, a Type 3 glyph).
-fn ink(font: &Font<'_>, code: u32) -> Option<KurboRect> {
+fn ink(font: &Font<'_>, code: CharCode) -> Option<KurboRect> {
     match font.glyph(font.map_code(code), code) {
         hayro_font::FontGlyph::Outline(glyph) => {
             let outline = glyph.outline();
@@ -1519,10 +1570,8 @@ fn write(
         Some(resources) => Some(resources),
         None => inherited_resources(doc, &page_dict)?,
     };
-    // Each copy and the name its parent draws it by, the drawings met last written first. The
-    // names of the page's form XObjects, and of those its forms draw, are taken: a page redacted
-    // twice keeps the copies of the first time.
-    let mut copies: HashMap<usize, (Vec<u8>, ObjId)> = HashMap::new();
+    // The names of the page's form XObjects, and of those its forms draw, are taken: a page
+    // redacted twice keeps the copies of the first time.
     let mut used_names: HashSet<Vec<u8>> = HashSet::new();
     let mut taken = vec![page_resources.clone()];
     for entry in &plan.draws {
@@ -1547,10 +1596,13 @@ fn write(
             used_names.extend(xobjects.iter().map(|(name, _)| name.as_bytes().to_vec()));
         }
     }
+    // The drawings met last are written first, each before what draws it.
+    let mut drawn = Drawn::new(&plan, content);
     for draw in (0..plan.draws.len()).rev() {
         if !changed[draw] {
             continue;
         }
+        doc.check_time()?;
         let form = plan.draws[draw].form;
         let (Some(Object::Stream(stream)), Some(data)) = (doc.object(form)?, plan.forms.get(&form))
         else {
@@ -1562,22 +1614,15 @@ fn write(
         } else {
             effective_resources(doc, &plan, plan.draws[draw].parent, page_resources.as_ref())?
         };
-        let (data, resources) = rewrite_content(
-            doc,
-            &plan,
-            source,
-            data,
-            resources,
-            &copies,
-            &mut used_names,
-        )?;
+        let (data, resources) =
+            rewrite_content(doc, &plan, source, data, resources, &drawn, &mut used_names)?;
         let mut dict = stream.dict.clone();
         if let Some(resources) = resources {
             dict.insert("Resources", resources);
         }
         let copy = doc.add_object(flate(dict, &data))?;
         let name = fresh_name(&mut used_names, draw);
-        copies.insert(draw, (name, copy));
+        drawn.copies.insert(draw, (name, copy));
         report.forms += 1;
     }
     let draws_changed = changed
@@ -1593,7 +1638,7 @@ fn write(
         Source::Page,
         content,
         page_resources,
-        &copies,
+        &drawn,
         &mut used_names,
     )?;
     let stream = doc.add_object(flate(Dict::new(), &data))?;
@@ -1703,7 +1748,7 @@ fn rewrite_content(
     source: Source,
     content: &[u8],
     resources: Option<Object>,
-    copies: &HashMap<usize, (Vec<u8>, ObjId)>,
+    drawn: &Drawn,
     used_names: &mut HashSet<Vec<u8>>,
 ) -> sealwax_core::Result<(Vec<u8>, Option<Object>)> {
     let mut replacements: Vec<(Range<usize>, Vec<u8>)> = plan
@@ -1746,38 +1791,16 @@ fn rewrite_content(
         replacements.push((range.clone(), call));
         added.push((name, id));
     }
-    for (draw, entry) in plan.draws.iter().enumerate() {
-        if entry.parent != source {
-            continue;
-        }
-        if let Some((name, copy)) = copies.get(&draw) {
+    for draw in drawn.children.get(&source).into_iter().flatten() {
+        if let Some((name, copy)) = drawn.copies.get(draw) {
             let mut call = b"/".to_vec();
             call.extend_from_slice(name);
             call.extend_from_slice(b" Do");
-            replacements.push((entry.op.clone(), call));
+            replacements.push((plan.draws[*draw].op.clone(), call));
             added.push((name.clone(), *copy));
         }
     }
     let data = replaced(content, replacements);
-    // What the content no longer draws (an image written anew or taken out, a form copied)
-    // leaves its resources: the page would still reach it, and it holds what was taken out.
-    // Unless a form reading these resources draws it.
-    let mut needed = drawn_names(&data);
-    for entry in &plan.draws {
-        if !entry.own_resources
-            && resources_source(plan, entry.parent) == source
-            && let Some(form) = plan.forms.get(&entry.form)
-        {
-            needed.extend(drawn_names(form));
-        }
-    }
-    let gone: Vec<Vec<u8>> = drawn_names(content)
-        .into_iter()
-        .filter(|name| !needed.contains(name))
-        .collect();
-    if added.is_empty() && gone.is_empty() && patterns_gone.is_empty() {
-        return Ok((data, resources));
-    }
     let mut dict = match &resources {
         Some(Object::Ref(id)) => match doc.object(*id)? {
             Some(Object::Dict(dict)) => dict,
@@ -1794,6 +1817,14 @@ fn rewrite_content(
         Some(Object::Dict(xobjects)) => xobjects.clone(),
         _ => Dict::new(),
     };
+    let gone: Vec<Vec<u8>> = drawn
+        .gone(plan, source, &data)
+        .into_iter()
+        .filter(|name| xobjects.get(name).is_some())
+        .collect();
+    if added.is_empty() && gone.is_empty() && patterns_gone.is_empty() {
+        return Ok((data, resources));
+    }
     for (name, _) in xobjects.iter() {
         used_names.insert(name.as_bytes().to_vec());
     }
@@ -1819,6 +1850,67 @@ fn rewrite_content(
         dict.insert("Pattern", Object::Dict(patterns));
     }
     Ok((data, Some(Object::Dict(dict))))
+}
+
+/// Who draws what before anything is written anew, read once for all the copies.
+struct Drawn {
+    /// The names each form draws.
+    by_form: HashMap<ObjId, HashSet<Vec<u8>>>,
+    /// The names drawn from the resources of each source, by all that reads them.
+    from: HashMap<Source, HashSet<Vec<u8>>>,
+    /// The drawings each source makes.
+    children: HashMap<Source, Vec<usize>>,
+    /// The copies made so far, by drawing, and the name each is drawn by: a copy has resources
+    /// of its own.
+    copies: HashMap<usize, (Vec<u8>, ObjId)>,
+}
+
+impl Drawn {
+    fn new(plan: &Plan, content: &[u8]) -> Self {
+        let by_form: HashMap<_, _> = plan
+            .forms
+            .iter()
+            .map(|(id, form)| (*id, drawn_names(form)))
+            .collect();
+        let mut from = HashMap::from([(Source::Page, drawn_names(content))]);
+        let mut children: HashMap<Source, Vec<usize>> = HashMap::new();
+        for (draw, entry) in plan.draws.iter().enumerate() {
+            children.entry(entry.parent).or_default().push(draw);
+            let scope = resources_source(plan, Source::Draw(draw));
+            let names = by_form.get(&entry.form).into_iter().flatten().cloned();
+            from.entry(scope).or_default().extend(names);
+        }
+        Self {
+            by_form,
+            from,
+            children,
+            copies: HashMap::new(),
+        }
+    }
+
+    /// The names that leave the resources of `source`, whose content is now `after`: those drawn
+    /// before (an image blanked or taken out, a form copied) that nothing reading them draws any
+    /// longer. The page would still reach what was taken out. A name nothing here drew stays: a
+    /// Type 3 glyph or a soft mask may draw it.
+    fn gone(&self, plan: &Plan, source: Source, after: &[u8]) -> Vec<Vec<u8>> {
+        let mut needed = drawn_names(after);
+        let mut reading: Vec<usize> = self.children.get(&source).cloned().unwrap_or_default();
+        while let Some(draw) = reading.pop() {
+            let entry = &plan.draws[draw];
+            if entry.own_resources || self.copies.contains_key(&draw) {
+                continue;
+            }
+            needed.extend(self.by_form.get(&entry.form).into_iter().flatten().cloned());
+            reading.extend(self.children.get(&Source::Draw(draw)).into_iter().flatten());
+        }
+        self.from
+            .get(&resources_source(plan, source))
+            .into_iter()
+            .flatten()
+            .filter(|name| !needed.contains(*name))
+            .cloned()
+            .collect()
+    }
 }
 
 /// Take the texts standing for content off the marked-content sequences that lost some, and off
@@ -2083,13 +2175,11 @@ fn number_tree_get(doc: &Document, root: &Dict, key: i64) -> sealwax_core::Resul
 fn drawn_names(data: &[u8]) -> HashSet<Vec<u8>> {
     operators(data)
         .iter()
-        .filter(|op| &data[op.operator.clone()] == b"Do")
-        .filter_map(
-            |op| match operands(&data[op.start..op.operator.start]).pop() {
-                Some(Operand::Name(name)) => Some(name),
-                _ => None,
-            },
-        )
+        .filter(|op| *operator(data, op) == *b"Do")
+        .filter_map(|op| match operands(data, op).pop() {
+            Some(Operand::Name(name)) => Some(name),
+            _ => None,
+        })
         .collect()
 }
 

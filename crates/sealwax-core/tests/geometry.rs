@@ -77,22 +77,36 @@ fn a_crop_box_that_leaves_nothing_visible_gives_way_to_the_media_box() {
     }
 }
 
-#[test]
-fn a_document_that_lost_a_page_is_refused() {
-    // The stray parenthesis makes page 4's dictionary unreadable (pdf.js issue 22011). PDFium
-    // still reads both pages; hayro drops that one, and only /Count tells.
-    let data = pdf(
+/// A document of two pages, the second being `second`.
+fn two_pages(second: &str) -> Vec<u8> {
+    pdf(
         &[
             (1, "<< /Type /Catalog /Pages 2 0 R >>"),
             (2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"),
             (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>"),
-            (
-                4,
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] ) >>",
-            ),
+            (4, second),
         ],
         false,
+    )
+}
+
+#[test]
+fn a_stray_parenthesis_in_a_page_does_not_lose_it() {
+    // As in pdf.js issue 22011.
+    let doc = open(two_pages(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] ) >>",
+    ));
+    assert_eq!(doc.page_count(), 2);
+    assert_eq!(
+        doc.geometry()[1].media_box.to_tuple(),
+        (0.0, 0.0, 200.0, 200.0)
     );
+}
+
+#[test]
+fn a_document_that_lost_a_page_is_refused() {
+    // Page 4 is not a dictionary: hayro drops it, and only /Count tells.
+    let data = two_pages("[/Page]");
     let error = Document::open(data, &OpenOptions::default()).unwrap_err();
     assert!(
         matches!(

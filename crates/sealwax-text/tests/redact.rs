@@ -908,3 +908,243 @@ fn a_form_painting_with_the_pattern_it_inherits_loses_the_shape_and_the_page_the
         }
     }
 }
+
+/// hayro skips stray delimiters, reads the operands next to the operator, takes `null` for an
+/// operator, saves the text matrices with the graphics state and hands them to forms: text is
+/// redacted where it draws it.
+#[test]
+fn text_in_damaged_content_is_redacted_where_it_is_drawn() {
+    let extra = [
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_owned(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 600 800]",
+            "(SECRET) Tj",
+        ),
+    ];
+    let area = Rect::from_corners(290.0, 390.0, 600.0, 430.0);
+    for placed in [
+        "1 0 0 1 300 400 Tm (SECRET) Tj",
+        ") 1 0 0 1 300 400 Tm (SECRET) Tj",
+        "1 0 0 1 } 300 400 Tm (SECRET) Tj",
+        "1 0 0 1 300 > 400 { Tm (SECRET) Tj",
+        "7 1 0 0 1 300 400 Tm (SECRET) Tj",
+        "null 1 0 0 1 300 400 Tm (SECRET) Tj",
+        "12abc 1 0 0 1 300 400 Tm (SECRET) Tj",
+        "1 0 0 1 300 400- Tm (SECRET) Tj",
+        "7 300 400 Td (SECRET) Tj",
+        "300 400 Td (SECRET) T#6a",
+        "300 400 Td (SECRET) ) Tj",
+        // A point alone is a 0, the operator glued to it.
+        "q 1 0 0 1 500 0 cm .Q 300 400 Td (SECRET) Tj",
+        // A dictionary is one operand, whatever is in it.
+        "200 400 Td << (no) Tj 1 0 0 1 0 0 Tm ] >> 100 0 Td (SECRET) Tj",
+        // Nothing shown, the line does not move.
+        "400 TL 300 400 Td ' (SECRET) Tj",
+        "400 TL 300 400 Td (no) \" (SECRET) Tj",
+        "1 0 0 1 300 400 Tm q 1 0 0 1 20 40 Tm Q (SECRET) Tj",
+        "300 400 Td /Fm Do",
+    ] {
+        let form = if placed.contains("/Fm") {
+            "/Fm 6 0 R"
+        } else {
+            ""
+        };
+        let resources = format!("/Font << /F1 5 0 R >> /XObject << {form} >>");
+        let mut doc = page(&format!("BT /F1 12 Tf {placed} ET"), &resources, &extra);
+        assert_eq!(text(&glyphs(&doc, 0, false).unwrap()), "SECRET", "{placed}");
+        redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+        assert_eq!(
+            text(&glyphs(&reopened(&doc), 0, false).unwrap()),
+            "",
+            "{placed}"
+        );
+        assert!(find(&everything(&doc), b"SECRET").is_none(), "{placed}");
+    }
+}
+
+#[test]
+fn what_stands_for_content_goes_after_a_stray_delimiter_too() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned();
+    for properties in [
+        ") /Span <</ActualText (SECRET)>>",
+        "7 /Span <</ActualText (SECRET)>>",
+        "<< /A 1 >> /Span <</MCID 0 /ActualText (SECRET) /Lang (en)>>",
+    ] {
+        let content = format!("{properties} BDC BT /F1 24 Tf 100 700 Td (XXXX) Tj ET EMC");
+        let mut doc = page(
+            &content,
+            "/Font << /F1 5 0 R >>",
+            std::slice::from_ref(&font),
+        );
+        assert_eq!(read(&doc, 0), "SECRET", "{properties}");
+        let area = Rect::from_corners(90.0, 690.0, 260.0, 740.0);
+        redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+        assert!(find(&everything(&doc), b"SECRET").is_none(), "{properties}");
+    }
+}
+
+/// Not read by hayro, they are still in the file.
+#[test]
+fn what_stands_for_content_goes_from_a_malformed_sequence_too() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned();
+    for properties in [
+        "/Span <</ActualText (SECRET)>> <</MCID 0>>",
+        "/Span <</Alt (SECRET)>> <</ActualText (SECRET)>>",
+        "/Span /P 7",
+    ] {
+        let content = format!("{properties} BDC BT /F1 24 Tf 100 700 Td (XXXX) Tj ET EMC");
+        let mut doc = page(
+            &content,
+            "/Font << /F1 5 0 R >> /Properties << /P << /ActualText (SECRET) >> >>",
+            std::slice::from_ref(&font),
+        );
+        let area = Rect::from_corners(90.0, 690.0, 260.0, 740.0);
+        redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+        let all = everything(&doc);
+        let left = all.windows(6).filter(|w| w == b"SECRET").count();
+        // The properties nothing names keep theirs.
+        assert_eq!(
+            left,
+            usize::from(!properties.contains("/P ")),
+            "{properties}"
+        );
+    }
+}
+
+#[test]
+fn an_image_without_its_end_is_refused() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned();
+    let content = "BI /W 1 /H 1 ID aaaa BT /F1 12 Tf 120 80 Td (SECRET) Tj ET";
+    let mut doc = page(content, "/Font << /F1 5 0 R >>", &[font]);
+    let area = Rect::from_corners(100.0, 70.0, 300.0, 100.0);
+    assert!(matches!(
+        redact(&mut doc, 0, &[area], &RedactOptions::default()),
+        Err(sealwax_core::Error::Malformed)
+    ));
+}
+
+/// hayro saves no state past 65,535: where text lies after that is not followed.
+#[test]
+fn more_states_saved_than_hayro_keeps_are_refused() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned();
+    let content = |saved: usize| {
+        format!(
+            "{} 1 0 0 1 300 0 cm {} BT /F1 12 Tf 0 400 Td (SECRET) Tj ET",
+            "q ".repeat(saved),
+            "Q ".repeat(saved)
+        )
+    };
+    let area = [Rect::from_corners(290.0, 390.0, 600.0, 430.0)];
+    let resources = "/Font << /F1 5 0 R >>";
+    let mut doc = page(&content(1_000), resources, std::slice::from_ref(&font));
+    assert!(redact(&mut doc, 0, &area, &RedactOptions::default()).is_ok());
+    let mut doc = page(&content(65_540), resources, &[font]);
+    assert!(matches!(
+        redact(&mut doc, 0, &area, &RedactOptions::default()),
+        Err(sealwax_core::Error::LimitExceeded { .. })
+    ));
+}
+
+/// A form without resources reads those of what draws it, and its copy is given them: without
+/// the forms and images as they were before.
+#[test]
+fn the_copy_of_a_form_without_resources_does_not_reach_what_was_redacted() {
+    let form = |content: &str| stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800]", content);
+    let image = |samples: &str| {
+        stream(
+            "/Type /XObject /Subtype /Image /Width 6 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            samples,
+        )
+    };
+    let extra = [
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_owned(),
+        form("/Inner Do /Plain Do"),
+        form("BT /F1 12 Tf 300 400 Td (SECRET) Tj ET"),
+        form("q 60 0 0 10 20 20 cm /Kept Do Q BT /F1 12 Tf 20 700 Td (shown) Tj ET"),
+        image("PIXELS"),
+        image("KEPTIM"),
+    ];
+    let resources = "/Font << /F1 5 0 R >> /XObject << /Outer 6 0 R /Inner 7 0 R /Plain 8 0 R \
+                     /Im 9 0 R /Kept 10 0 R >>";
+    // With /Plain drawn by the page too, then by the copied form only.
+    for content in [
+        "q 60 0 0 10 300 420 cm /Im Do Q /Outer Do /Plain Do",
+        "q 60 0 0 10 300 420 cm /Im Do Q /Outer Do",
+    ] {
+        let mut doc = page(content, resources, &extra);
+        let before = text(&glyphs(&doc, 0, false).unwrap());
+        let area = Rect::from_corners(290.0, 390.0, 600.0, 440.0);
+        redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+        let all = everything(&doc);
+        assert!(find(&all, b"SECRET").is_none(), "{content}");
+        assert!(find(&all, b"PIXELS").is_none(), "{content}");
+        // What they still draw stays.
+        assert!(find(&all, b"KEPTIM").is_some(), "{content}");
+        let doc = reopened(&doc);
+        assert_eq!(
+            text(&glyphs(&doc, 0, false).unwrap()),
+            before.replace("SECRET", ""),
+            "{content}"
+        );
+        assert_eq!(
+            sealwax_text::images(&doc, 0).unwrap().len(),
+            1 + content.matches("/Plain").count() + 1,
+            "{content}"
+        );
+    }
+}
+
+/// A Type 3 glyph and a soft mask without resources draw from those of the form they are in: its
+/// copy keeps what they draw.
+#[test]
+fn the_copy_of_a_form_keeps_what_its_glyphs_and_masks_draw() {
+    let extra = [
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_owned(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 600 800]",
+            "BT /F1 12 Tf 300 400 Td (SECRET) Tj ET BT /T3 20 Tf 20 700 Td (a) Tj ET",
+        ),
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+         /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 \
+         /LastChar 97 /Widths [1] >>"
+            .to_owned(),
+        stream("", "1 0 d0 /Im Do"),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 6 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            "PIXELS",
+        ),
+    ];
+    let resources = "/Font << /F1 5 0 R /T3 7 0 R >> /XObject << /X 6 0 R /Im 9 0 R >>";
+    let mut doc = page("/X Do", resources, &extra);
+    let area = Rect::from_corners(290.0, 390.0, 600.0, 440.0);
+    redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+    let all = everything(&doc);
+    assert!(find(&all, b"SECRET").is_none());
+    assert!(find(&all, b"PIXELS").is_some());
+    // Named by the resources of the page and of the copy.
+    let named = all
+        .windows(5)
+        .filter(|w| w.starts_with(b"/Im ") && w[4].is_ascii_digit());
+    assert_eq!(named.count(), 2, "{}", String::from_utf8_lossy(&all));
+}
+
+#[test]
+fn a_form_drawn_many_times_loses_its_text_in_each() {
+    let extra = [
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >>",
+            "BT /F1 12 Tf 300 400 Td (SECRET) Tj ET",
+        ),
+    ];
+    let area = [Rect::from_corners(290.0, 390.0, 600.0, 440.0)];
+    let mut doc = page(&"/X Do ".repeat(2_000), "/XObject << /X 6 0 R >>", &extra);
+    let done = redact(&mut doc, 0, &area, &RedactOptions::default()).unwrap();
+    assert_eq!((done.forms, done.glyphs), (2_000, 12_000));
+    assert!(find(&everything(&doc), b"SECRET").is_none());
+}

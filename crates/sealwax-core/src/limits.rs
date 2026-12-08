@@ -170,12 +170,16 @@ impl Limits {
     /// before that one.
     ///
     /// # Errors
-    /// [`Error::LimitExceeded`] when they decode to more than [`Limits::max_stream_bytes`].
+    /// [`Error::LimitExceeded`] when they decode to more than [`Limits::max_stream_bytes`], or
+    /// when one has a predictor, which is not undone here.
     pub fn image_data<'a>(&self, stream: &Stream<'a>) -> Result<Cow<'a, [u8]>> {
         let raw = stream.raw_data();
         let steps = steps(stream)?;
         if steps.is_empty() {
             return Ok(raw);
+        }
+        if has_predictor(stream) {
+            return Err(exceeded("max_stream_bytes"));
         }
         decoded(&raw, &steps, self.max_stream_bytes)
             .map(Cow::Owned)
@@ -226,6 +230,23 @@ fn steps(stream: &Stream<'_>) -> Result<Vec<Step>> {
         });
     }
     Ok(steps)
+}
+
+/// Whether the parameters of any filter of `stream` have a predictor.
+fn has_predictor(stream: &Stream<'_>) -> bool {
+    let predicts = |parameters: &Dict<'_>| {
+        parameters
+            .get::<i64>(b"Predictor")
+            .is_some_and(|predictor| predictor > 1)
+    };
+    [&b"DP"[..], b"DecodeParms"]
+        .into_iter()
+        .filter_map(|key| stream.dict().get::<Object<'_>>(key))
+        .any(|parameters| match parameters {
+            Object::Dict(parameters) => predicts(&parameters),
+            Object::Array(all) => all.filter_iter::<Dict<'_>>().any(|p| predicts(&p)),
+            _ => false,
+        })
 }
 
 /// The most interpreting pages spends on each bound of [`Limits`] but time: what calibrates them.
@@ -313,7 +334,7 @@ impl<'a> Walker<'a> {
         match page.raw().get::<Object<'a>>(b"Contents") {
             Some(Object::Stream(contents)) => self.stream(&contents, bound)?,
             Some(Object::Array(parts)) => {
-                for part in parts.iter::<Stream<'a>>() {
+                for part in parts.filter_iter::<Stream<'a>>() {
                     self.stream(&part, bound)?;
                 }
             }
@@ -333,7 +354,7 @@ impl<'a> Walker<'a> {
             if count > self.limits.max_annotations {
                 return Err(exceeded("max_annotations"));
             }
-            for annotation in annotations.iter::<Dict<'a>>() {
+            for annotation in annotations.filter_iter::<Dict<'a>>() {
                 self.tick()?;
                 let drawn = match annotation.get::<Object<'a>>(b"AP") {
                     Some(Object::Dict(appearances)) => self.appearances(&appearances)?,
@@ -813,8 +834,11 @@ fn enclosing_dictionary(data: &[u8], at: usize) -> Option<StreamDictionary<'_>> 
     if find(text, b"endobj", 0).is_some() {
         return None;
     }
-    // The data starts after the end of line that follows the keyword.
+    // The data starts after the end of line that follows the keyword, blanks before it skipped.
     let mut start = keyword + b"stream".len();
+    while matches!(data.get(start), Some(b' ' | b'\t')) {
+        start += 1;
+    }
     if data.get(start) == Some(&b'\r') {
         start += 1;
     }

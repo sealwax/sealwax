@@ -281,7 +281,7 @@ fn bombs_dashes_and_annotations_are_refused_before_interpreting() {
 #[test]
 fn object_streams_are_checked_before_the_document_is_read() {
     use std::io::Write as _;
-    let object_stream = |padding: usize| {
+    let object_stream = |padding: usize, after_keyword: &str| {
         let page = b"3 0 << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>";
         let mut plain = page.to_vec();
         plain.extend(std::iter::repeat_n(b' ', padding));
@@ -293,7 +293,7 @@ fn object_streams_are_checked_before_the_document_is_read() {
             .to_vec();
         data.extend_from_slice(
             format!(
-                "5 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length {} >>\nstream\n",
+                "5 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length {} >>\nstream{after_keyword}",
                 packed.len()
             )
             .as_bytes(),
@@ -305,11 +305,14 @@ fn object_streams_are_checked_before_the_document_is_read() {
     let mut limits = Limits::default();
     limits.max_stream_bytes = 1 << 20;
     let options = OpenOptions::default().limits(limits);
-    match Document::open(object_stream(4 << 20), &options) {
-        Err(Error::LimitExceeded { what }) => assert_eq!(what, "max_stream_bytes"),
-        other => panic!("not refused: {other:?}"),
+    // hayro skips blanks between the keyword and its end of line.
+    for after_keyword in ["\n", "\r\n", " \n", "\t \r\n"] {
+        match Document::open(object_stream(4 << 20, after_keyword), &options) {
+            Err(Error::LimitExceeded { what }) => assert_eq!(what, "max_stream_bytes"),
+            other => panic!("not refused after {after_keyword:?}: {other:?}"),
+        }
+        assert!(Document::open(object_stream(1000, after_keyword), &options).is_ok());
     }
-    assert!(Document::open(object_stream(1000), &options).is_ok());
 }
 
 /// A chain of filters is bounded at every stage, not only when it is Flate alone: 8 KiB of spaces
@@ -386,6 +389,54 @@ fn chained_filters_are_bounded_at_every_stage() {
     let text = hex(&deflate(b"0 0 m 10 10 l S"));
     let data = content_stream("/AHx /Fl", &text);
     assert!(check(data, limits).is_ok());
+}
+
+/// Damaged data that hayro decodes whole all the same counts whole.
+#[test]
+fn deflated_data_counts_as_hayro_decodes_it() {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(&b"0 0 m 10 10 l S ".repeat(512)).unwrap();
+    let deflated = encoder.finish().unwrap();
+    let body = &deflated[2..];
+    // A header that declares a window of 64 KiB, larger than any.
+    let window = [&[0x88, 0x1c], body].concat();
+    // A block that copies three bytes from before the start, then an empty one.
+    let copied = [0x02, 0x02, 0, 0, 0, 0, 0xff, 0xff];
+    let before = [&deflated[..2], &copied, body].concat();
+    for (damage, data) in [
+        ("none", &deflated),
+        ("window", &window),
+        ("before", &before),
+    ] {
+        let mut stream = format!(
+            "<< /Filter /FlateDecode /Length {} >>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        stream.extend_from_slice(data);
+        stream.extend_from_slice(b"\nendstream");
+        let page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>";
+        let file = common::pdf_bytes(
+            &[
+                (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+                (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+                (3, page.to_vec()),
+                (4, stream),
+            ],
+            false,
+            "",
+        );
+        let peaks = check(file.clone(), Limits::default()).unwrap();
+        assert_eq!(peaks.operators, 3 * 512, "{damage}");
+        let mut limits = Limits::default();
+        limits.max_stream_bytes = 4096;
+        assert_eq!(
+            exceeded(check(file, limits)),
+            "max_stream_bytes",
+            "{damage}"
+        );
+    }
 }
 
 /// A deadline that passes while a document is saved fails the save, the reading back of the
@@ -512,5 +563,50 @@ fn both_masks_of_an_image_are_counted() {
             &[(10, &masked), (11, &mask)],
         );
         assert_eq!(exceeded(check(data, limits)), "max_image_pixels", "{key}");
+    }
+}
+
+/// hayro skips what is no stream in `/Contents` and no dictionary in `/Annots`, and draws what
+/// comes after.
+#[test]
+fn what_follows_a_stray_entry_is_counted() {
+    let drawn = form("0 0 m 10 10 l S", "");
+    let annotation = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 10 10] /F 4 /AP << /N 4 0 R >> >>";
+    for entry in ["/Contents [4 0 R]", "/Contents [null 4 0 R]"] {
+        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] {entry} >>");
+        let data = pdf(
+            &[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+                (3, &page),
+                (4, &drawn),
+            ],
+            false,
+        );
+        let mut limits = Limits::default();
+        limits.max_stream_bytes = 10;
+        assert_eq!(exceeded(check(data, limits)), "max_stream_bytes", "{entry}");
+    }
+    for entry in [
+        "/Annots [5 0 R]",
+        "/Annots [null 5 0 R]",
+        "/Annots [7 (a) 5 0 R]",
+    ] {
+        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] {entry} >>");
+        let data = pdf(
+            &[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+                (3, &page),
+                (4, &drawn),
+                (5, annotation),
+            ],
+            false,
+        );
+        assert_eq!(
+            check(data, Limits::default()).unwrap().operators,
+            3,
+            "{entry}"
+        );
     }
 }

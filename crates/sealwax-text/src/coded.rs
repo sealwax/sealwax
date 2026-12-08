@@ -69,8 +69,14 @@ fn jpeg2000(data: &[u8]) -> Option<CodedImage> {
             resolve_palette_indices: false,
             strict: false,
             target_resolution: target,
+            ..hayro_jpeg2000::DecodeSettings::default()
         };
-        let image = hayro_jpeg2000::Image::new(data, &settings).ok()?;
+        // As hayro-syntax opens it: a bare codestream first, whose components are then not
+        // counted, and one of more than 255 is decoded too. Its size is the same for any number
+        // of colours.
+        let image = hayro_jpeg2000::Image::from_codestream(data, 1, &settings)
+            .or_else(|_| hayro_jpeg2000::Image::new(data, &settings))
+            .ok()?;
         Some((image.width(), image.height()))
     };
     let (width, height) = size(None)?;
@@ -97,7 +103,7 @@ fn jpeg2000(data: &[u8]) -> Option<CodedImage> {
 }
 
 fn jbig2(data: &[u8]) -> Option<CodedImage> {
-    let settings = hayro_jbig2::DecodeSettings { strict: false };
+    let settings = hayro_jbig2::DecodeSettings::default();
     let page = hayro_jbig2::Page::new_embedded(data, None, &settings).ok()?;
     Some(CodedImage {
         width: page.width(),

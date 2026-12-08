@@ -17,7 +17,7 @@ sealwax-annots.workspace = true
 sealwax-text.workspace = true
 # The rasterizer of the hayro family (MIT OR Apache-2.0): pure Rust, as hayro-syntax which reads
 # the documents. Kept out of the other crates.
-hayro = "0.9"
+hayro = "0.10"
 flate2 = "1"
 # Encodes rendered pages (MIT OR Apache-2.0); hayro already depends on it.
 png = "0.18"

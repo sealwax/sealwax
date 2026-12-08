@@ -7,9 +7,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::{self, BufRead, BufReader, Read};
+use std::ops::Range;
 use std::rc::Rc;
 
-use flate2::read::{DeflateDecoder, ZlibDecoder};
+use miniz_oxide::inflate::TINFLStatus;
+use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_HAS_MORE_INPUT;
+use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
 
 /// A filter decoded here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,18 +88,7 @@ pub(crate) fn decoded(data: &[u8], steps: &[Step], at_most: u64) -> Option<Vec<u
 /// The decoder of `step`, reading `input`.
 fn decoder<'a>(step: Step, input: Box<dyn Read + 'a>) -> Box<dyn Read + 'a> {
     match step {
-        Step::Flate => {
-            let mut buffered = BufReader::new(input);
-            let zlib = matches!(buffered.fill_buf(), Ok([cmf, flg, ..])
-                if cmf & 0x0f == 8
-                    && (u16::from(*cmf) << 8 | u16::from(*flg)) % 31 == 0
-                    && flg & 0x20 == 0);
-            if zlib {
-                Box::new(ZlibDecoder::new(buffered))
-            } else {
-                Box::new(DeflateDecoder::new(buffered))
-            }
-        }
+        Step::Flate => Box::new(Inflate::new(input)),
         Step::Lzw { early_change } => Box::new(Lzw::new(input, early_change)),
         Step::RunLength => Box::new(RunLength::new(input)),
         Step::Ascii85 => Box::new(Ascii85::new(input)),
@@ -191,6 +183,78 @@ fn next_byte<R: Read>(input: &mut BufReader<R>) -> io::Result<Option<u8>> {
     Ok(byte)
 }
 
+/// The bytes a deflated stream can copy from.
+const WINDOW: usize = 1 << 15;
+
+/// `FlateDecode` (ISO 32000-1, 7.4.4), as hayro decodes damaged data: what the zlib header
+/// declares and the checksum are not looked at, what is copied from before the start is zeros,
+/// and damage ends the data, what was decoded before it kept.
+struct Inflate<'a> {
+    input: BufReader<Box<dyn Read + 'a>>,
+    decoder: Box<DecompressorOxide>,
+    /// The last bytes decoded, written round and round: zeros before the first.
+    window: Vec<u8>,
+    /// Those of the window not given yet; the next are written after them.
+    ready: Range<usize>,
+    done: bool,
+}
+
+impl<'a> Inflate<'a> {
+    fn new(mut input: Box<dyn Read + 'a>) -> Self {
+        // A stage before this one may give them one at a time.
+        let mut start = Vec::with_capacity(2);
+        let _ = input.by_ref().take(2).read_to_end(&mut start);
+        let zlib = matches!(start[..], [cmf, flg]
+            if cmf & 0x0f == 8
+                && (u16::from(cmf) << 8 | u16::from(flg)) % 31 == 0
+                && flg & 0x20 == 0);
+        if zlib {
+            start.clear();
+        }
+        Self {
+            input: BufReader::new(Box::new(io::Cursor::new(start).chain(input))),
+            decoder: Box::default(),
+            window: vec![0; WINDOW],
+            ready: 0..0,
+            done: false,
+        }
+    }
+
+    /// Decode more into the window, all of it given.
+    fn step(&mut self) -> io::Result<()> {
+        let input = self.input.fill_buf()?;
+        let flags = if input.is_empty() {
+            0
+        } else {
+            TINFL_FLAG_HAS_MORE_INPUT
+        };
+        let start = self.ready.end % WINDOW;
+        let (status, read, written) =
+            decompress(&mut self.decoder, input, &mut self.window, start, flags);
+        self.input.consume(read);
+        self.ready = start..start + written;
+        let goes_on = matches!(
+            status,
+            TINFLStatus::HasMoreOutput | TINFLStatus::NeedsMoreInput
+        );
+        self.done = !goes_on || (read == 0 && written == 0);
+        Ok(())
+    }
+}
+
+impl Read for Inflate<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        while self.ready.is_empty() && !self.done {
+            self.step()?;
+        }
+        let given = self.ready.len().min(out.len());
+        let end = self.ready.start + given;
+        out[..given].copy_from_slice(&self.window[self.ready.start..end]);
+        self.ready.start = end;
+        Ok(given)
+    }
+}
+
 /// `ASCIIHexDecode` (ISO 32000-1, 7.4.2).
 struct AsciiHex<R> {
     input: BufReader<R>,
@@ -268,15 +332,17 @@ impl<R: Read> Ascii85<R> {
     fn group(&mut self) -> io::Result<()> {
         let mut digits = [0u8; 5];
         let mut count = 0;
+        // Four zeros, which end the group they come in.
+        let mut zeros: &[u8] = &[];
         loop {
             let Some(byte) = next_byte(&mut self.input)? else {
                 self.done = true;
                 break;
             };
             match byte {
-                b'z' if count == 0 => {
-                    self.pending.bytes.extend_from_slice(&[0; 4]);
-                    return Ok(());
+                b'z' => {
+                    zeros = &[0; 4];
+                    break;
                 }
                 b'!'..=b'u' => {
                     digits[count] = byte - b'!';
@@ -294,6 +360,7 @@ impl<R: Read> Ascii85<R> {
             }
         }
         if count == 0 {
+            self.pending.bytes.extend_from_slice(zeros);
             return Ok(());
         }
         if count == 1 {
@@ -311,6 +378,7 @@ impl<R: Read> Ascii85<R> {
         self.pending
             .bytes
             .extend_from_slice(&value.to_be_bytes()[..count - 1]);
+        self.pending.bytes.extend_from_slice(zeros);
         Ok(())
     }
 }
@@ -573,6 +641,56 @@ mod tests {
         assert_eq!(
             decoded_size(&deflate(&[7; 5000]), &[Step::Flate], 10_000),
             Some(5000)
+        );
+    }
+
+    /// `data` in stored blocks of at most `size` bytes, none of them the last.
+    fn stored(data: &[u8], size: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for block in data.chunks(size) {
+            let length = u16::try_from(block.len()).unwrap();
+            out.push(0);
+            out.extend(length.to_le_bytes());
+            out.extend((!length).to_le_bytes());
+            out.extend_from_slice(block);
+        }
+        out
+    }
+
+    /// What a damaged stage decoded before the damage is what the next one reads, as in hayro.
+    #[test]
+    fn a_stage_reads_what_the_one_before_it_decoded_before_its_damage() {
+        let inner = deflate(&[b' '; 8192]);
+        let chain = [Step::Flate, Step::Flate];
+        // A block of a type that does not exist, then the data cut short.
+        for end in [&[6, 0, 0, 0][..], &[]] {
+            let damaged = [&[0x78, 0x9c], stored(&inner, 60_000).as_slice(), end].concat();
+            assert_eq!(
+                decoded_size(&damaged, &[Step::Flate], 100_000),
+                Some(inner.len() as u64)
+            );
+            assert_eq!(decoded_size(&damaged, &chain, 100_000), Some(8192));
+            assert_eq!(decoded_size(&damaged, &chain, 1024), None);
+        }
+    }
+
+    /// The two bytes of the zlib header may come one at a time.
+    #[test]
+    fn a_header_cut_in_two_is_read() {
+        let inner = deflate(&[b' '; 8192]);
+        let mut cut = stored(&inner[..1], 1);
+        cut.extend([0, 0, 0, 0xff, 0xff].repeat(20_000));
+        cut.extend(stored(&inner[1..], 60_000));
+        let chain = [Step::Flate, Step::Flate];
+        assert_eq!(decoded_size(&cut, &chain, 100_000), Some(8192));
+    }
+
+    /// `z` ends the group it comes in.
+    #[test]
+    fn four_zeros_may_come_inside_a_group() {
+        assert_eq!(
+            decoded_size(b"87cz87cUR~>", &[Step::Ascii85], 100),
+            Some(2 + 4 + 4)
         );
     }
 

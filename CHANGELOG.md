@@ -6,6 +6,46 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Documents are read and rendered with hayro 0.10 (0.9 before). Over the 1,123 documents of the
+  pdf.js test corpus, pages render about 15 % faster and their text is read about 7 % faster;
+  text that had no Unicode value is now read in over a dozen of them, mostly in composite fonts;
+  gradients, meshes, JPEG 2000 colours and the colours of Type 3 glyphs are drawn closer to what
+  the file says.
+- A document encrypted with an empty user password, which opens without one, opens with any
+  password: a wrong one was refused (`PasswordRequired`) before. One that needs a password still
+  refuses a wrong one.
+- The content of a page is read past a stray `)`, `{`, `}` or `>`, where reading stopped: what
+  follows is now drawn, extracted and redacted. An image written in the content without its `EI`
+  ends it. Annotations that follow an entry of `/Annots` that is no dictionary are drawn.
+- Redaction refuses content that saves more than 65,000 graphics states one in another
+  (`LimitExceeded`), hayro not restoring those past 65,535, and content with an image without its
+  `EI` (`Malformed`), what follows being drawn or not depending on the reader.
+
+### Fixed
+
+- A document encrypted with RC4 or AES-128 opens with its owner password; only its user password
+  opened it before.
+- A page whose dictionary holds a stray `)` is read; the document was refused as missing a page.
+- Redaction left text under an area in content that is damaged or unusual: an operator with more
+  operands than it takes (`0 1 0 0 1 120 90 Tm`), one glued to a point (`.Q`), a malformed number,
+  an operator written with escapes, a text matrix restored by `Q`, a form that shows text in the
+  text object drawing it, an image written in the content with `EI` in its data. Operands and
+  images are now read by hayro itself, so that text is looked for where it is drawn.
+- Redacting a form without resources of its own left the form as it was before in the file, and
+  the images blanked on the page: its copy was given the resources of the page, which named them.
+- `/ActualText`, `/Alt` and `/E` written after an extra operand of their `BDC` go with the content
+  redacted.
+- A deadline stops a redaction while it reads and copies forms.
+- `max_stream_bytes` counts damaged data as hayro decodes it: deflated data whose zlib header
+  declares too large a window, that copies from before its start, or that another filter reads
+  after the damage; `z` inside a group of ASCII85. Such data counted for nothing, or up to the
+  damage, and was then decoded whole. It also counts the streams of `/Contents` that follow an
+  entry that is no stream.
+- A JPEG 2000 or JBIG2 image behind a filter with a predictor is refused (`max_stream_bytes`): its
+  size could not be read, and it was decoded whatever it was.
+
 ## [0.13.0] - 2026-12-06
 
 ### Added
