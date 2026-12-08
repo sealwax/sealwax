@@ -240,7 +240,7 @@ fn annotations_appearances_are_read_when_asked_for_and_marked() {
     );
     let doc = document(
         "BT /F1 10 Tf 50 700 Td (Name) Tj ET",
-        "/Annots [12 0 R 14 0 R]",
+        "/Annots [null 12 0 R 14 0 R]",
         "",
         "",
         &[

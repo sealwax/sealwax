@@ -393,6 +393,19 @@ fn an_image_counts_at_the_size_its_own_data_give_it() {
             "{chain}"
         );
     }
+    // Behind a predictor, the size of an image is not read: none is drawn.
+    let predicted =
+        "[/FlateDecode /JBIG2Decode] /DecodeParms [<< /Predictor 12 /Columns 7 >> null]";
+    let rows: Vec<u8> = jbig2(2_000)
+        .chunks(7)
+        .flat_map(|row| [&[0], row].concat())
+        .collect();
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut encoder, &rows).unwrap();
+    assert_eq!(
+        refused(predicted, &encoder.finish().unwrap(), 1_000_000),
+        Some("max_stream_bytes")
+    );
     // Components the colour space does not have are decoded too.
     assert_eq!(refused("/JPXDecode", &jpeg2000(200, 1), 2_000_000), None);
     for components in [100, 300] {

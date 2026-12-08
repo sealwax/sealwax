@@ -179,7 +179,7 @@ pub(crate) fn visit_glyphs(
             if annotations && let Some(list) = page.raw().get::<Array<'_>>(b"Annots") {
                 collector.annotation = true;
                 let off = groups_off(pdf.xref());
-                for annotation in list.iter::<Dict<'_>>() {
+                for annotation in list.filter_iter::<Dict<'_>>() {
                     draw_annotation(
                         &annotation,
                         resources,
