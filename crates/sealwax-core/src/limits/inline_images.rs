@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use hayro_syntax::content::{Instruction, UntypedIter};
+use hayro_syntax::content::{Instruction, Operator, UntypedIter};
 use hayro_syntax::object::{Name, Object};
 use hayro_syntax::reader::{Reader, ReaderExt};
 use memchr::memmem;
@@ -19,9 +19,8 @@ use super::work::read_in_vain;
 use super::{Limits, exceeded};
 use crate::error::Result;
 
-/// The most the search may cost for one content, about a byte read for each: three seconds, when
-/// made for that. A photo of six million pixels written in hexadecimal or ASCII85 takes less.
-const MAX_COST: u64 = 1 << 29;
+/// The most the search may cost for one content, about a byte read for each: a third of a second.
+const MAX_COST: u64 = 1 << 26;
 /// What is spent between two looks at the clock.
 const CLOCK_EVERY: u64 = 1 << 20;
 /// How deep the search may nest.
@@ -276,6 +275,7 @@ impl<'d> Search<'d> {
             let (read, stop) = self.operators_from(start, &mut operators);
             self.spend(spent, read - start)?;
             match stop {
+                Stop::End => return Ok(false),
                 Stop::Content(content) => return Ok(content),
                 Stop::Image { kept } => {
                     let image = self.image(read, depth + 1)?;
@@ -295,10 +295,12 @@ impl<'d> Search<'d> {
     /// they are content; and where that is.
     fn operators_from(&self, start: usize, operators: &mut usize) -> (usize, Stop) {
         let mut instructions = UntypedIter::new(&self.plain[start..]);
+        let mut last = start;
         while let Some(instruction) = instructions.next() {
             let Some((operator, end)) = self.operator(&instruction) else {
                 break;
             };
+            last = end;
             if *operator == *b"BI" {
                 let kept = has_room(&instruction);
                 return (end, Stop::Image { kept });
@@ -311,7 +313,33 @@ impl<'d> Search<'d> {
             }
             *operators += 1;
         }
-        (self.data.len(), Stop::Content(false))
+        (last + self.read_for_none(last), Stop::End)
+    }
+
+    /// The bytes read from `at` to find no operator there.
+    fn read_for_none(&self, at: usize) -> usize {
+        let mut reader = Reader::new(&self.plain);
+        reader.jump(at);
+        let mut in_vain = 0;
+        loop {
+            reader.skip_white_spaces_and_comments();
+            if reader.skip::<Object<'_>>(true).is_some() {
+                continue;
+            }
+            in_vain += read_in_vain(&reader);
+            let start = reader.peek_byte();
+            let is_operator = reader.skip::<Operator<'_>>(true).is_some();
+            let goes_on = match start {
+                // What starts as a number and is none is passed over, as are these.
+                Some(b'.' | b'+' | b'-' | b'0'..=b'9') => is_operator,
+                Some(b')' | b']' | b'{' | b'}') => reader.read_byte().is_some(),
+                Some(b'>') if reader.peek_bytes(2) != Some(b">>") => reader.read_byte().is_some(),
+                _ => false,
+            };
+            if !goes_on {
+                return reader.offset() - at + in_vain;
+            }
+        }
     }
 
     /// Where the dictionary of an image, from the end of its `BI`, ends, past its `ID`; and the
@@ -356,6 +384,8 @@ enum Stop {
     },
     /// They are content, or not.
     Content(bool),
+    /// There is no other.
+    End,
 }
 
 fn has_room(instruction: &Instruction<'_, '_>) -> bool {
@@ -409,7 +439,7 @@ fn shows_text(operator: &[u8], instruction: &Instruction<'_, '_>) -> bool {
     }
 }
 
-fn is_blank(byte: u8) -> bool {
+pub(super) fn is_blank(byte: u8) -> bool {
     matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
 }
 

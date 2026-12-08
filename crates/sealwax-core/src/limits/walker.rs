@@ -18,9 +18,8 @@ use crate::error::Result;
 /// How many operators pass between two looks at the clock.
 const TICKS_PER_CLOCK: u32 = 4096;
 /// The most looking for the images written in all contents may cost when only
-/// [`Walker::recording`]: a few seconds, and one more for each page.
+/// [`Walker::recording`]: a few seconds. A photo written there costs a sixteenth of its bytes.
 const MAX_SEARCHED: u64 = 1 << 30;
-const MAX_SEARCHED_PER_PAGE: u64 = 1 << 28;
 
 /// Where a form or a font is, with the resources it inherits where it is drawn, and the Type 3 font
 /// set there when it shows text in it.
@@ -100,7 +99,6 @@ impl<'a> Walker<'a> {
 
     /// What drawing `page` costs, its annotations' appearances included.
     pub(crate) fn page(&mut self, page: &Page<'a>) -> Result<u64> {
-        self.searchable = self.searchable.saturating_add(MAX_SEARCHED_PER_PAGE);
         let cost = self.whole(|walker| walker.page_and_annotations(page))?;
         self.peaks.page_cost = self.peaks.page_cost.max(cost);
         Ok(cost)
