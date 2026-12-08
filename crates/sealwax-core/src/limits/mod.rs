@@ -41,7 +41,7 @@ pub(crate) use walker::Walker;
 /// public corpora, 16/11/2026), a content stream had at most 430,000 operators, a page cost at
 /// most 480,000, a text operator showed at most 65,538 bytes, an image had at most 212 million
 /// pixels and a mesh shading 72 KB. With what reading costs, counted since, a page of the public
-/// ones costs at most 1.2 million.
+/// ones costs at most 531,000.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Limits {
