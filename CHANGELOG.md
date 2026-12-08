@@ -9,7 +9,7 @@ All notable changes to sealwax are recorded here. The format follows
 ### Changed
 
 - Documents are read and rendered with hayro 0.10 (0.9 before). Over the 1,123 documents of the
-  pdf.js test corpus, pages render about a fifth faster and their text is read a tenth faster;
+  pdf.js test corpus, pages render about 15 % faster and their text is read about 7 % faster;
   text that had no Unicode value is now read in over a dozen of them, mostly in composite fonts;
   gradients, meshes, JPEG 2000 colours and the colours of Type 3 glyphs are drawn closer to what
   the file says.
