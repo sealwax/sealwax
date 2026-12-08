@@ -6,6 +6,12 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `max_stream_bytes` counts deflated data whose zlib header declares too large a window, or that
+  copies from before its start, as what it decodes to; such data counted for nothing, or up to the
+  damage, and was then decoded whole.
+
 ## [0.13.0] - 2026-12-06
 
 ### Added

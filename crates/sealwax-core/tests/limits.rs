@@ -388,6 +388,54 @@ fn chained_filters_are_bounded_at_every_stage() {
     assert!(check(data, limits).is_ok());
 }
 
+/// Damaged data that hayro decodes whole all the same counts whole.
+#[test]
+fn deflated_data_counts_as_hayro_decodes_it() {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(&b"0 0 m 10 10 l S ".repeat(512)).unwrap();
+    let deflated = encoder.finish().unwrap();
+    let body = &deflated[2..];
+    // A header that declares a window of 64 KiB, larger than any.
+    let window = [&[0x88, 0x1c], body].concat();
+    // A block that copies three bytes from before the start, then an empty one.
+    let copied = [0x02, 0x02, 0, 0, 0, 0, 0xff, 0xff];
+    let before = [&deflated[..2], &copied, body].concat();
+    for (damage, data) in [
+        ("none", &deflated),
+        ("window", &window),
+        ("before", &before),
+    ] {
+        let mut stream = format!(
+            "<< /Filter /FlateDecode /Length {} >>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        stream.extend_from_slice(data);
+        stream.extend_from_slice(b"\nendstream");
+        let page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>";
+        let file = common::pdf_bytes(
+            &[
+                (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+                (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+                (3, page.to_vec()),
+                (4, stream),
+            ],
+            false,
+            "",
+        );
+        let peaks = check(file.clone(), Limits::default()).unwrap();
+        assert_eq!(peaks.operators, 3 * 512, "{damage}");
+        let mut limits = Limits::default();
+        limits.max_stream_bytes = 4096;
+        assert_eq!(
+            exceeded(check(file, limits)),
+            "max_stream_bytes",
+            "{damage}"
+        );
+    }
+}
+
 /// A deadline that passes while a document is saved fails the save, the reading back of the
 /// output included (second review: an 8 MB page was saved past its deadline, the reading back
 /// having no deadline and nothing checking the time after it).

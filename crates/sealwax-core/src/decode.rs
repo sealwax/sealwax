@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::io::{self, BufRead, BufReader, Read};
 use std::rc::Rc;
 
-use flate2::read::{DeflateDecoder, ZlibDecoder};
+use flate2::read::DeflateDecoder;
 
 /// A filter decoded here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,18 +85,7 @@ pub(crate) fn decoded(data: &[u8], steps: &[Step], at_most: u64) -> Option<Vec<u
 /// The decoder of `step`, reading `input`.
 fn decoder<'a>(step: Step, input: Box<dyn Read + 'a>) -> Box<dyn Read + 'a> {
     match step {
-        Step::Flate => {
-            let mut buffered = BufReader::new(input);
-            let zlib = matches!(buffered.fill_buf(), Ok([cmf, flg, ..])
-                if cmf & 0x0f == 8
-                    && (u16::from(*cmf) << 8 | u16::from(*flg)) % 31 == 0
-                    && flg & 0x20 == 0);
-            if zlib {
-                Box::new(ZlibDecoder::new(buffered))
-            } else {
-                Box::new(DeflateDecoder::new(buffered))
-            }
-        }
+        Step::Flate => Box::new(Inflate::new(input)),
         Step::Lzw { early_change } => Box::new(Lzw::new(input, early_change)),
         Step::RunLength => Box::new(RunLength::new(input)),
         Step::Ascii85 => Box::new(Ascii85::new(input)),
@@ -189,6 +178,48 @@ fn next_byte<R: Read>(input: &mut BufReader<R>) -> io::Result<Option<u8>> {
         input.consume(1);
     }
     Ok(byte)
+}
+
+/// The bytes a deflated stream can copy from.
+const WINDOW: u16 = 1 << 15;
+
+/// `FlateDecode` (ISO 32000-1, 7.4.4), as hayro decodes damaged data: what the zlib header
+/// declares and the checksum are not looked at, and what is copied from before the start is zeros.
+struct Inflate<'a> {
+    decoder: DeflateDecoder<Box<dyn Read + 'a>>,
+    /// The zeros put before the start, still to skip.
+    before: u64,
+}
+
+impl<'a> Inflate<'a> {
+    fn new(input: Box<dyn Read + 'a>) -> Self {
+        let mut input = BufReader::new(input);
+        let zlib = matches!(input.fill_buf(), Ok([cmf, flg, ..])
+            if cmf & 0x0f == 8
+                && (u16::from(*cmf) << 8 | u16::from(*flg)) % 31 == 0
+                && flg & 0x20 == 0);
+        if zlib {
+            input.consume(2);
+        }
+        // A stored block: not the last, its length, and its length inverted.
+        let [low, high] = WINDOW.to_le_bytes();
+        let header = io::Cursor::new([0, low, high, !low, !high]);
+        let zeros = header.chain(io::repeat(0).take(u64::from(WINDOW)));
+        Self {
+            decoder: DeflateDecoder::new(Box::new(zeros.chain(input))),
+            before: u64::from(WINDOW),
+        }
+    }
+}
+
+impl Read for Inflate<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.before > 0 {
+            let zeros = std::mem::take(&mut self.before);
+            io::copy(&mut self.decoder.by_ref().take(zeros), &mut io::sink())?;
+        }
+        self.decoder.read(out)
+    }
 }
 
 /// `ASCIIHexDecode` (ISO 32000-1, 7.4.2).
