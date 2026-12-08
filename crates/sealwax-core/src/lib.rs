@@ -18,6 +18,7 @@
 mod attachments;
 mod build;
 mod census;
+mod copy_rules;
 mod decode;
 mod document;
 mod encrypt;

@@ -413,6 +413,157 @@ fn a_redacted_copy_leaves_undrawn_forms_behind_whatever_their_type_says() {
     }
 }
 
+const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 9 9]";
+
+/// An image a copy has if it has `DRAWN`.
+fn drawn_image(subtype: &str) -> String {
+    let sized = "/Type /XObject /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    stream(&format!("{sized} {subtype}"), "DRAWN")
+}
+
+/// Other readers look in the resources around it for what a content does not find in its own. A
+/// form starts with the font of what draws it.
+#[test]
+fn a_redacted_copy_keeps_what_is_found_in_the_resources_around() {
+    let procset = "/Resources << /ProcSet [/PDF] >>";
+    let font = |resources: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+             /CharProcs << /a 7 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 \
+             /LastChar 97 /Widths [1] {resources} >>"
+        )
+    };
+    let glyph = stream("", "1 0 d0 /Im Do");
+    let nested = format!("{FORM} /Resources << /XObject << /In 7 0 R >> >>");
+    let tiling = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] \
+                  /XStep 9 /YStep 9";
+    let (x, f, p) = (
+        "/XObject << /X 5 0 R /Im 6 0 R >>",
+        "/Font << /T 5 0 R >>",
+        "/Pattern << /P 5 0 R >>",
+    );
+    let im = "/XObject << /Im 6 0 R >>";
+    for (content, resources, first, third) in [
+        (
+            "/X Do",
+            x.to_owned(),
+            stream(&format!("{FORM} {procset}"), "/Im Do"),
+            None,
+        ),
+        (
+            "/X Do",
+            x.to_owned(),
+            stream(&format!("{FORM} {procset}"), "/Im Do] n"),
+            None,
+        ),
+        (
+            "/X Do /X Do",
+            x.to_owned(),
+            stream(&nested, "/In Do"),
+            Some(stream(FORM, "/Im Do")),
+        ),
+        (
+            "/T 1 Tf (a) Tj",
+            format!("{f} {im}"),
+            font(procset),
+            Some(glyph.clone()),
+        ),
+        (
+            "/T 1 Tf /Y Do",
+            format!("{f} /XObject << /Y 8 0 R >>"),
+            font(""),
+            Some(glyph),
+        ),
+        (
+            "/Pattern cs /P scn",
+            format!("{p} {im}"),
+            stream(&format!("{tiling} {procset}"), "/Im Do"),
+            None,
+        ),
+    ] {
+        let shows = stream(&format!("{FORM} /Resources << {im} >>"), "(a) Tj");
+        let more = [
+            first,
+            drawn_image("/Subtype /Image"),
+            third.unwrap_or_default(),
+            shows,
+        ];
+        assert!(
+            contains(&rebuilt(content, &resources, &more), "DRAWN"),
+            "{content}"
+        );
+    }
+}
+
+/// An appearance without resources has those of its page.
+#[test]
+fn a_redacted_copy_keeps_what_an_appearance_draws() {
+    let im = "/XObject << /Im 6 0 R >>";
+    let annotation = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /N 5 0 R >> >>";
+    let resources = format!("{im} >> /Annots [{annotation}] /Group <<");
+    let more = [stream(FORM, "/Im Do"), drawn_image("/Subtype /Image")];
+    assert!(contains(&rebuilt("", &resources, &more), "DRAWN"));
+}
+
+/// Another reader may draw what does not say what it is.
+#[test]
+fn a_redacted_copy_keeps_what_is_drawn_without_a_type() {
+    let copy = rebuilt("/Im Do", "/XObject << /Im 5 0 R >>", &[drawn_image("")]);
+    assert!(contains(&copy, "DRAWN"));
+}
+
+/// A halftone has the sides of an image, and is none.
+#[test]
+fn a_redacted_copy_keeps_halftones() {
+    let halftone = stream("/Type /Halftone /HalftoneType 6 /Width 1 /Height 1", "DOTS");
+    let resources = "/ExtGState << /G << /HT 5 0 R >> >>";
+    assert!(contains(&rebuilt("/G gs", resources, &[halftone]), "DOTS"));
+}
+
+/// What applications keep next to what is drawn may be the text as it was: a form of a public
+/// document held it in its `/PieceInfo`.
+#[test]
+fn a_redacted_copy_leaves_private_data_behind_wherever_it_is() {
+    let private = || stream("", "SECRET");
+    for entries in [
+        "/PieceInfo << /App << /Private 6 0 R >> >>",
+        "/PieceInfo 7 0 R",
+        "/Metadata 6 0 R",
+        "/OPI << /2.0 << /Type /OPI /MainImage (SECRET) >> >>",
+        "/Ref << /F (SECRET) /Page 0 >>",
+        "/Group << /S /Transparency /PieceInfo << /Private 6 0 R >> >>",
+    ] {
+        let more = [
+            stream(&format!("{FORM} {entries}"), "n"),
+            private(),
+            "<< /App << /Private 6 0 R >> >>".to_owned(),
+        ];
+        let copy = rebuilt("/X Do", "/XObject << /X 5 0 R >>", &more);
+        assert!(!contains(&copy, "SECRET"), "{entries}");
+    }
+    let resources = "/Properties << /MC0 << /Metadata 5 0 R >> >>";
+    assert!(!contains(
+        &rebuilt("/Artwork /MC0 BDC EMC", resources, &[private()]),
+        "SECRET"
+    ));
+    // What is drawn may have these names.
+    for name in ["PieceInfo", "Metadata", "OPI"] {
+        let resources = format!(
+            "/XObject << /{name} 5 0 R >> /Font << /{name} << /Type /Font /Subtype /Type1 \
+             /BaseFont /NAMED >> >>"
+        );
+        let copy = rebuilt(
+            &format!("/{name} Do /{name} 1 Tf"),
+            &resources,
+            &[stream(FORM, "n% DRAWN")],
+        );
+        assert!(
+            contains(&copy, "DRAWN") && contains(&copy, "NAMED"),
+            "{name}"
+        );
+    }
+}
+
 /// Contents that cannot be decoded and name one another draw at most once each, not one in
 /// another: the copy of a damaged document with many forms was refused.
 #[test]

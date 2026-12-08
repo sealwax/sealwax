@@ -138,7 +138,8 @@ impl Document {
     /// `/Metadata`, `/AA`...); the widgets and hidden annotations are taken out; the optional
     /// content is kept, so that a layer turned off stays off; the form, the document
     /// information, the XMP metadata, the outline and the embedded files stay behind, as do the
-    /// forms, images and tiling patterns no page draws, even when its resources name them.
+    /// forms, images and tiling patterns no page draws, even when its resources name them, and
+    /// the private data and the metadata of those drawn.
     fn rebuilt_for_redaction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let inner = &self.inner;
         let data = run(py, || {

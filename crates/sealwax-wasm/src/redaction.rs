@@ -145,7 +145,7 @@ impl Document {
     /// taken out; the optional content is kept, so that a layer turned off stays off; the form,
     /// the document information, the XMP metadata, the outline and the embedded files stay
     /// behind, as do the forms, images and tiling patterns no page draws, even when its resources
-    /// name them.
+    /// name them, and the private data and the metadata of those drawn.
     ///
     /// # Errors
     /// A `PdfError`.

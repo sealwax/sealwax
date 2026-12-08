@@ -2,9 +2,10 @@
 //! applies the redactions): the page boxes it needs on each page beforehand, the form it leaves
 //! behind afterwards, and, when it redacted, a document rebuilt of its pages alone.
 
+use crate::copy_rules::CopyRules;
 use crate::document::Document;
 use crate::error::{Error, Result};
-use crate::merge::{CopyRules, PagePick};
+use crate::merge::PagePick;
 use crate::object::{Dict, ObjId, Object};
 
 /// How deep the page tree is looked into for what a page inherits.
@@ -161,7 +162,14 @@ impl Document {
     /// - The rest stays behind: the form, the document information, the XMP metadata, the
     ///   outline, the embedded files, the structure tree (a tagged document is no longer
     ///   tagged), and the forms, images and tiling patterns no page draws, even when the
-    ///   resources of a page still name them (several pages often share theirs).
+    ///   resources of a page still name them (several pages often share theirs). So do the
+    ///   private data, the metadata and the originals (`/PieceInfo`, `/Metadata`, `/OPI`, `/Ref`)
+    ///   of what the pages draw.
+    ///
+    /// What was redacted may still be in what comes along whole: all that the resources of a
+    /// content name when it cannot be decoded, the images of the glyphs of a Type 3 font the pages
+    /// still use, the files attached to annotations left visible, and entries of the resources no
+    /// standard defines.
     ///
     /// # Errors
     /// As [`Document::compose`], and as [`Document::measure_pages`]: the pages are read to know

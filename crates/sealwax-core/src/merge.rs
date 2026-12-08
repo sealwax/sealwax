@@ -5,6 +5,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use crate::copy_rules::{CopyRules, kept_of_page};
 use crate::document::{Document, OpenOptions};
 use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
@@ -95,10 +96,7 @@ impl Document {
     /// [`Error::InvalidArgument`] when `picks` is empty, or names a source or a page that does
     /// not exist, or a page twice; as [`Document::append_pages`].
     pub fn compose(sources: &[&Document], picks: &[PagePick], keep_form: bool) -> Result<Document> {
-        let rules = CopyRules {
-            keep_form,
-            ..CopyRules::default()
-        };
+        let rules = CopyRules::merging(keep_form);
         Self::compose_with(sources, picks, &rules)
     }
 
@@ -302,13 +300,7 @@ impl Document {
                 page.remove(key);
             }
             if rules.redacted {
-                let mut kept = Dict::new();
-                for (key, value) in page.iter() {
-                    if REDACTED_PAGE_KEYS.contains(&key.as_bytes()) {
-                        kept.insert(key.clone(), value.clone());
-                    }
-                }
-                page = kept;
+                page = kept_of_page(&page);
                 if let Some((annotations, _)) = other.page_annotations(*id)? {
                     let mut shown = Vec::with_capacity(annotations.len());
                     for annotation in annotations {
@@ -341,7 +333,9 @@ impl Document {
             {
                 page.insert("Resources", resources.clone());
             }
-            let copied = copy(self, Object::Dict(page), &mut copies, &mut pending, 0)?;
+            let mut page = Object::Dict(page);
+            rules.take_private(other, &mut page)?;
+            let copied = copy(self, page, &mut copies, &mut pending, 0)?;
             self.set_object(copies[id], copied);
             pages.push((
                 copies[id],
@@ -380,10 +374,11 @@ impl Document {
                 other.check_time()?;
                 self.check_time()?;
             }
-            let object = match other.object(id)? {
+            let mut object = match other.object(id)? {
                 Some(object) if !rules.leaves_behind(other, id, &object)? => object,
                 _ => Object::Null,
             };
+            rules.take_private(other, &mut object)?;
             let copied = copy(self, object, &mut copies, &mut pending, 0)?;
             self.set_object(copies[&id], copied);
         }
@@ -549,70 +544,6 @@ struct Copied {
     /// The source's optional content (`/OCProperties`), copied, for a redacted copy.
     optional_content: Option<Object>,
 }
-
-/// How pages are copied.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct CopyRules {
-    /// The form comes along ([`Document::compose`]).
-    pub(crate) keep_form: bool,
-    /// A copy whose redactions another engine applied
-    /// ([`Document::rebuilt_for_redaction`]): pages keep [`REDACTED_PAGE_KEYS`] alone, lose
-    /// their widgets and hidden annotations, and the optional content comes along.
-    pub(crate) redacted: bool,
-    /// For such a copy, the forms, images and tiling patterns the pages draw: no other is copied.
-    drawn: HashSet<ObjId>,
-}
-
-impl CopyRules {
-    pub(crate) fn redacted(drawn: HashSet<ObjId>) -> Self {
-        Self {
-            keep_form: false,
-            redacted: true,
-            drawn,
-        }
-    }
-
-    /// Whether `object`, numbered `id` in `doc`, is a form, an image or a tiling pattern no page
-    /// draws. It is told by what each has too, whatever its type says: the box of a form, the
-    /// sides of an image.
-    fn leaves_behind(&self, doc: &Document, id: ObjId, object: &Object) -> Result<bool> {
-        let Object::Stream(stream) = object else {
-            return Ok(false);
-        };
-        if !self.redacted || self.drawn.contains(&id) {
-            return Ok(false);
-        }
-        let has = |key: &[u8]| stream.dict.contains_key(key);
-        // A mesh may have a box.
-        if (has(b"BBox") && !has(b"ShadingType"))
-            || [&b"PatternType"[..], b"Width", b"Height", b"W", b"H"]
-                .into_iter()
-                .any(has)
-        {
-            return Ok(true);
-        }
-        let subtype = doc.resolved(stream.dict.get(b"Subtype"))?;
-        let subtype = subtype.as_ref().and_then(Object::as_name);
-        Ok(matches!(subtype, Some(b"Form" | b"Image")))
-    }
-}
-
-/// The keys a page of a redacted copy keeps: what draws it, and nothing that may hold what was
-/// redacted (`/PieceInfo`, `/Thumb`, `/Metadata`...).
-const REDACTED_PAGE_KEYS: [&[u8]; 12] = [
-    b"Type",
-    b"MediaBox",
-    b"CropBox",
-    b"BleedBox",
-    b"TrimBox",
-    b"ArtBox",
-    b"Rotate",
-    b"UserUnit",
-    b"Resources",
-    b"Contents",
-    b"Annots",
-    b"Group",
-];
 
 /// The annotations of page `page` of `doc`, by object.
 fn annotation_ids(doc: &Document, page: ObjId) -> Result<Vec<ObjId>> {
