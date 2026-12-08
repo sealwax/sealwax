@@ -20,7 +20,8 @@ All notable changes to sealwax are recorded here. The format follows
   follows is now drawn, extracted and redacted. An image written in the content without its `EI`
   ends it. Annotations that follow an entry of `/Annots` that is no dictionary are drawn.
 - Redaction refuses content that saves more than 65,000 graphics states one in another
-  (`LimitExceeded`): hayro does not restore those past 65,535.
+  (`LimitExceeded`), hayro not restoring those past 65,535, and content with an image without its
+  `EI` (`Malformed`), what follows being drawn or not depending on the reader.
 
 ### Fixed
 
@@ -28,14 +29,15 @@ All notable changes to sealwax are recorded here. The format follows
   opened it before.
 - A page whose dictionary holds a stray `)` is read; the document was refused as missing a page.
 - Redaction left text under an area in content that is damaged or unusual: an operator with more
-  operands than it takes (`0 1 0 0 1 120 90 Tm`), a malformed number, a name with escapes as an
-  operator, a text matrix restored by `Q`, a form that shows text in the text object drawing it,
-  an image written in the content with `EI` in its data. Operands and images are now read by
-  hayro itself, so that text is looked for where it is drawn.
+  operands than it takes (`0 1 0 0 1 120 90 Tm`), one glued to a point (`.Q`), a malformed number,
+  an operator written with escapes, a text matrix restored by `Q`, a form that shows text in the
+  text object drawing it, an image written in the content with `EI` in its data. Operands and
+  images are now read by hayro itself, so that text is looked for where it is drawn.
 - Redacting a form without resources of its own left the form as it was before in the file, and
   the images blanked on the page: its copy was given the resources of the page, which named them.
 - `/ActualText`, `/Alt` and `/E` written after an extra operand of their `BDC` go with the content
   redacted.
+- A deadline stops a redaction while it reads and copies forms.
 - `max_stream_bytes` counts damaged data as hayro decodes it: deflated data whose zlib header
   declares too large a window, that copies from before its start, or that another filter reads
   after the damage; `z` inside a group of ASCII85. Such data counted for nothing, or up to the

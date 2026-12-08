@@ -58,6 +58,20 @@ fn inline_image_end(data: &[u8], at: usize) -> usize {
     (start + image.len() + b"EI".len()).min(data.len())
 }
 
+/// The end of the word at `start`. A point without digits is one of its own, a 0 for hayro, which
+/// the operator after it may be glued to.
+fn word_end(data: &[u8], start: usize) -> usize {
+    let length =
+        |of: &[u8], part: fn(u8) -> bool| of.iter().position(|b| !part(*b)).unwrap_or(of.len());
+    let word = &data[start..];
+    let word = &word[..length(word, is_regular)];
+    let signs = length(word, |b| matches!(b, b'+' | b'-'));
+    match word[signs..] {
+        [b'.', next, ..] if !next.is_ascii_digit() => start + signs + 1,
+        _ => start + word.len(),
+    }
+}
+
 /// The operators of `data`.
 pub(crate) fn operators(data: &[u8]) -> Vec<Op> {
     let mut ops = Vec::new();
@@ -113,9 +127,7 @@ pub(crate) fn operators(data: &[u8]) -> Vec<Op> {
             }
             _ if !is_regular(b) => at += 1,
             _ => {
-                while at < data.len() && is_regular(data[at]) {
-                    at += 1;
-                }
+                at = word_end(data, start);
                 let word = &data[start..at];
                 operator = open.is_empty()
                     && !(b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'))
@@ -315,7 +327,7 @@ fn taken(operator: &[u8]) -> usize {
         b"cm" | b"Tm" | b"c" | b"d1" => 6,
         b"re" | b"v" | b"y" => 4,
         b"\"" => 3,
-        b"m" | b"l" | b"Td" | b"TD" | b"Tf" | b"BDC" => 2,
+        b"m" | b"l" | b"Td" | b"TD" | b"Tf" => 2,
         b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"w" | b"gs" | b"Do" | b"Tj" | b"TJ" | b"'" => 1,
         _ => usize::MAX,
     }

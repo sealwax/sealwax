@@ -45,7 +45,7 @@ use sealwax_core::{Dict, Document, Limits, Name, ObjId, Object, Rect, Stream};
 
 use crate::coded::CodedImage;
 use crate::images::stream_of;
-use crate::scan::{Entry, Op, Operand, dict_entries, object_end, operands, operator, operators};
+use crate::scan::{Op, Operand, dict_entries, object_end, operands, operator, operators};
 
 /// Glyph units per em (hayro-font's).
 const UNITS: f64 = 1000.0;
@@ -220,47 +220,33 @@ pub fn redact(
 /// The properties written in `BDC` operator `op`.
 fn inline_properties(content: &[u8], op: &Op) -> Properties {
     let operands = &content[op.start..op.operator.start];
-    let Some((entries, dict)) = last_dictionary(operands) else {
-        return Properties::Inline {
-            mcid: None,
-            stripped: None,
-        };
-    };
-    let mcid = entries
-        .iter()
-        .find(|entry| entry.key == b"MCID")
-        .and_then(|entry| std::str::from_utf8(&operands[entry.value.clone()]).ok())
-        .and_then(|value| value.trim().parse().ok());
-    let stripped = entries
-        .iter()
-        .any(|entry| STANDS_FOR.contains(&entry.key.as_slice()))
-        .then(|| {
-            let mut out = operands[..dict.start].to_vec();
-            out.extend_from_slice(b"<<");
-            for entry in &entries {
-                if !STANDS_FOR.contains(&entry.key.as_slice()) {
-                    out.push(b' ');
-                    out.extend_from_slice(&operands[entry.whole.clone()]);
-                }
-            }
-            out.extend_from_slice(b" >>");
-            out.extend_from_slice(&operands[dict.end..]);
-            out.push(b' ');
-            out.extend_from_slice(&content[op.operator.clone()]);
-            (op.start..op.end, out)
-        });
-    Properties::Inline { mcid, stripped }
-}
-
-/// The last dictionary written in `operands`, its entries and where it lies.
-fn last_dictionary(operands: &[u8]) -> Option<(Vec<Entry>, Range<usize>)> {
-    let mut last = None;
+    // The last dictionary is the one read; a text in another would still be in the file.
+    let mut entries = Vec::new();
+    let mut mcid = None;
     let mut at = 0;
     while at < operands.len() {
-        last = dict_entries(operands, at).or(last);
+        if let Some((found, _)) = dict_entries(operands, at) {
+            mcid = found
+                .iter()
+                .find(|entry| entry.key == b"MCID")
+                .and_then(|entry| std::str::from_utf8(&operands[entry.value.clone()]).ok())
+                .and_then(|value| value.trim().parse().ok());
+            entries.extend(found);
+        }
         at = object_end(operands, at);
     }
-    last
+    let cuts: Vec<Replacement> = entries
+        .into_iter()
+        .filter(|entry| STANDS_FOR.contains(&entry.key.as_slice()))
+        .map(|entry| (entry.whole, Vec::new()))
+        .collect();
+    let stripped = (!cuts.is_empty()).then(|| {
+        let mut out = replaced(operands, cuts);
+        out.push(b' ');
+        out.extend_from_slice(&content[op.operator.clone()]);
+        (op.start..op.end, out)
+    });
+    Properties::Inline { mcid, stripped }
 }
 
 /// A content stream can be rewritten only if every declared filter was understood.
@@ -748,9 +734,14 @@ impl<'a> Walker<'a, '_> {
                 b"w" => state.line_width = number(0).unwrap_or(state.line_width),
                 b"BMC" => self.marked.push(None),
                 b"BDC" => {
-                    let properties = match args.get(1) {
-                        Some(Operand::Name(name)) => Properties::Named(name.clone()),
-                        _ => inline_properties(content, op),
+                    // After the tag; `/Span /P 7 BDC` still names the texts of `/P`.
+                    let named = args.iter().skip(1).rev().find_map(|arg| match arg {
+                        Operand::Name(name) => Some(name.clone()),
+                        _ => None,
+                    });
+                    let properties = match (args.last(), named) {
+                        (Some(Operand::Other), _) | (_, None) => inline_properties(content, op),
+                        (_, Some(name)) => Properties::Named(name),
                     };
                     self.marked.push(Some(self.plan.sequences.len()));
                     self.plan.sequences.push(Sequence {
@@ -765,6 +756,10 @@ impl<'a> Walker<'a, '_> {
                     }
                 }
                 b"BI" => {
+                    // Without its end, what follows is not drawn by hayro, but may be by others.
+                    if !content[..op.end].ends_with(b"EI") {
+                        return Err(sealwax_core::Error::Malformed);
+                    }
                     let before = self.taken;
                     self.image(source, op, &content[op.start..op.end], resources, &state);
                     let used = state.fill_pattern.clone().into_iter().collect();
@@ -930,6 +925,7 @@ impl<'a> Walker<'a, '_> {
                         });
                     }
                     let id = object_id(stream.obj_id());
+                    self.limits.check_time()?;
                     if depth >= MAX_DEPTH {
                         return Err(sealwax_core::Error::LimitExceeded {
                             what: "redaction form depth",
@@ -1574,10 +1570,8 @@ fn write(
         Some(resources) => Some(resources),
         None => inherited_resources(doc, &page_dict)?,
     };
-    // Each copy and the name its parent draws it by, the drawings met last written first. The
-    // names of the page's form XObjects, and of those its forms draw, are taken: a page redacted
-    // twice keeps the copies of the first time.
-    let mut copies: HashMap<usize, (Vec<u8>, ObjId)> = HashMap::new();
+    // The names of the page's form XObjects, and of those its forms draw, are taken: a page
+    // redacted twice keeps the copies of the first time.
     let mut used_names: HashSet<Vec<u8>> = HashSet::new();
     let mut taken = vec![page_resources.clone()];
     for entry in &plan.draws {
@@ -1602,10 +1596,13 @@ fn write(
             used_names.extend(xobjects.iter().map(|(name, _)| name.as_bytes().to_vec()));
         }
     }
+    // The drawings met last are written first, each before what draws it.
+    let mut drawn = Drawn::new(&plan, content);
     for draw in (0..plan.draws.len()).rev() {
         if !changed[draw] {
             continue;
         }
+        doc.check_time()?;
         let form = plan.draws[draw].form;
         let (Some(Object::Stream(stream)), Some(data)) = (doc.object(form)?, plan.forms.get(&form))
         else {
@@ -1617,22 +1614,15 @@ fn write(
         } else {
             effective_resources(doc, &plan, plan.draws[draw].parent, page_resources.as_ref())?
         };
-        let (data, resources) = rewrite_content(
-            doc,
-            &plan,
-            source,
-            data,
-            resources,
-            &copies,
-            &mut used_names,
-        )?;
+        let (data, resources) =
+            rewrite_content(doc, &plan, source, data, resources, &drawn, &mut used_names)?;
         let mut dict = stream.dict.clone();
         if let Some(resources) = resources {
             dict.insert("Resources", resources);
         }
         let copy = doc.add_object(flate(dict, &data))?;
         let name = fresh_name(&mut used_names, draw);
-        copies.insert(draw, (name, copy));
+        drawn.copies.insert(draw, (name, copy));
         report.forms += 1;
     }
     let draws_changed = changed
@@ -1648,7 +1638,7 @@ fn write(
         Source::Page,
         content,
         page_resources,
-        &copies,
+        &drawn,
         &mut used_names,
     )?;
     let stream = doc.add_object(flate(Dict::new(), &data))?;
@@ -1758,7 +1748,7 @@ fn rewrite_content(
     source: Source,
     content: &[u8],
     resources: Option<Object>,
-    copies: &HashMap<usize, (Vec<u8>, ObjId)>,
+    drawn: &Drawn,
     used_names: &mut HashSet<Vec<u8>>,
 ) -> sealwax_core::Result<(Vec<u8>, Option<Object>)> {
     let mut replacements: Vec<(Range<usize>, Vec<u8>)> = plan
@@ -1801,15 +1791,12 @@ fn rewrite_content(
         replacements.push((range.clone(), call));
         added.push((name, id));
     }
-    for (draw, entry) in plan.draws.iter().enumerate() {
-        if entry.parent != source {
-            continue;
-        }
-        if let Some((name, copy)) = copies.get(&draw) {
+    for draw in drawn.children.get(&source).into_iter().flatten() {
+        if let Some((name, copy)) = drawn.copies.get(draw) {
             let mut call = b"/".to_vec();
             call.extend_from_slice(name);
             call.extend_from_slice(b" Do");
-            replacements.push((entry.op.clone(), call));
+            replacements.push((plan.draws[*draw].op.clone(), call));
             added.push((name.clone(), *copy));
         }
     }
@@ -1830,7 +1817,11 @@ fn rewrite_content(
         Some(Object::Dict(xobjects)) => xobjects.clone(),
         _ => Dict::new(),
     };
-    let gone = no_longer_drawn(plan, copies, source, content, &data, &xobjects);
+    let gone: Vec<Vec<u8>> = drawn
+        .gone(plan, source, &data)
+        .into_iter()
+        .filter(|name| xobjects.get(name).is_some())
+        .collect();
     if added.is_empty() && gone.is_empty() && patterns_gone.is_empty() {
         return Ok((data, resources));
     }
@@ -1861,57 +1852,64 @@ fn rewrite_content(
     Ok((data, Some(Object::Dict(dict))))
 }
 
-/// The names among `xobjects`, the resources of `source`, that nothing reading them draws once
-/// its content `before` is written anew as `after` (an image blanked or taken out, a form
-/// copied): they leave the resources, the page would still reach what was taken out.
-fn no_longer_drawn(
-    plan: &Plan,
-    copies: &HashMap<usize, (Vec<u8>, ObjId)>,
-    source: Source,
-    before: &[u8],
-    after: &[u8],
-    xobjects: &Dict,
-) -> Vec<Vec<u8>> {
-    // A copy of a form without resources is given those it read, where much is not its own.
-    let given = resources_source(plan, source) != source;
-    let mut drawn = drawn_names(before);
-    let mut needed = drawn_names(after);
-    for (draw, entry) in plan.draws.iter().enumerate() {
-        let Some(form) = plan.forms.get(&entry.form) else {
-            continue;
-        };
-        if resources_source(plan, Source::Draw(draw)) == source && !entry.own_resources {
-            drawn.extend(drawn_names(form));
-        }
-        if reads_resources_of(plan, copies, draw, source) {
-            needed.extend(drawn_names(form));
-        }
-    }
-    xobjects
-        .iter()
-        .map(|(name, _)| name.as_bytes().to_vec())
-        .filter(|name| (given || drawn.contains(name)) && !needed.contains(name))
-        .collect()
+/// Who draws what before anything is written anew, read once for all the copies.
+struct Drawn {
+    /// The names each form draws.
+    by_form: HashMap<ObjId, HashSet<Vec<u8>>>,
+    /// The names drawn from the resources of each source, by all that reads them.
+    from: HashMap<Source, HashSet<Vec<u8>>>,
+    /// The drawings each source makes.
+    children: HashMap<Source, Vec<usize>>,
+    /// The copies made so far, by drawing, and the name each is drawn by: a copy has resources
+    /// of its own.
+    copies: HashMap<usize, (Vec<u8>, ObjId)>,
 }
 
-/// Whether drawing `draw`, once the copies are made, reads the resources of `source`: neither it
-/// nor a form between them has its own, as every copy has.
-fn reads_resources_of(
-    plan: &Plan,
-    copies: &HashMap<usize, (Vec<u8>, ObjId)>,
-    mut draw: usize,
-    source: Source,
-) -> bool {
-    loop {
-        let entry = &plan.draws[draw];
-        if entry.own_resources || copies.contains_key(&draw) {
-            return false;
+impl Drawn {
+    fn new(plan: &Plan, content: &[u8]) -> Self {
+        let by_form: HashMap<_, _> = plan
+            .forms
+            .iter()
+            .map(|(id, form)| (*id, drawn_names(form)))
+            .collect();
+        let mut from = HashMap::from([(Source::Page, drawn_names(content))]);
+        let mut children: HashMap<Source, Vec<usize>> = HashMap::new();
+        for (draw, entry) in plan.draws.iter().enumerate() {
+            children.entry(entry.parent).or_default().push(draw);
+            let scope = resources_source(plan, Source::Draw(draw));
+            let names = by_form.get(&entry.form).into_iter().flatten().cloned();
+            from.entry(scope).or_default().extend(names);
         }
-        match entry.parent {
-            parent if parent == source => return true,
-            Source::Draw(parent) => draw = parent,
-            Source::Page => return false,
+        Self {
+            by_form,
+            from,
+            children,
+            copies: HashMap::new(),
         }
+    }
+
+    /// The names that leave the resources of `source`, whose content is now `after`: those drawn
+    /// before (an image blanked or taken out, a form copied) that nothing reading them draws any
+    /// longer. The page would still reach what was taken out. A name nothing here drew stays: a
+    /// Type 3 glyph or a soft mask may draw it.
+    fn gone(&self, plan: &Plan, source: Source, after: &[u8]) -> Vec<Vec<u8>> {
+        let mut needed = drawn_names(after);
+        let mut reading: Vec<usize> = self.children.get(&source).cloned().unwrap_or_default();
+        while let Some(draw) = reading.pop() {
+            let entry = &plan.draws[draw];
+            if entry.own_resources || self.copies.contains_key(&draw) {
+                continue;
+            }
+            needed.extend(self.by_form.get(&entry.form).into_iter().flatten().cloned());
+            reading.extend(self.children.get(&Source::Draw(draw)).into_iter().flatten());
+        }
+        self.from
+            .get(&resources_source(plan, source))
+            .into_iter()
+            .flatten()
+            .filter(|name| !needed.contains(*name))
+            .cloned()
+            .collect()
     }
 }
 
