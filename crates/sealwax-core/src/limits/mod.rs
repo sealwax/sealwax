@@ -18,6 +18,8 @@ mod cross_reference;
 mod drawn;
 mod fonts;
 mod inline_images;
+mod operands;
+mod painted;
 mod reached;
 mod repair;
 mod streams;
