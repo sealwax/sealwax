@@ -31,7 +31,9 @@ All notable changes to sealwax are recorded here. The format follows
   colour profiles, palettes, functions, transfer functions, font programs and character maps, and
   JBIG2 symbols the page uses. Filters, their parameters and the sides of an image are read as
   hayro reads them when they are given twice.
-- `max_render_bytes` counts an image by the short names of its entries when it has both, as hayro
+- `max_render_bytes` bounds what decoding an image takes to extract it or to redact a part of it: a
+  pixel may have 32 colours, and 1 KB took 8 GB. Past it, `extract_image` fails and a redaction
+  takes the image out whole. The entries of an image are read by their short names first, as hayro
   reads them.
 - The font and the dashes a graphics state sets count for `max_page_cost` and `min_dash_period`, as
   do those set by `Tf` and `d` after an extra operand.

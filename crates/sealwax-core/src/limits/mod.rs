@@ -73,7 +73,8 @@ pub struct Limits {
     /// before anything is drawn: of the first pages of 1,118 public test documents at 200 pixels
     /// per inch, one takes 960 MB, the others 320 at most. A poster several metres wide, made of
     /// one image, can take more at a high scale: render it at a lower one, or raise this bound
-    /// where the memory allows.
+    /// where the memory allows. Bounds too what decoding an image takes to extract it, or to
+    /// redact a part of it.
     pub max_render_bytes: u64,
     /// Bytes a packaged document (a DOCX) may unpack to, all its parts together, as its archive
     /// declares them: a layout reads its parts whole, and a few kilobytes of ZIP can unpack to

@@ -128,7 +128,7 @@ impl Document {
     /// JPEG 2000 stored without mask, decode array or other filter comes as stored; any other
     /// image as a PNG of its pixels (RGB or gray, its soft mask as alpha; a stencil black where
     /// it paints). `ValueError` for a page or an image the page does not have; `PdfLimitError`
-    /// past `max_image_pixels`.
+    /// past `max_image_pixels` or `max_render_bytes`.
     fn extract_image<'py>(
         &self,
         py: Python<'py>,
