@@ -6,7 +6,7 @@ use hayro_syntax::content::{Instruction, UntypedIter};
 use hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::{Page, Resources};
 
-use super::streams::{most_bytes, side};
+use super::streams::side;
 use super::{Limits, Peaks, end_in, exceeded, inline_images};
 use crate::error::Result;
 
@@ -18,9 +18,9 @@ const MAX_NESTED: usize = 100;
 
 // Resource dictionaries borrow immutable input bytes throughout one walk. Distinguish the
 // dictionaries a form or Type 3 glyph procedure inherits at different drawing sites.
-type CostKey = (ObjectIdentifier, Option<[usize; 7]>);
+pub(super) type CostKey = (ObjectIdentifier, Option<[usize; 7]>);
 
-fn resource_key(resources: &Resources<'_>) -> [usize; 7] {
+pub(super) fn resource_key(resources: &Resources<'_>) -> [usize; 7] {
     [
         &resources.fonts,
         &resources.x_objects,
@@ -42,7 +42,7 @@ pub(crate) struct Walker<'a> {
     open: HashSet<ObjectIdentifier>,
     /// What drawing one glyph of each font checked costs: its glyph procedures' for a Type 3
     /// font, none for another.
-    fonts: HashMap<CostKey, u64>,
+    pub(super) fonts: HashMap<CostKey, u64>,
     /// The bytes each stream decoded to, once counted: what a stream decodes to depends on it
     /// alone, so a document keeps these from one page to the next (a font program used on
     /// every page is decoded once).
@@ -50,7 +50,7 @@ pub(crate) struct Walker<'a> {
     /// The forms, images and patterns the pages draw, when asked for ([`Walker::recording`]).
     pub(super) drawn: Option<HashSet<ObjectIdentifier>>,
     /// The dictionaries [`Walker::streams_in`] went through.
-    inspected: HashSet<ObjectIdentifier>,
+    pub(super) inspected: HashSet<ObjectIdentifier>,
     ticks: u32,
     pub(crate) peaks: Peaks,
     _pages: std::marker::PhantomData<Page<'a>>,
@@ -107,99 +107,6 @@ impl<'a> Walker<'a> {
         }
         self.peaks.page_cost = self.peaks.page_cost.max(cost);
         Ok(cost)
-    }
-
-    /// Check that the streams of a page's content, which hayro joins, decode to at most
-    /// [`Limits::max_stream_bytes`] together: one can be named any number of times.
-    fn contents(&mut self, parts: &Array<'a>) -> Result<()> {
-        let bound = self.limits.max_stream_bytes;
-        let mut most: u64 = 0;
-        for part in parts.filter_iter::<Stream<'a>>() {
-            self.tick()?;
-            // A blank comes after each.
-            most = most.saturating_add(most_bytes(&part)).saturating_add(1);
-        }
-        if most <= bound {
-            return Ok(());
-        }
-        let mut total: u64 = 0;
-        for part in parts.filter_iter::<Stream<'a>>() {
-            self.tick()?;
-            let id = part.dict().obj_id();
-            let counted = match id.and_then(|id| self.streams.get(&id)) {
-                Some(counted) => *counted,
-                None => self.limits.count(&part, bound - total)?,
-            };
-            if let Some(id) = id {
-                self.streams.insert(id, counted);
-            }
-            total = total.saturating_add(counted).saturating_add(1);
-            if total > bound {
-                return Err(exceeded("max_stream_bytes"));
-            }
-        }
-        self.peaks.stream_bytes = self.peaks.stream_bytes.max(total);
-        Ok(())
-    }
-
-    /// Check the streams `object` leads to: the profile or the palette of a colour space, the
-    /// functions of a shading.
-    fn streams_in(&mut self, object: Object<'a>) -> Result<()> {
-        let mut pending = vec![object];
-        while let Some(object) = pending.pop() {
-            self.tick()?;
-            let dict = match object {
-                Object::Array(items) => {
-                    pending.extend(items.filter_iter::<Object<'a>>());
-                    continue;
-                }
-                Object::Stream(stream) => {
-                    self.stream(&stream, self.limits.max_stream_bytes)?;
-                    stream.dict().clone()
-                }
-                Object::Dict(dict) => dict,
-                _ => continue,
-            };
-            if dict.obj_id().is_none_or(|id| self.inspected.insert(id)) {
-                pending.extend(dict.keys().filter_map(|key| dict.get::<Object<'a>>(&*key)));
-            }
-        }
-        Ok(())
-    }
-
-    /// Check the streams entries `keys` of `dict` lead to.
-    fn streams_under(&mut self, dict: &Dict<'a>, keys: &[&[u8]]) -> Result<()> {
-        for key in keys {
-            if let Some(object) = dict.get::<Object<'a>>(key) {
-                self.streams_in(object)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Check the streams of the colour space `resources` call `name`.
-    fn named_space(&mut self, name: Option<&[u8]>, resources: &Resources<'a>) -> Result<()> {
-        match name.and_then(|name| resources.color_spaces.get::<Object<'a>>(name)) {
-            Some(space) => self.streams_in(space),
-            None => Ok(()),
-        }
-    }
-
-    /// Check that `stream` decodes to at most `at_most` bytes before anything decodes it.
-    fn stream(&mut self, stream: &Stream<'_>, at_most: u64) -> Result<()> {
-        // An image in the content has no number: it is counted each time.
-        let id = stream.dict().obj_id();
-        let counted = match id.and_then(|id| self.streams.get(&id)) {
-            Some(&counted) if counted <= at_most => Some(counted),
-            _ => self.limits.check_stream_within(stream, at_most)?,
-        };
-        if let Some(counted) = counted {
-            self.peaks.stream_bytes = self.peaks.stream_bytes.max(counted);
-            if let Some(id) = id {
-                self.streams.insert(id, counted);
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn tick(&mut self) -> Result<()> {
@@ -385,7 +292,11 @@ impl<'a> Walker<'a> {
 
     /// A form, a tiling pattern or an appearance: content drawn with its own resources, or with
     /// those of what draws it when it has none.
-    fn form(&mut self, stream: &Stream<'a>, inherited: Option<&Resources<'a>>) -> Result<u64> {
+    pub(super) fn form(
+        &mut self,
+        stream: &Stream<'a>,
+        inherited: Option<&Resources<'a>>,
+    ) -> Result<u64> {
         self.record(stream);
         let id = stream.dict().obj_id();
         let own = stream.dict().get::<Dict<'a>>(b"Resources");
@@ -493,16 +404,6 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// What drawing one glyph of the font graphics state `state` sets costs past the glyph
-    /// itself, if it sets one.
-    fn state_font(&mut self, state: &Dict<'a>, resources: &Resources<'a>) -> Result<Option<u64>> {
-        let set = state.get::<Array<'a>>(b"Font");
-        match set.and_then(|set| set.iter::<Object<'a>>().next()) {
-            Some(Object::Dict(font)) => self.font(&font, resources).map(Some),
-            _ => Ok(None),
-        }
-    }
-
     fn graphics_state(&mut self, state: &Dict<'a>, resources: &Resources<'a>) -> Result<u64> {
         let dashes = state.get::<Array<'a>>(b"D");
         if let Some(Object::Array(dashes)) = dashes.and_then(|d| d.iter::<Object<'a>>().next()) {
@@ -516,94 +417,6 @@ impl<'a> Walker<'a> {
             Some(group) => self.form(&group, Some(resources)),
             None => Ok(0),
         }
-    }
-
-    /// What drawing one glyph of `font` costs past the glyph itself, after checking what the
-    /// interpreter would build from it.
-    fn font(&mut self, font: &Dict<'a>, resources: &Resources<'a>) -> Result<u64> {
-        let id = font.obj_id();
-        let subtype = font.get::<Name<'a>>(b"Subtype");
-        let inherits =
-            subtype.as_deref() == Some(b"Type3") && font.get::<Dict<'a>>(b"Resources").is_none();
-        let key = id.map(|id| (id, inherits.then(|| resource_key(resources))));
-        if let Some(cost) = key.and_then(|key| self.fonts.get(&key)) {
-            return Ok(*cost);
-        }
-        let bound = self.limits.max_stream_bytes;
-        for key in [&b"ToUnicode"[..], b"Encoding"] {
-            if let Some(cmap) = font.get::<Stream<'a>>(key) {
-                self.stream(&cmap, bound)?;
-            }
-        }
-        let descendant = font
-            .get::<Array<'a>>(b"DescendantFonts")
-            .and_then(|fonts| fonts.iter::<Dict<'a>>().next());
-        let described = descendant.as_ref().unwrap_or(font);
-        if let Some(descriptor) = described.get::<Dict<'a>>(b"FontDescriptor") {
-            for key in [&b"FontFile"[..], b"FontFile2", b"FontFile3"] {
-                if let Some(program) = descriptor.get::<Stream<'a>>(key) {
-                    self.stream(&program, bound)?;
-                }
-            }
-        }
-        let cost = match subtype.as_deref() {
-            Some(b"Type0") => {
-                if let Some(descendant) = &descendant {
-                    for (key, values) in [(&b"W"[..], 1), (b"W2", 3)] {
-                        if let Some(widths) = descendant.get::<Array<'a>>(key) {
-                            self.widths(&widths, values)?;
-                        }
-                    }
-                }
-                0
-            }
-            Some(b"Type3") => {
-                let own = font.get::<Dict<'a>>(b"Resources").map(Resources::new);
-                let mut most = 0;
-                if let Some(procedures) = font.get::<Dict<'a>>(b"CharProcs") {
-                    for key in procedures.keys() {
-                        self.tick()?;
-                        if let Some(procedure) = procedures.get::<Stream<'a>>(key.as_ref()) {
-                            most = most.max(
-                                self.form(&procedure, Some(own.as_ref().unwrap_or(resources)))?,
-                            );
-                        }
-                    }
-                }
-                most
-            }
-            _ => 0,
-        };
-        if let Some(key) = key {
-            self.fonts.insert(key, cost);
-        }
-        Ok(cost)
-    }
-
-    /// A CID font's `/W` or `/W2`: `c [...]` entries, or `first last` ranges followed by
-    /// `values` numbers (one for `/W`, three for `/W2`).
-    fn widths(&mut self, widths: &Array<'a>, values: usize) -> Result<()> {
-        let entries: Vec<Object<'a>> = widths.iter::<Object<'a>>().collect();
-        let mut at = 0;
-        while at < entries.len() {
-            self.tick()?;
-            match (entries.get(at), entries.get(at + 1)) {
-                (Some(Object::Number(_)), Some(Object::Array(_))) => at += 2,
-                (Some(Object::Number(first)), Some(Object::Number(last))) => {
-                    let span = last.as_f64() - first.as_f64();
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let whole = span.clamp(0.0, u64::MAX as f64) as u64;
-                    self.peaks.code_range = self.peaks.code_range.max(whole);
-                    #[allow(clippy::cast_precision_loss)]
-                    if !span.is_finite() || span >= self.limits.max_code_range as f64 {
-                        return Err(exceeded("max_code_range"));
-                    }
-                    at += 2 + values;
-                }
-                _ => at += 1,
-            }
-        }
-        Ok(())
     }
 }
 

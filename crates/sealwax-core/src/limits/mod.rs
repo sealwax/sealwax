@@ -15,7 +15,9 @@ use web_time::Instant;
 use crate::error::{Error, Result};
 
 mod drawn;
+mod fonts;
 mod inline_images;
+mod reached;
 mod streams;
 mod structure;
 mod walker;
