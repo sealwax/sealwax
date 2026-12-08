@@ -33,7 +33,8 @@ All notable changes to sealwax are recorded here. The format follows
   hayro reads them when they are given twice.
 - `max_render_bytes` bounds what decoding an image takes to extract it or to redact a part of it: a
   pixel may have 32 colours, and 1 KB took 8 GB. Past it, `extract_image` fails and a redaction
-  takes the image out whole. The entries of an image are read by their short names first, as hayro
+  takes the image out whole. Of 2,245 documents, one has such an image, a JPEG 2000 of 212 million
+  pixels that took 8.5 GB: raise the bound to extract it. The entries of an image are read by their short names first, as hayro
   reads them.
 - The font and the dashes a graphics state sets count for `max_page_cost` and `min_dash_period`, as
   do those set by `Tf` and `d` after an extra operand.
