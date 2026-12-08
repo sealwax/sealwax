@@ -4,7 +4,7 @@
 //! hayro takes for an object stream any stream the cross-reference names as one, whatever its
 //! dictionary says. When the cross-reference is wrong, at any time later too, it reads the file
 //! from start to end, takes those whose `/Type` says so, and finds those already named where they
-//! really are. Both are followed here as it does.
+//! really are. Both are followed here as it does, the second only when the cross-reference is wrong.
 
 use std::collections::{HashMap, HashSet};
 
@@ -42,25 +42,17 @@ pub(crate) fn check_structure_streams(data: &[u8], limits: &Limits) -> Result<()
         read: HashSet::new(),
         sizes: HashMap::new(),
     };
-    let (mut objects, mut containers) = structure.cross_reference()?;
-    let found = repair::scan(data, &mut structure.work)?;
-    let starts = found.objects.iter();
-    let starts = starts.filter(|(id, _)| id.gen_number == 0);
-    objects.add(starts.map(|(id, place)| (id.obj_number, place.start)));
-    for (start, number) in &found.typed {
-        structure.object_stream(*start, &objects)?;
-        if let Some(number) = number {
-            containers.entry(*number).or_default();
-        }
+    let entries = structure.cross_reference()?;
+    if structure.is_sound(&entries)? {
+        return Ok(());
     }
-    structure.containers(&objects, &containers)?;
-    structure.trailers(&found)
+    structure.repaired(&entries)
 }
 
 pub(super) struct Structure<'d> {
     pub(super) data: &'d [u8],
     pub(super) limits: &'d Limits,
-    work: Work<'d>,
+    pub(super) work: Work<'d>,
     /// What the streams checked decode to together.
     total: u64,
     /// The objects the object streams hold: hayro keeps where each is.
@@ -72,16 +64,54 @@ pub(super) struct Structure<'d> {
 }
 
 impl<'d> Structure<'d> {
-    /// Check the streams of the cross-reference `startxref` leads to. Returns the objects it names,
-    /// and those it says are object streams.
-    fn cross_reference(&mut self) -> Result<(Objects, Containers)> {
+    /// Check the object streams `entries` name, and whether hayro finds all it looks for where they
+    /// say.
+    fn is_sound(&mut self, entries: &Entries<'d>) -> Result<bool> {
+        if !self.sound_objects(entries)? {
+            return Ok(false);
+        }
+        let sections = self.total;
+        let places = entries.objects();
+        self.containers(&places, &entries.containers())?;
+        if self.sound_members(entries, &places)? {
+            return Ok(true);
+        }
+        // They are to check again with what hayro would find.
+        self.total = sections;
+        self.members = 0;
+        self.read.clear();
+        self.sizes.clear();
+        Ok(false)
+    }
+
+    /// Check what hayro decodes once it has read the whole file to repair it.
+    fn repaired(&mut self, entries: &Entries<'d>) -> Result<()> {
+        let (mut objects, mut containers) = (entries.objects(), entries.containers());
+        let found = repair::scan(self.data, &mut self.work)?;
+        let starts = found.objects.iter();
+        let starts = starts.filter(|(id, _)| id.gen_number == 0);
+        objects.add(starts.map(|(id, place)| (id.obj_number, place.start)));
+        for (start, number) in &found.typed {
+            self.object_stream(*start, &objects)?;
+            if let Some(number) = number {
+                containers.entry(*number).or_default();
+            }
+        }
+        self.containers(&objects, &containers)?;
+        self.trailers(&found)
+    }
+
+    /// Check the streams of the cross-reference `startxref` leads to, and read it.
+    fn cross_reference(&mut self) -> Result<Entries<'d>> {
         let mut entries = Entries::new(self.data);
         let mut visited = HashSet::new();
         while let Some(at) = entries.next_section() {
             if !visited.insert(at) {
+                entries.is_whole = false;
                 continue;
             }
             if visited.len() > MAX_SECTIONS {
+                entries.is_whole = false;
                 break;
             }
             self.limits.check_time()?;
@@ -93,18 +123,22 @@ impl<'d> Structure<'d> {
                 entries.table(&mut reader)?;
             } else if let Some(section) = self.next_stream(&mut object)? {
                 self.section(&section, &mut entries)?;
+            } else {
+                entries.is_whole = false;
             }
         }
-        Ok(entries.read())
+        Ok(entries)
     }
 
     /// Check and read cross-reference stream `section`.
-    fn section(&mut self, section: &Stream<'d>, entries: &mut Entries) -> Result<()> {
+    fn section(&mut self, section: &Stream<'d>, entries: &mut Entries<'d>) -> Result<()> {
         let dict = section.dict();
         entries.follow(dict, b"Prev");
+        entries.trailer.get_or_insert_with(|| dict.clone());
         // Without these, hayro does not decode it.
         let (Some(size), Some(widths)) = (dict.get::<u32>(b"Size"), dict.get::<[u8; 3]>(b"W"))
         else {
+            entries.is_whole = false;
             return Ok(());
         };
         self.count(section, &Objects::default())?;
@@ -244,7 +278,7 @@ impl<'d> Structure<'d> {
 }
 
 /// Where the parameters of the filters of a stream are.
-const PARAMETERS: [&[u8]; 2] = [b"DP", b"DecodeParms"];
+pub(super) const PARAMETERS: [&[u8]; 2] = [b"DP", b"DecodeParms"];
 
 /// Where what comes after the number of the object at `start` starts.
 pub(super) fn dictionary_of(data: &[u8], start: usize) -> Option<usize> {
@@ -256,7 +290,7 @@ pub(super) fn dictionary_of(data: &[u8], start: usize) -> Option<usize> {
 }
 
 /// Whether one of the entries `keys` of `dict` is, or holds, a reference to another object.
-fn has_reference(dict: &Dict<'_>, keys: &[&[u8]]) -> bool {
+pub(super) fn has_reference(dict: &Dict<'_>, keys: &[&[u8]]) -> bool {
     let values = keys
         .iter()
         .filter_map(|key| dict.get_raw::<Object<'_>>(key));

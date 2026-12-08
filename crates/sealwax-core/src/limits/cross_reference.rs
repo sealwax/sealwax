@@ -78,22 +78,38 @@ impl Objects {
     }
 }
 
+/// An object in an object stream.
+pub(super) struct Held {
+    pub(super) number: u32,
+    pub(super) container: u32,
+    /// Its place among those the object stream holds.
+    pub(super) index: usize,
+}
+
 /// What the sections read so far say.
-#[derive(Default)]
-pub(super) struct Entries {
-    objects: Objects,
-    containers: Containers,
+pub(super) struct Entries<'d> {
+    pub(super) named: Vec<(ObjectIdentifier, usize)>,
+    pub(super) held: Vec<Held>,
+    /// The trailer of the last section, the first one read.
+    pub(super) trailer: Option<Dict<'d>>,
+    /// Whether hayro can read all of it: it repairs the file otherwise.
+    pub(super) is_whole: bool,
     /// The sections still to read, the next one last.
     pending: Vec<usize>,
     count: u64,
 }
 
-impl Entries {
+impl<'d> Entries<'d> {
     /// To start from where `data` says the last section starts.
     pub(super) fn new(data: &[u8]) -> Self {
+        let pending: Vec<_> = last_section(data).into_iter().collect();
         Self {
-            pending: last_section(data).into_iter().collect(),
-            ..Self::default()
+            named: Vec::new(),
+            held: Vec::new(),
+            trailer: None,
+            is_whole: !pending.is_empty(),
+            pending,
+            count: 0,
         }
     }
 
@@ -101,16 +117,33 @@ impl Entries {
         self.pending.pop()
     }
 
-    /// The objects, and those said to be object streams.
-    pub(super) fn read(self) -> (Objects, Containers) {
-        (self.objects.sorted(), self.containers)
+    /// Where the objects are.
+    pub(super) fn objects(&self) -> Objects {
+        let starts = self.named.iter().map(|(id, at)| (id.obj_number, *at));
+        Objects {
+            starts: starts.collect(),
+            held: self.held.iter().map(|held| held.number).collect(),
+        }
+        .sorted()
     }
 
-    /// Read next the section `dict` names in `key`.
-    pub(super) fn follow(&mut self, dict: &Dict<'_>, key: &[u8]) {
-        let section = dict.get::<i32>(key).map(usize::try_from);
-        self.pending
-            .extend(section.and_then(std::result::Result::ok));
+    /// Those said to be object streams.
+    pub(super) fn containers(&self) -> Containers {
+        let mut containers = Containers::new();
+        for held in &self.held {
+            *containers.entry(held.container).or_default() += 1;
+        }
+        containers
+    }
+
+    /// Read next the section `dict`, a trailer, names in `key`.
+    pub(super) fn follow(&mut self, dict: &Dict<'d>, key: &[u8]) {
+        if let Some(section) = dict.get::<i32>(key) {
+            match usize::try_from(section) {
+                Ok(section) => self.pending.push(section),
+                Err(_) => self.is_whole = false,
+            }
+        }
     }
 
     fn counted(&mut self) -> Result<()> {
@@ -122,9 +155,17 @@ impl Entries {
     }
 
     /// Read the rows of cross-reference stream `section`, up to what hayro cannot read.
-    pub(super) fn rows(&mut self, section: &Stream<'_>, size: u32, widths: [u8; 3]) -> Result<()> {
+    pub(super) fn rows(&mut self, section: &Stream<'d>, size: u32, widths: [u8; 3]) -> Result<()> {
+        self.is_whole &= self.all_rows(section, size, widths)?.is_some();
+        Ok(())
+    }
+
+    fn all_rows(&mut self, section: &Stream<'d>, size: u32, widths: [u8; 3]) -> Result<Option<()>> {
+        if !(1..=8).contains(&widths[1]) {
+            return Ok(None);
+        }
         let Ok(data) = section.decoded_data() else {
-            return Ok(());
+            return Ok(None);
         };
         let mut rows = Reader::new(&data);
         let ranges = match section.dict().get::<Array<'_>>(b"Index") {
@@ -134,71 +175,91 @@ impl Entries {
         for (first, count) in ranges {
             for index in 0..count {
                 let row = row(&mut rows, widths);
-                let (Some((kind, field)), Some(number)) = (row, first.checked_add(index)) else {
-                    return Ok(());
+                let (Some((kind, second, third)), Some(number)) = (row, first.checked_add(index))
+                else {
+                    return Ok(None);
                 };
                 match kind {
                     0 => continue,
-                    1 => self
-                        .objects
-                        .starts
-                        .extend(usize::try_from(field).map(|at| (number, at))),
-                    _ => {
-                        self.objects.held.push(number);
-                        *self.containers.entry(field).or_default() += 1;
+                    1 => {
+                        let id = ObjectIdentifier::new(number, third.cast_signed());
+                        self.named
+                            .extend(usize::try_from(second).map(|at| (id, at)));
                     }
+                    _ => self.held.push(Held {
+                        number,
+                        container: second,
+                        index: usize::try_from(third).unwrap_or(usize::MAX),
+                    }),
                 }
                 self.counted()?;
             }
         }
-        Ok(())
+        Ok(Some(()))
     }
 
     /// Read the cross-reference table at `reader`, up to what hayro cannot read: its trailer
     /// first, past as many entries as it says it has, and the sections that one names.
-    pub(super) fn table(&mut self, reader: &mut Reader<'_>) -> Result<()> {
-        const ENTRY: usize = 20;
-        if reader.forward_tag(b"xref").is_none() {
-            return Ok(());
-        }
+    pub(super) fn table(&mut self, reader: &mut Reader<'d>) -> Result<()> {
+        self.is_whole &= self.whole_table(reader)?.is_some();
+        Ok(())
+    }
+
+    fn whole_table(&mut self, reader: &mut Reader<'d>) -> Result<Option<()>> {
         let mut entries = reader.clone();
-        while let Some((_, count)) = subsection(reader) {
-            let size = usize::try_from(count)
-                .ok()
-                .and_then(|count| count.checked_mul(ENTRY));
-            let Some(end) = size.and_then(|size| size.checked_add(reader.offset())) else {
-                return Ok(());
-            };
-            reader.jump(end);
-        }
-        reader.skip_white_spaces();
-        if reader.forward_tag(b"trailer").is_none() {
-            return Ok(());
-        }
-        reader.skip_white_spaces();
-        let Some(trailer) = reader.read_with_context::<Dict<'_>>(&ReaderContext::dummy()) else {
-            return Ok(());
+        let Some(trailer) = trailer(reader) else {
+            return Ok(None);
         };
         self.follow(&trailer, b"XRefStm");
         self.follow(&trailer, b"Prev");
+        self.trailer.get_or_insert(trailer);
+        entries.forward_tag(b"xref");
         while let Some((first, count)) = subsection(&mut entries) {
-            if first.checked_add(count).is_none() {
-                return Ok(());
-            }
-            for number in first..first + count {
-                let Some(entry) = entries.read_bytes(ENTRY) else {
-                    return Ok(());
+            let Some(end) = first.checked_add(count) else {
+                return Ok(None);
+            };
+            for number in first..end {
+                let entry = entries.read_bytes(ENTRY).and_then(entry);
+                let Some((at, generation, is_used)) = entry else {
+                    return Ok(None);
                 };
-                if entry.get(17) == Some(&b'n') {
-                    let at = entry.get(..10).and_then(|at| str::from_utf8(at).ok());
-                    let at = at.and_then(|at| at.parse().ok());
-                    self.objects.starts.extend(at.map(|at: usize| (number, at)));
+                if is_used {
+                    let id = ObjectIdentifier::new(number, generation);
+                    self.named.push((id, at));
                     self.counted()?;
                 }
             }
         }
-        Ok(())
+        Ok(Some(()))
     }
+}
+
+/// The bytes of an entry of a table.
+const ENTRY: usize = 20;
+
+/// The trailer of the table at `reader`.
+fn trailer<'d>(reader: &mut Reader<'d>) -> Option<Dict<'d>> {
+    reader.forward_tag(b"xref")?;
+    while let Some((_, count)) = subsection(reader) {
+        let size = usize::try_from(count).ok()?.checked_mul(ENTRY)?;
+        reader.jump(reader.offset().checked_add(size)?);
+    }
+    reader.skip_white_spaces();
+    reader.forward_tag(b"trailer")?;
+    reader.skip_white_spaces();
+    reader.read_with_context::<Dict<'d>>(&ReaderContext::dummy())
+}
+
+/// Where the object of `entry`, one of a table, starts, its generation, and whether it is in use.
+fn entry(entry: &[u8]) -> Option<(usize, i32, bool)> {
+    let digits = |range| str::from_utf8(entry.get(range)?).ok();
+    let number = |digits: &str| {
+        let all = digits.bytes().all(|byte| byte.is_ascii_digit());
+        all.then(|| digits.parse::<u32>().ok()).flatten()
+    };
+    let at = usize::try_from(number(digits(0..10)?)?).ok()?;
+    let generation = i32::try_from(number(digits(11..16)?)?).ok()?;
+    Some((at, generation, entry.get(17) == Some(&b'n')))
 }
 
 /// Where the last section is said to start.
@@ -210,30 +271,42 @@ fn last_section(data: &[u8]) -> Option<usize> {
     usize::try_from(reader.read_without_context::<i32>()?).ok()
 }
 
-/// The first object of a part of a table, and how many it has.
+/// The first object of a part of a table, and how many it has. Without both, `reader` stays where
+/// it is.
 fn subsection(reader: &mut Reader<'_>) -> Option<(u32, u32)> {
-    reader.skip_white_spaces();
-    let first = reader.read_without_context::<u32>()?;
-    reader.skip_white_spaces();
-    let count = reader.read_without_context::<u32>()?;
-    reader.skip_white_spaces();
+    let mut header = reader.clone();
+    header.skip_white_spaces();
+    let first = header.read_without_context::<u32>()?;
+    header.skip_white_spaces();
+    let count = header.read_without_context::<u32>()?;
+    header.skip_white_spaces();
+    reader.jump(header.offset());
     Some((first, count))
 }
 
-/// The kind and the second field of the next row of a cross-reference stream. The kind takes a
+/// The kind and the two other fields of the next row of a cross-reference stream. The kind takes a
 /// byte for hayro, whatever its width.
-fn row(rows: &mut Reader<'_>, [kind, second, third]: [u8; 3]) -> Option<(u8, u32)> {
+fn row(rows: &mut Reader<'_>, [kind, second, third]: [u8; 3]) -> Option<(u8, u32, u32)> {
     let kind = if kind == 0 { 1 } else { rows.read_byte()? };
-    let field = rows.read_bytes(usize::from(second))?;
-    rows.skip_bytes(usize::from(third))?;
-    if field.is_empty() || field.len() > 8 || kind > 2 {
+    let second = rows.read_bytes(usize::from(second))?;
+    let third = rows.read_bytes(usize::from(third))?;
+    match kind {
+        0 => Some((0, 0, 0)),
+        1 | 2 => {
+            let third = if third.is_empty() { 0 } else { field(third)? };
+            Some((kind, field(second)?, third))
+        }
+        _ => None,
+    }
+}
+
+/// The value of a field, of a width hayro reads.
+fn field(bytes: &[u8]) -> Option<u32> {
+    if !matches!(bytes.len(), 1..=4 | 8) {
         return None;
     }
-    let value = field
+    let value = bytes
         .iter()
         .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
-    match kind {
-        0 => Some((0, 0)),
-        _ => Some((kind, u32::try_from(value).ok()?)),
-    }
+    u32::try_from(value).ok()
 }

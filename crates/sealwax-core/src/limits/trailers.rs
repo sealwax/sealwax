@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use hayro_syntax::object::{ObjectIdentifier, Stream};
-use hayro_syntax::reader::{Reader, ReaderExt as _};
+use hayro_syntax::object::ObjectIdentifier;
 
 use super::exceeded;
+use super::members::members;
 use super::repair::Found;
 use super::structure::{MAX_AGAIN, Structure, dictionary_of};
 use super::work::as_u64;
@@ -48,10 +48,16 @@ impl Structure<'_> {
         let mut holders = HashMap::new();
         for (start, number) in &found.typed {
             self.limits.check_time()?;
-            if let (Some(stream), Some(number)) = (self.stream_at(*start)?, number) {
-                let members = members(&stream).into_iter();
-                let catalogs = members.filter(|member| catalogs.contains_key(member));
-                holders.extend(catalogs.map(|catalog| (catalog, *number)));
+            let (Some(stream), Some(number)) = (self.stream_at(*start)?, number) else {
+                continue;
+            };
+            let Ok(data) = stream.decoded_data() else {
+                continue;
+            };
+            for (member, place) in members(&stream, &data).unwrap_or_default() {
+                if place.is_some() && catalogs.contains_key(&member) {
+                    holders.insert(member, *number);
+                }
             }
         }
         Ok(holders)
@@ -64,42 +70,4 @@ impl Structure<'_> {
         dict.and_then(|dict| self.sizes.get(&dict).copied())
             .unwrap_or(0)
     }
-}
-
-/// The numbers of the objects hayro finds in object stream `stream`.
-fn members(stream: &Stream<'_>) -> Vec<u32> {
-    let number = |key: &[u8]| stream.dict().get::<usize>(key);
-    let (Some(count), Some(first), Ok(data)) =
-        (number(b"N"), number(b"First"), stream.decoded_data())
-    else {
-        return Vec::new();
-    };
-    let mut header = Reader::new(data.get(..first).unwrap_or_default());
-    let mut members: Vec<(u32, usize)> = Vec::new();
-    for _ in 0..count {
-        header.skip_white_spaces_and_comments();
-        let Some(number) = header.read_without_context::<u32>() else {
-            return Vec::new();
-        };
-        header.skip_white_spaces_and_comments();
-        let Some(offset) = header.read_without_context::<usize>() else {
-            return Vec::new();
-        };
-        // One that does not start past the others is none.
-        let start = first.saturating_add(offset);
-        if start < data.len() && members.last().is_none_or(|(_, last)| start > *last) {
-            members.push((number, start));
-        }
-    }
-    let mut end = data.len();
-    let mut found = Vec::new();
-    for (number, start) in members.into_iter().rev() {
-        let mut member = Reader::new(data.get(start..end).unwrap_or_default());
-        member.skip_white_spaces_and_comments();
-        if !member.at_end() {
-            found.push(number);
-        }
-        end = start;
-    }
-    found
 }
