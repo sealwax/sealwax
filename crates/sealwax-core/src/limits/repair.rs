@@ -5,13 +5,13 @@ use std::collections::{HashMap, HashSet};
 use hayro_syntax::object::{Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
 
-use super::cross_reference::Objects;
 use super::work::{Work, as_u64, read_in_vain};
 use crate::error::Result;
 
 /// What reading the whole file finds.
 pub(super) struct Found {
-    pub(super) objects: Objects,
+    /// Where the objects start, by number.
+    pub(super) objects: HashMap<u32, usize>,
     /// Where the dictionaries that say they are those of an object stream start.
     pub(super) typed: Vec<usize>,
     /// The numbers of the objects hayro then takes for object streams: for each of `typed`, the
@@ -57,7 +57,7 @@ pub(super) fn scan<'d>(data: &'d [u8], work: &mut Work<'d>) -> Result<Found> {
     let trailers = scan.catalogs.iter().filter(in_streams).count();
     Ok(Found {
         trailers: as_u64(trailers),
-        objects: Objects::new(scan.objects),
+        objects: scan.objects,
         typed: scan.typed,
         containers: scan.containers,
     })

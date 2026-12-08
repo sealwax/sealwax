@@ -350,6 +350,22 @@ fn sections_count_in_the_order_they_are_read() {
     }
 }
 
+/// hayro reads the file from start to end to find an object that is not where it is said to be,
+/// and decodes it to know that it has not what it should: 5 KB took 4 GB.
+#[test]
+fn an_object_stream_counts_where_it_is_found_again() {
+    // The blank before object 7, then object 7.
+    for said in [8, 9] {
+        let mut file = File::new();
+        file.data.extend(b"7 0 obj\nnull\nendobj\n");
+        file.object();
+        container(&mut file, "/Filter /FlateDecode", 4 << 20);
+        file.starts = vec![said];
+        let refused = refused(file.end(), a_megabyte());
+        assert_eq!(refused, Some("max_stream_bytes"), "{said}");
+    }
+}
+
 /// The rest of the file is not part of a stream whose length is in another object.
 #[test]
 fn an_object_stream_is_no_longer_than_the_length_another_object_gives() {

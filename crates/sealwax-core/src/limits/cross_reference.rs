@@ -22,13 +22,11 @@ pub(super) struct Objects {
 }
 
 impl Objects {
-    pub(super) fn new(starts: impl IntoIterator<Item = (u32, usize)>) -> Self {
-        let starts = starts.into_iter().collect();
-        Self {
-            starts,
-            held: Vec::new(),
-        }
-        .sorted()
+    /// Add other places where objects start.
+    pub(super) fn add(&mut self, starts: impl IntoIterator<Item = (u32, usize)>) {
+        self.starts.extend(starts);
+        self.starts.sort_unstable();
+        self.starts.dedup();
     }
 
     fn sorted(mut self) -> Self {

@@ -3,7 +3,8 @@
 //!
 //! hayro takes for an object stream any stream the cross-reference names as one, whatever its
 //! dictionary says. When the cross-reference is wrong, at any time later too, it reads the file
-//! from start to end and takes those whose `/Type` says so. Both are followed here as it does.
+//! from start to end, takes those whose `/Type` says so, and finds those already named where they
+//! really are. Both are followed here as it does.
 
 use std::collections::HashSet;
 
@@ -37,9 +38,19 @@ pub(crate) fn check_structure_streams(data: &[u8], limits: &Limits) -> Result<()
         members: 0,
         checked: HashSet::new(),
     };
-    structure.cross_reference()?;
-    if has_name(data, b"ObjStm") {
-        structure.repaired()?;
+    let (mut objects, mut containers) = structure.cross_reference()?;
+    if containers.is_empty() && !has_name(data, b"ObjStm") {
+        return Ok(());
+    }
+    let found = repair::scan(data, &mut structure.work)?;
+    objects.add(found.objects);
+    containers.extend(found.containers);
+    for start in &found.typed {
+        structure.object_stream(*start, &objects)?;
+    }
+    structure.containers(&objects, &containers)?;
+    if found.trailers.saturating_mul(structure.largest) > MAX_TRAILER_BYTES {
+        return Err(exceeded("trailers"));
     }
     Ok(())
 }
@@ -58,9 +69,9 @@ struct Structure<'d> {
 }
 
 impl<'d> Structure<'d> {
-    /// Check the streams of the cross-reference `startxref` leads to, and the object streams it
-    /// names.
-    fn cross_reference(&mut self) -> Result<()> {
+    /// Check the streams of the cross-reference `startxref` leads to. Returns the objects it names,
+    /// and the numbers of those it says are object streams.
+    fn cross_reference(&mut self) -> Result<(Objects, HashSet<u32>)> {
         let mut entries = Entries::new(self.data);
         let mut visited = HashSet::new();
         while let Some(at) = entries.next_section() {
@@ -81,8 +92,7 @@ impl<'d> Structure<'d> {
                 self.section(&section, &mut entries)?;
             }
         }
-        let (objects, containers) = entries.read();
-        self.containers(&objects, &containers)
+        Ok(entries.read())
     }
 
     /// Check and read cross-reference stream `section`.
@@ -96,19 +106,6 @@ impl<'d> Structure<'d> {
         };
         self.count(section, &Objects::default())?;
         entries.rows(section, size, widths)
-    }
-
-    /// Check the object streams hayro finds when it reads the whole file.
-    fn repaired(&mut self) -> Result<()> {
-        let found = repair::scan(self.data, &mut self.work)?;
-        for start in &found.typed {
-            self.object_stream(*start, &found.objects)?;
-        }
-        self.containers(&found.objects, &found.containers)?;
-        if found.trailers.saturating_mul(self.largest) > MAX_TRAILER_BYTES {
-            return Err(exceeded("trailers"));
-        }
-        Ok(())
     }
 
     /// Check those of `objects` whose number is in `containers`, object streams if they are
