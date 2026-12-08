@@ -61,8 +61,12 @@ impl Limits {
     /// The bytes `stream` decodes to, at most `at_most`.
     pub(super) fn count(&self, stream: &Stream<'_>, at_most: u64) -> Result<u64> {
         self.check_time()?;
-        decoded_size(&stream.raw_data(), &steps(&filters(stream)?)?, at_most)
-            .ok_or(exceeded("max_stream_bytes"))
+        self.count_data(stream, &stream.raw_data(), at_most)
+    }
+
+    /// The bytes the filters of `stream` decode `data` to, at most `at_most`.
+    pub(super) fn count_data(&self, stream: &Stream<'_>, data: &[u8], at_most: u64) -> Result<u64> {
+        decoded_size(data, &steps(&filters(stream)?)?, at_most).ok_or(exceeded("max_stream_bytes"))
     }
 
     /// Check the pixels of a fax, a byte each once decoded: its parameters give their number, not
