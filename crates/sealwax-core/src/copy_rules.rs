@@ -66,16 +66,16 @@ impl CopyRules {
 
     /// For a redacted copy, take out of `object`, read from `doc`, what nothing draws and may hold
     /// what was redacted: the data an application keeps for itself (`/PieceInfo`), the metadata,
-    /// and what a form or an image stands for (`/OPI`, `/Ref`).
+    /// the files attached to it (`/AF`), and what a form or an image stands for (`/OPI`, `/Ref`).
     pub(crate) fn take_private(&self, doc: &Document, object: &mut Object) -> Result<()> {
         if !self.redacted {
             return Ok(());
         }
-        let mut pending = vec![object];
-        while let Some(object) = pending.pop() {
+        let mut pending = vec![(object, false)];
+        while let Some((object, are_names)) = pending.pop() {
             let dict = match object {
                 Object::Array(items) => {
-                    pending.extend(items.iter_mut());
+                    pending.extend(items.iter_mut().map(|item| (item, false)));
                     continue;
                 }
                 Object::Stream(stream) => {
@@ -85,31 +85,51 @@ impl CopyRules {
                 Object::Dict(dict) => dict,
                 _ => continue,
             };
-            for key in [&b"PieceInfo"[..], b"OPI", b"Metadata"] {
-                if self.is_private(doc, dict.get(key))? {
+            for key in [&b"PieceInfo"[..], b"OPI", b"Metadata", b"AF"] {
+                if !are_names && self.is_private(doc, key, dict.get(key))? {
                     dict.remove(key);
                 }
             }
-            pending.extend(dict.iter_mut().map(|(_, value)| value));
+            pending.extend(dict.iter_mut().map(|(key, value)| {
+                let are_names = RESOURCES.contains(&key.as_bytes());
+                (value, are_names)
+            }));
         }
         Ok(())
     }
 
-    /// Whether `value`, under the name of private data, is that: resources may call a font or a
-    /// form so.
-    fn is_private(&self, doc: &Document, value: Option<&Object>) -> Result<bool> {
+    /// Whether `value`, under the name of private data, is that: resources may call what is drawn
+    /// so.
+    fn is_private(&self, doc: &Document, key: &[u8], value: Option<&Object>) -> Result<bool> {
         if let Some(Object::Ref(id)) = value
             && self.drawn.contains(id)
         {
             return Ok(false);
         }
+        let kinds: [&[u8]; 4] = [b"Type", b"Subtype", b"ShadingType", b"PatternType"];
         Ok(match doc.resolved(value)? {
-            Some(Object::Dict(dict)) => !dict.contains_key(b"Type"),
+            // A file, or several.
+            Some(Object::Dict(file)) if key == b"AF" && file.contains_key(b"EF") => true,
+            Some(Object::Dict(dict)) => !kinds.iter().any(|kind| dict.contains_key(kind)),
+            Some(Object::Stream(stream)) => !stream.dict.contains_key(b"ShadingType"),
+            // A colour space starts with its name.
+            Some(Object::Array(items)) => !matches!(items.first(), Some(Object::Name(_))),
+            Some(Object::Name(_)) | None => false,
             Some(_) => true,
-            None => false,
         })
     }
 }
+
+/// The entries of resources: the keys of what they hold are names.
+const RESOURCES: [&[u8]; 7] = [
+    b"ColorSpace",
+    b"ExtGState",
+    b"Font",
+    b"Pattern",
+    b"Properties",
+    b"Shading",
+    b"XObject",
+];
 
 /// The keys a page of a redacted copy keeps: what draws it, and nothing that may hold what was
 /// redacted (`/PieceInfo`, `/Thumb`, `/Metadata`...).

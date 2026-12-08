@@ -545,12 +545,17 @@ fn a_redacted_copy_leaves_private_data_behind_wherever_it_is() {
         "/Metadata 6 0 R",
         "/OPI << /2.0 << /Type /OPI /MainImage (SECRET) >> >>",
         "/Ref << /F (SECRET) /Page 0 >>",
+        "/AF [<< /Type /Filespec /F (a) /EF << /F 6 0 R >> >>]",
+        "/AF 8 0 R",
+        "/AF 9 0 R",
         "/Group << /S /Transparency /PieceInfo << /Private 6 0 R >> >>",
     ] {
         let more = [
             stream(&format!("{FORM} {entries}"), "n"),
             private(),
             "<< /App << /Private 6 0 R >> >>".to_owned(),
+            "<< /Type /Filespec /F (a) /EF << /F 6 0 R >> >>".to_owned(),
+            "[8 0 R]".to_owned(),
         ];
         let copy = rebuilt("/X Do", "/XObject << /X 5 0 R >>", &more);
         assert!(!contains(&copy, "SECRET"), "{entries}");
@@ -561,7 +566,7 @@ fn a_redacted_copy_leaves_private_data_behind_wherever_it_is() {
         "SECRET"
     ));
     // What is drawn may have these names.
-    for name in ["PieceInfo", "Metadata", "OPI"] {
+    for name in ["PieceInfo", "Metadata", "OPI", "AF"] {
         let resources = format!(
             "/XObject << /{name} 5 0 R >> /Font << /{name} << /Type /Font /Subtype /Type1 \
              /BaseFont /NAMED >> >>"
@@ -575,6 +580,31 @@ fn a_redacted_copy_leaves_private_data_behind_wherever_it_is() {
             contains(&copy, "DRAWN") && contains(&copy, "NAMED"),
             "{name}"
         );
+        // Without a type, in the resources or elsewhere.
+        for (resources, kind) in [
+            ("/ExtGState << /NAME << /CA 0.123 >> >>", "0.123"),
+            (
+                "/Font << /NAME << /Subtype /Type1 /BaseFont /NAMED >> >>",
+                "NAMED",
+            ),
+            ("/Font 5 0 R", "NAMED"),
+            ("/ColorSpace 6 0 R", "NAMED"),
+            ("/Shading 7 0 R", "NAMED"),
+        ] {
+            let more = [
+                "<< /NAME << /Subtype /Type1 /BaseFont /NAMED >> >>",
+                "<< /NAME [/Separation /NAMED /DeviceGray 8 0 R] >>",
+                "<< /NAME << /ShadingType 2 /ColorSpace /NAMED >> >>",
+                "<< /FunctionType 2 /Domain [0 1] /N 1 >>",
+            ];
+            let more = more.map(|object| object.replace("/NAME ", &format!("/{name} ")));
+            let copy = rebuilt(
+                "n",
+                &resources.replace("/NAME ", &format!("/{name} ")),
+                &more,
+            );
+            assert!(contains(&copy, kind), "{name}: {resources}");
+        }
     }
 }
 

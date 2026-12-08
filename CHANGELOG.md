@@ -12,11 +12,12 @@ All notable changes to sealwax are recorded here. The format follows
   named it: those of another page sharing them, as pages often do, or a second name of the same
   form or image. Nothing drew it, and it could be taken out of the file. The forms, images and
   tiling patterns no page draws now stay behind, alternate images included. So do the private data
-  of applications (`/PieceInfo`), the metadata, `/OPI` and `/Ref` wherever they are: only those of
-  the page did, and a form could keep its text as it was in its own. Copies made before are worth
-  making again. Three things still come along: all that the resources name when a content cannot be
-  decoded, the images of the glyphs of a Type 3 font still in use, and the files attached to
-  annotations left visible.
+  of applications (`/PieceInfo`), the metadata, the attached files (`/AF`), `/OPI` and `/Ref` of
+  what the pages draw: only those of the page did, and a form could keep its text as it was in its
+  own. Copies made before are worth making again. What still comes along is all that the resources
+  name when a content cannot be decoded, the images of the glyphs of a Type 3 font still in use, the
+  files attached to annotations left visible, and the property lists of the resources, whose
+  `/ActualText` and `/Alt` are text.
 - Small files that made hayro run for minutes, whatever the deadline, or abort the process, are
   refused (`LimitExceeded`): images written in the content whose end takes too long to find
   (`inline images`), forms, patterns and glyphs drawing one another more than 100 deep
@@ -25,11 +26,11 @@ All notable changes to sealwax are recorded here. The format follows
 - Reading a content counts for `max_page_cost`, one for 64 bytes, each time it is drawn: 50 KB of a
   nearly empty form drawn many times took minutes. So do the annotations, and the fonts, colour
   spaces, shadings, patterns, graphics states, forms and images a content names, each time it does:
-  hayro reads them again, and decodes again the meshes and the functions of shadings and states.
+  hayro reads them again, and decodes again the meshes and the functions of graphics states.
 - The glyphs of a Type 3 font count for `max_page_cost` when a form shows them in the font of what
   draws it, or when the font comes back with a saved state, and an appearance without resources
-  counts with those of its page. More than 60,000 states saved one in another are refused
-  (`saved states`).
+  counts with those of its page. A page that uses such a font and saves more than 60,000 states one
+  in another, its forms included, is refused (`saved states`): hayro no longer restores the font.
 - `max_stream_bytes` counts all hayro decodes to open a document: object streams without their
   type, with an escaped one or after a long dictionary were not found, and 600 KB took 1 GB. An
   object stream whose filters are in another object is refused, as are their parameters unless
@@ -38,9 +39,9 @@ All notable changes to sealwax are recorded here. The format follows
   more than 1 MB that cannot be read, which hayro decodes again for each object (`object streams
   that cannot be read`), a file whose trailers would make hayro read more than 2 GB to repair it
   (`trailers`), and one whose objects, written one in another, would make it read the file many
-  times over (`objects in objects`). Every file is read once from start to end for this: opening
-  one of 200 MB takes 0.3 s instead of 0.03 s. The object streams of an encrypted document are still
-  not counted, and nothing is when `max_stream_bytes` is unbounded.
+  times over (`objects in objects`). What repairing a file would take only counts when its
+  cross-reference is wrong. The object streams of an encrypted document are still not counted, and
+  nothing is when `max_stream_bytes` is unbounded.
 - `max_stream_bytes` counts the streams of a page's content together, as they are joined, and the
   colour profiles, palettes, functions, transfer functions, font programs and character maps, and
   JBIG2 symbols the page uses. Filters, their parameters and the sides of an image are read as
