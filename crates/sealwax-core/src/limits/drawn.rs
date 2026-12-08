@@ -65,7 +65,7 @@ impl<'a> Walker<'a> {
     pub(super) fn need(&mut self, kind: Kind, name: &Name<'_>) {
         if self.drawn.is_some()
             && DRAWN.contains(&kind)
-            && let Some(needs) = self.unread.walked.last_mut()
+            && let Some((_, needs)) = self.unread.walked.last_mut()
             && needs.len() < MAX_NEEDS
         {
             needs.insert((kind, name.to_vec()));
@@ -75,13 +75,15 @@ impl<'a> Walker<'a> {
     /// Start to keep what a form or a font needs.
     pub(super) fn start_needs(&mut self) {
         if self.drawn.is_some() {
-            self.unread.walked.push(HashSet::new());
+            self.unread.walks += 1;
+            let walk = self.unread.walks;
+            self.unread.walked.push((walk, Needs::new()));
         }
     }
 
     /// Keep what `key`, now walked, needs.
     pub(super) fn end_needs(&mut self, key: CostKey) {
-        if let Some(needs) = self.unread.walked.pop()
+        if let Some((_, needs)) = self.unread.walked.pop()
             && !needs.is_empty()
         {
             self.unread.needs.insert(key, Rc::new(needs));
@@ -94,6 +96,12 @@ impl<'a> Walker<'a> {
         let Some(needs) = self.unread.needs.get(key).cloned() else {
             return Ok(());
         };
+        // Once for all the times a content draws it.
+        let walk = self.unread.walked.last().map_or(0, |(walk, _)| *walk);
+        let drawn = (walk, *key, resource_key(resources));
+        if !self.unread.passed_on.insert(drawn) {
+            return Ok(());
+        }
         for (kind, name) in needs.iter() {
             let name = Name::new_unescaped(name);
             self.record_name(*kind, &name, resources)?;
@@ -203,10 +211,14 @@ pub(super) struct Unread<'a> {
     known: HashSet<(Kind, usize, [usize; 7])>,
     /// The resources kept whole.
     whole: HashSet<[usize; 7]>,
-    /// What the forms and fonts being walked need, each in the one before.
-    walked: Vec<Needs>,
+    /// The forms and fonts walked so far.
+    walks: u64,
+    /// Those being walked, each in the one before, with what they need.
+    walked: Vec<(u64, Needs)>,
     /// What those walked need, when it is something.
     needs: HashMap<CostKey, Rc<Needs>>,
+    /// What was looked for already, in which walk and in which resources.
+    passed_on: HashSet<(u64, CostKey, [usize; 7])>,
 }
 
 /// The names written in `data`, whatever they are there for.

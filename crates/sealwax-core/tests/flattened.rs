@@ -495,6 +495,20 @@ fn a_redacted_copy_keeps_what_is_found_in_the_resources_around() {
     }
 }
 
+/// What a form does not find is looked for once, however many times it is drawn.
+#[test]
+fn a_redacted_copy_of_a_form_drawn_many_times_takes_no_time() {
+    let missing: String = (0..1_000).map(|name| format!("/N{name} Do ")).collect();
+    let form = stream(&format!("{FORM} /Resources << >>"), &missing);
+    let start = std::time::Instant::now();
+    rebuilt(
+        &"/X Do ".repeat(100_000),
+        "/XObject << /X 5 0 R >>",
+        &[form],
+    );
+    assert!(start.elapsed().as_secs() < 5);
+}
+
 /// An appearance without resources has those of its page.
 #[test]
 fn a_redacted_copy_keeps_what_an_appearance_draws() {
