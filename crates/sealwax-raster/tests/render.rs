@@ -232,17 +232,21 @@ fn pattern(side: u32, step: u32) -> Vec<u8> {
     )
 }
 
+/// A triangle mesh over the page.
+fn mesh() -> Vec<u8> {
+    stream(
+        "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 \
+         /BitsPerFlag 8 /Decode [0 100 0 100 0 1]",
+        &[0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0],
+    )
+}
+
 /// The renderer keeps the pixels of all a page draws until it is done: 40,000 bytes for anything
 /// that covers these 10,000 pixels, each time it is drawn.
 #[test]
 fn what_drawing_a_page_keeps_is_bounded_each_time_it_is_drawn() {
     let gray = "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8";
     let image = stream(&format!("{gray} /Width 100 /Height 100"), &[0; 10_000]);
-    let mesh = stream(
-        "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 \
-         /BitsPerFlag 8 /Decode [0 100 0 100 0 1]",
-        &[0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0],
-    );
     for (drawn, resources, extra) in [
         (
             "q 100 0 0 100 0 0 cm /X Do Q ",
@@ -254,7 +258,7 @@ fn what_drawing_a_page_keeps_is_bounded_each_time_it_is_drawn() {
             "/Pattern << /X 5 0 R >>",
             pattern(100, 200),
         ),
-        ("/X sh ", "/Shading << /X 5 0 R >>", mesh),
+        ("/X sh ", "/Shading << /X 5 0 R >>", mesh()),
     ] {
         let times = |times| drawn.repeat(times);
         assert_eq!(
@@ -273,6 +277,17 @@ fn what_drawing_a_page_keeps_is_bounded_each_time_it_is_drawn() {
             "{drawn}"
         );
     }
+}
+
+/// A mesh over these 10,000 pixels keeps 4 bytes for each, but takes 16 more while it is sampled.
+#[test]
+fn sampling_a_shading_is_counted_with_what_it_keeps() {
+    let resources = "/Shading << /X 5 0 R >>";
+    assert_eq!(
+        refused("/X sh", resources, &mesh(), 150_000),
+        Some("max_render_bytes")
+    );
+    assert_eq!(refused("/X sh", resources, &mesh(), 250_000), None);
 }
 
 #[test]
@@ -380,10 +395,13 @@ fn an_image_counts_at_the_size_its_own_data_give_it() {
     }
     // Components the colour space does not have are decoded too.
     assert_eq!(refused("/JPXDecode", &jpeg2000(200, 1), 2_000_000), None);
-    assert_eq!(
-        refused("/JPXDecode", &jpeg2000(200, 100), 2_000_000),
-        Some("max_render_bytes")
-    );
+    for components in [100, 300] {
+        assert_eq!(
+            refused("/JPXDecode", &jpeg2000(200, components), 2_000_000),
+            Some("max_render_bytes"),
+            "{components}"
+        );
+    }
 }
 
 /// What the interpreter cannot place, a matrix that has no inverse or coordinates past any

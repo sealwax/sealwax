@@ -24,7 +24,7 @@ flate2 = "1"
 sealwax-text.workspace = true
 # `ToUnicode` CMaps as fonts already have them, and the Unicode values of the CIDs of Adobe's
 # character collections (its predefined `UCS2` CMaps, Adobe's cmap-resources, BSD-3-Clause).
-hayro-cmap = { version = "0.1.1", default-features = false, features = ["std", "embed-cmaps"] }
+hayro-cmap = { version = "0.1.2", default-features = false, features = ["std", "embed-cmaps"] }
 # Glyph names (Adobe Glyph List, ITC Zapf Dingbats), CFF standard strings, and the glyphs of
 # embedded programs: names, `cmap`, outlines.
 read-fonts = { version = "0.46", features = ["agl"] }

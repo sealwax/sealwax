@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use hayro_font::{FontCache, FontGlyph, GlyphIdentifier};
+use hayro_font::{CharCode, FontCache, FontGlyph, GlyphIdentifier};
 use hayro_interpret::font::{Glyph as HayroGlyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::hayro_syntax::content::TypedIter;
@@ -644,6 +644,11 @@ impl<'f> Collector<'f, '_> {
         outline: &hayro_font::OutlineGlyph,
     ) -> Option<Font<'f>> {
         let identifier = outline.identifier();
+        // What identifies a glyph is its program and its index: any length does for its code.
+        let code = CharCode {
+            value: outline.char_code(),
+            len: 1,
+        };
         let fonts = &self.fonts;
         let index = *self.found_in.entry(identifier.clone()).or_insert_with(|| {
             candidates.iter().copied().find(|index| {
@@ -652,7 +657,7 @@ impl<'f> Collector<'f, '_> {
                     .and_then(|font| font.hayro.as_ref())
                     .is_some_and(|font| {
                         matches!(
-                            font.glyph(outline.glyph_id(), outline.char_code()),
+                            font.glyph(outline.glyph_id(), code),
                             FontGlyph::Outline(own) if own.identifier() == identifier
                         )
                     })
@@ -684,6 +689,18 @@ fn bounds(points: &[Point]) -> Option<Bounds> {
     }
     let found = [low.x, low.y, high.x, high.y];
     found.iter().all(|v| v.is_finite()).then_some(found)
+}
+
+/// The code `value` with the length `font` reads it at: hayro looks a code up by both, and tells
+/// the value alone of the glyph it drew. `None` for a code `font` reads at no length, the glyph's
+/// font being another.
+fn code_in(font: &hayro_font::Font<'_>, value: u32) -> Option<CharCode> {
+    let bytes = value.to_be_bytes();
+    // The longest first: a font reads any byte alone when no code starts with it.
+    (1..=4u8).rev().zip(0..).find_map(|(len, start)| {
+        let code = CharCode { value, len };
+        (font.read_code(bytes.get(start..)?, 0) == code).then_some(code)
+    })
 }
 
 fn outline_bounds(outline: &hayro_font::OutlineGlyph, drawn: Affine) -> Option<Bounds> {
@@ -721,7 +738,15 @@ impl<'a> Device<'a> for Collector<'_, '_> {
         }
     }
 
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
 
     #[expect(clippy::too_many_lines)]
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
@@ -749,9 +774,8 @@ impl<'a> Device<'a> for Collector<'_, '_> {
             // hayro stretches the glyph a font not embedded is drawn with to the width the font
             // gives it: its outline, not its em.
             let stretch = match (&**glyph, marked.and_then(|font| font.hayro.as_ref())) {
-                (HayroGlyph::Outline(outline), Some(font)) => {
-                    font.glyph_stretch(outline.glyph_id(), outline.char_code())
-                }
+                (HayroGlyph::Outline(outline), Some(font)) => code_in(font, outline.char_code())
+                    .map_or(1.0, |code| font.glyph_stretch(outline.glyph_id(), code)),
                 _ => 1.0,
             };
             let transform = if stretch.is_finite() && stretch > 0.0 {
@@ -806,12 +830,13 @@ impl<'a> Device<'a> for Collector<'_, '_> {
             let (origin, end, corners) = if vertical {
                 // The interpreter's transform places the horizontal glyph origin. Undo
                 // the vertical font's origin displacement to recover the writing position.
-                let font = marked.and_then(|f| f.hayro.as_ref());
-                let code = glyph.char_code();
-                let displacement = font.map_or(Vec2::new(-UNITS_PER_EM / 2.0, -880.0), |f| {
-                    f.origin_displacement(code)
-                });
-                let step = font.map_or(-UNITS_PER_EM, |f| f.code_advance(code).y);
+                let (displacement, step) = marked
+                    .and_then(|f| f.hayro.as_ref())
+                    .and_then(|font| Some((font, code_in(font, glyph.char_code())?)))
+                    .map_or(
+                        (Vec2::new(-UNITS_PER_EM / 2.0, -880.0), -UNITS_PER_EM),
+                        |(font, code)| (font.origin_displacement(code), font.code_advance(code).y),
+                    );
                 let pen = transform * Point::new(-displacement.x, -displacement.y);
                 let step = up * (step / UNITS_PER_EM);
                 let left = transform * Point::new(0.0, -displacement.y);

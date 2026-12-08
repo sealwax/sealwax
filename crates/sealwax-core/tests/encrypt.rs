@@ -97,24 +97,20 @@ fn documents_saved_encrypted_open_with_each_password() {
                             .encrypt(encrypt(cipher, user)),
                     )
                     .unwrap();
-                // hayro opens a document of revision 2 to 4 with its user password only (it
-                // does not recover it from the owner's); qpdf and PyMuPDF take both.
-                let owner: &[&str] = if cipher == Cipher::Aes256 {
-                    &["owner"]
+                let passwords = if user.is_empty() {
+                    // Anyone can open it: a password that is not its own does not prevent it.
+                    ["", "owner", "wrong"].as_slice()
                 } else {
-                    &[]
+                    // Without one of its passwords, it does not open.
+                    for password in [None, Some("wrong")] {
+                        assert!(
+                            matches!(open(&saved, password), Err(Error::PasswordRequired)),
+                            "{description} {xref:?} {password:?}"
+                        );
+                    }
+                    ["user", "owner"].as_slice()
                 };
-                let passwords: Vec<&str> = if user.is_empty() {
-                    [&[""][..], owner].concat()
-                } else {
-                    // Without its password, it does not open.
-                    assert!(
-                        matches!(open(&saved, None), Err(Error::PasswordRequired)),
-                        "{description} {xref:?}"
-                    );
-                    [&["user"][..], owner].concat()
-                };
-                for password in passwords {
+                for &password in passwords {
                     let read = open(&saved, Some(password)).unwrap();
                     assert_eq!(read.page_count(), 2);
                     let metadata = read.metadata();
@@ -135,10 +131,6 @@ fn documents_saved_encrypted_open_with_each_password() {
                         "{description} {xref:?}"
                     );
                 }
-                assert!(matches!(
-                    open(&saved, Some("wrong")),
-                    Err(Error::PasswordRequired)
-                ));
             }
         }
     }

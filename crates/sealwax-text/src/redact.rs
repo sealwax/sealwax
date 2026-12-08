@@ -25,7 +25,7 @@ use std::ops::Range;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use hayro_font::{Font, FontCache};
+use hayro_font::{CharCode, Font, FontCache};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_interpret::font::GlyphRun;
@@ -1088,11 +1088,14 @@ impl<'a> Walker<'a, '_> {
                     let mut codes = Vec::new();
                     let mut at = 0;
                     while at < bytes.len() {
-                        let (code, length) = match font {
+                        let code = match font {
                             Some(font) => font.read_code(bytes, at),
-                            None => (u32::from(bytes[at]), 1),
+                            None => CharCode {
+                                value: u32::from(bytes[at]),
+                                len: 1,
+                            },
                         };
-                        let length = length.clamp(1, bytes.len() - at);
+                        let length = usize::from(code.len).clamp(1, bytes.len() - at);
                         let (advance, displacement, ink) = match font {
                             Some(font) => (
                                 font.code_advance(code),
@@ -1101,7 +1104,7 @@ impl<'a> Walker<'a, '_> {
                             ),
                             None => (Vec2::ZERO, Vec2::ZERO, None),
                         };
-                        let word = if code == 32 && length == 1 {
+                        let word = if code.value == 32 && length == 1 {
                             state.word_space
                         } else {
                             0.0
@@ -1237,7 +1240,15 @@ struct Grabber {
 impl<'a> Device<'a> for Grabber {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
     fn draw_glyph_run(&mut self, _: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {}
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
@@ -1288,7 +1299,7 @@ impl<'a> Device<'a> for Grabber {
 
 /// The box of the outline of the glyph `code` shows, in glyph units; `None` for a glyph without
 /// one (a space, a Type 3 glyph).
-fn ink(font: &Font<'_>, code: u32) -> Option<KurboRect> {
+fn ink(font: &Font<'_>, code: CharCode) -> Option<KurboRect> {
     match font.glyph(font.map_code(code), code) {
         hayro_font::FontGlyph::Outline(glyph) => {
             let outline = glyph.outline();
