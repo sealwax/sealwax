@@ -8,29 +8,20 @@
 //! costs is added up without drawing it, forms drawn ten times in forms drawn ten times included.
 //! What the interpreter would build from a font, an image or a shading is bounded too.
 
-use std::borrow::Cow;
 use std::time::Duration;
 
-use hayro_syntax::Filter;
-use hayro_syntax::object::{Dict, Object, Stream};
 use web_time::Instant;
 
-use crate::decode::{Step, decoded, decoded_size};
 use crate::error::{Error, Result};
 
 mod drawn;
 mod inline_images;
+mod streams;
 mod structure;
 mod walker;
 
 pub(crate) use structure::check_structure_streams;
 pub(crate) use walker::Walker;
-
-/// The most bytes one byte of `FlateDecode` data decodes to: a 258-byte match in under two bits.
-const DEFLATE_RATIO: u64 = 1032;
-/// The most bytes one byte of `LZWDecode` data decodes to: a 12-bit code for a string of up to
-/// 3,838 bytes.
-const LZW_RATIO: u64 = 2560;
 
 /// Bounds on what an operation spends on a document. The defaults are far above what real
 /// documents need, and far below what exhausts a worker: measured on 4,124 documents (dev and
@@ -56,8 +47,9 @@ pub struct Limits {
     /// Codes one range of a CID font's widths (`/W`, `/W2`) spans: the interpreter keeps a width
     /// for each.
     pub max_code_range: u64,
-    /// Bytes one stream the interpreter reads may decode to: content, fonts, meshes. An image
-    /// may decode to eight bytes a pixel when that is more. The interpreter decodes a stream
+    /// Bytes one stream the interpreter reads may decode to: content (the streams of a page
+    /// together), fonts, meshes, colour profiles, functions. An image may decode to eight bytes a
+    /// pixel when that is more. The interpreter decodes a stream
     /// whole, and a few kilobytes of `FlateDecode` can decode to gigabytes.
     pub max_stream_bytes: u64,
     /// The shortest period of a dash pattern, in user space units: stroking draws one segment
@@ -131,64 +123,6 @@ impl Limits {
         self
     }
 
-    /// Check that `stream` decodes to at most [`Limits::max_stream_bytes`], at every stage of its
-    /// filters, before anything decodes it whole: a stream whose filters cannot reach the bound
-    /// is not decoded; another is decoded as a stream, without keeping its bytes, each stage
-    /// stopped past the bound. An image filter last is bounded by the pixels its dictionary
-    /// declares; anywhere else, the stream is refused.
-    ///
-    /// # Errors
-    /// [`Error::LimitExceeded`].
-    pub fn check_stream(&self, stream: &Stream<'_>) -> Result<()> {
-        self.check_stream_within(stream, self.max_stream_bytes)
-            .map(|_| ())
-    }
-
-    /// As [`Limits::check_stream`] with bound `at_most`; returns the bytes counted, if counted.
-    fn check_stream_within(&self, stream: &Stream<'_>, at_most: u64) -> Result<Option<u64>> {
-        let filters = stream.filters();
-        let raw = stream.raw_data();
-        let raw_len = u64::try_from(raw.len()).unwrap_or(u64::MAX);
-        let mut bound = raw_len;
-        for filter in &filters {
-            bound = bound.saturating_mul(match filter {
-                Filter::FlateDecode => DEFLATE_RATIO,
-                Filter::LzwDecode => LZW_RATIO,
-                Filter::RunLengthDecode => 64,
-                Filter::Ascii85Decode => 4,
-                // Images are bounded by their pixels.
-                _ => 1,
-            });
-        }
-        if bound <= at_most {
-            return Ok(None);
-        }
-        match decoded_size(&raw, &steps(stream)?, at_most) {
-            Some(counted) => Ok(Some(counted)),
-            None => Err(exceeded("max_stream_bytes")),
-        }
-    }
-
-    /// What the image filter of `stream`, its last, reads: its data, decoded by the filters
-    /// before that one.
-    ///
-    /// # Errors
-    /// [`Error::LimitExceeded`] when they decode to more than [`Limits::max_stream_bytes`], or
-    /// when one has a predictor, which is not undone here.
-    pub fn image_data<'a>(&self, stream: &Stream<'a>) -> Result<Cow<'a, [u8]>> {
-        let raw = stream.raw_data();
-        let steps = steps(stream)?;
-        if steps.is_empty() {
-            return Ok(raw);
-        }
-        if has_predictor(stream) {
-            return Err(exceeded("max_stream_bytes"));
-        }
-        decoded(&raw, &steps, self.max_stream_bytes)
-            .map(Cow::Owned)
-            .ok_or(exceeded("max_stream_bytes"))
-    }
-
     pub(crate) fn external_call<T>(&mut self, call: impl FnOnce() -> T) -> T {
         let Some(deadline) = self.deadline else {
             return call();
@@ -209,47 +143,6 @@ impl Limits {
             _ => Ok(()),
         }
     }
-}
-
-/// The filters of `stream` decoded here: all but an image filter at the end.
-fn steps(stream: &Stream<'_>) -> Result<Vec<Step>> {
-    let filters = stream.filters();
-    let mut steps = Vec::with_capacity(filters.len());
-    for (index, filter) in filters.iter().enumerate() {
-        steps.push(match filter {
-            Filter::FlateDecode => Step::Flate,
-            Filter::LzwDecode => Step::Lzw {
-                early_change: early_change(stream, index),
-            },
-            Filter::RunLengthDecode => Step::RunLength,
-            Filter::Ascii85Decode => Step::Ascii85,
-            Filter::AsciiHexDecode => Step::AsciiHex,
-            // `raw_data` is already decrypted.
-            Filter::Crypt if index == 0 => continue,
-            // An image filter, last, decodes to the pixels of the image, bounded apart.
-            // Elsewhere in a chain it is nothing sealwax can bound.
-            _ if index + 1 == filters.len() => continue,
-            _ => return Err(exceeded("max_stream_bytes")),
-        });
-    }
-    Ok(steps)
-}
-
-/// Whether the parameters of any filter of `stream` have a predictor.
-fn has_predictor(stream: &Stream<'_>) -> bool {
-    let predicts = |parameters: &Dict<'_>| {
-        parameters
-            .get::<i64>(b"Predictor")
-            .is_some_and(|predictor| predictor > 1)
-    };
-    [&b"DP"[..], b"DecodeParms"]
-        .into_iter()
-        .filter_map(|key| stream.dict().get::<Object<'_>>(key))
-        .any(|parameters| match parameters {
-            Object::Dict(parameters) => predicts(&parameters),
-            Object::Array(all) => all.filter_iter::<Dict<'_>>().any(|p| predicts(&p)),
-            _ => false,
-        })
 }
 
 /// The most interpreting pages spends on each bound of [`Limits`] but time: what calibrates them.
@@ -279,26 +172,6 @@ pub struct Peaks {
 
 fn exceeded(what: &'static str) -> Error {
     Error::LimitExceeded { what }
-}
-
-/// Whether the `LZWDecode` filter at `index` of `stream`'s filters widens its codes early, as
-/// its `/EarlyChange` says (1, the default).
-fn early_change(stream: &Stream<'_>, index: usize) -> bool {
-    let dict = stream.dict();
-    let parameters = match dict
-        .get::<Object<'_>>(b"DecodeParms")
-        .or_else(|| dict.get::<Object<'_>>(b"DP"))
-    {
-        Some(Object::Dict(parameters)) if index == 0 => Some(parameters),
-        Some(Object::Array(all)) => all.iter::<Object<'_>>().nth(index).and_then(|p| match p {
-            Object::Dict(parameters) => Some(parameters),
-            _ => None,
-        }),
-        _ => None,
-    };
-    parameters
-        .and_then(|p| p.get::<i64>(b"EarlyChange"))
-        .is_none_or(|value| value != 0)
 }
 
 /// Where `part` ends in `data`, when it is a part of it (an operator without escapes is).

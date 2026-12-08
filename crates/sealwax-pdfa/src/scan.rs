@@ -549,7 +549,7 @@ impl<'a> Scanner<'a> {
                             self.out.too_deep += 1;
                             break;
                         }
-                        match glyph.decoded() {
+                        match glyph.decoded_data() {
                             Ok(data) => self.content(
                                 &data,
                                 glyph_resources.as_ref(),
@@ -660,7 +660,7 @@ impl<'a> Scanner<'a> {
             .entry(location.clone())
             .or_default()
             .merge(devices);
-        match stream.decoded() {
+        match stream.decoded_data() {
             Ok(data) => self.content(&data, resources.as_ref(), &location, state.clone(), depth),
             Err(_) => self.out.undecodable += 1,
         }

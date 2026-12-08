@@ -929,11 +929,11 @@ fn contents(doc: &Document, report: &mut Report) -> Vec<(usize, ObjId, Vec<u8>)>
         }
         let raw = page.raw();
         let data = if let Some(stream) = raw.get::<HayroStream<'_>>(b"Contents") {
-            stream.decoded().ok().map(Cow::into_owned)
+            stream.decoded_data().ok().map(Cow::into_owned)
         } else if let Some(array) = raw.get::<Array<'_>>(b"Contents") {
             let mut joined = Some(Vec::new());
             for stream in array.filter_iter::<HayroStream<'_>>() {
-                match (stream.decoded(), joined.as_mut()) {
+                match (stream.decoded_data(), joined.as_mut()) {
                     (Ok(data), Some(joined)) => {
                         joined.extend_from_slice(&data);
                         // Streams are joined as if one, with white space between them.

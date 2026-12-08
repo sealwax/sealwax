@@ -438,7 +438,7 @@ fn form_fonts<'a>(
     if depth > MAX_FORM_DEPTH || found.len() > 16 {
         return;
     }
-    let Ok(data) = form.decoded() else {
+    let Ok(data) = form.decoded_data() else {
         return;
     };
     let own = form

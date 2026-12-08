@@ -367,8 +367,12 @@ impl<'a> Device<'a> for Meter {
                 self.image(stream, size, shown, true);
                 for key in [&b"SMask"[..], b"Mask"] {
                     if let Some(alpha) = stream.dict().get::<Stream<'_>>(key) {
-                        let side = |key: &[u8]| alpha.dict().get::<u32>(key).unwrap_or(0);
-                        let alpha_size = (side(b"Width"), side(b"Height"));
+                        let dict = alpha.dict();
+                        let side = |short: &[u8], long: &[u8]| {
+                            let side = dict.get::<u32>(short).or_else(|| dict.get::<u32>(long));
+                            side.unwrap_or(0)
+                        };
+                        let alpha_size = (side(b"W", b"Width"), side(b"H", b"Height"));
                         self.image(&alpha, alpha_size, shown, alpha_size != size);
                     }
                 }

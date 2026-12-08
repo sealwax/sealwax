@@ -133,7 +133,7 @@ impl Document {
             census.pdfa_claim = catalog
                 .get::<Stream<'_>>(b"Metadata")
                 .filter(|s| self.limits().check_stream(s).is_ok())
-                .and_then(|s| s.decoded().ok().map(|d| pdfa_claim(&d)))
+                .and_then(|s| s.decoded_data().ok().map(|d| pdfa_claim(&d)))
                 .flatten();
             census.tagging = Tagging {
                 marked: catalog

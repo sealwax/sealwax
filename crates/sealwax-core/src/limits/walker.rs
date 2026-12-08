@@ -6,6 +6,7 @@ use hayro_syntax::content::{Instruction, UntypedIter};
 use hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::{Page, Resources};
 
+use super::streams::{most_bytes, side};
 use super::{Limits, Peaks, end_in, exceeded, inline_images};
 use crate::error::Result;
 
@@ -48,6 +49,8 @@ pub(crate) struct Walker<'a> {
     pub(crate) streams: HashMap<ObjectIdentifier, u64>,
     /// The forms, images and patterns the pages draw, when asked for ([`Walker::recording`]).
     pub(super) drawn: Option<HashSet<ObjectIdentifier>>,
+    /// The dictionaries [`Walker::streams_in`] went through.
+    inspected: HashSet<ObjectIdentifier>,
     ticks: u32,
     pub(crate) peaks: Peaks,
     _pages: std::marker::PhantomData<Page<'a>>,
@@ -62,6 +65,7 @@ impl<'a> Walker<'a> {
             fonts: HashMap::new(),
             streams: HashMap::new(),
             drawn: None,
+            inspected: HashSet::new(),
             ticks: 0,
             peaks: Peaks::default(),
             _pages: std::marker::PhantomData,
@@ -73,11 +77,7 @@ impl<'a> Walker<'a> {
         let bound = self.limits.max_stream_bytes;
         match page.raw().get::<Object<'a>>(b"Contents") {
             Some(Object::Stream(contents)) => self.stream(&contents, bound)?,
-            Some(Object::Array(parts)) => {
-                for part in parts.filter_iter::<Stream<'a>>() {
-                    self.stream(&part, bound)?;
-                }
-            }
+            Some(Object::Array(parts)) => self.contents(&parts)?,
             _ => {}
         }
         let mut cost = match page.page_stream() {
@@ -107,6 +107,82 @@ impl<'a> Walker<'a> {
         }
         self.peaks.page_cost = self.peaks.page_cost.max(cost);
         Ok(cost)
+    }
+
+    /// Check that the streams of a page's content, which hayro joins, decode to at most
+    /// [`Limits::max_stream_bytes`] together: one can be named any number of times.
+    fn contents(&mut self, parts: &Array<'a>) -> Result<()> {
+        let bound = self.limits.max_stream_bytes;
+        let mut most: u64 = 0;
+        for part in parts.filter_iter::<Stream<'a>>() {
+            self.tick()?;
+            // A blank comes after each.
+            most = most.saturating_add(most_bytes(&part)).saturating_add(1);
+        }
+        if most <= bound {
+            return Ok(());
+        }
+        let mut total: u64 = 0;
+        for part in parts.filter_iter::<Stream<'a>>() {
+            self.tick()?;
+            let id = part.dict().obj_id();
+            let counted = match id.and_then(|id| self.streams.get(&id)) {
+                Some(counted) => *counted,
+                None => self.limits.count(&part, bound - total)?,
+            };
+            if let Some(id) = id {
+                self.streams.insert(id, counted);
+            }
+            total = total.saturating_add(counted).saturating_add(1);
+            if total > bound {
+                return Err(exceeded("max_stream_bytes"));
+            }
+        }
+        self.peaks.stream_bytes = self.peaks.stream_bytes.max(total);
+        Ok(())
+    }
+
+    /// Check the streams `object` leads to: the profile or the palette of a colour space, the
+    /// functions of a shading.
+    fn streams_in(&mut self, object: Object<'a>) -> Result<()> {
+        let mut pending = vec![object];
+        while let Some(object) = pending.pop() {
+            self.tick()?;
+            let dict = match object {
+                Object::Array(items) => {
+                    pending.extend(items.filter_iter::<Object<'a>>());
+                    continue;
+                }
+                Object::Stream(stream) => {
+                    self.stream(&stream, self.limits.max_stream_bytes)?;
+                    stream.dict().clone()
+                }
+                Object::Dict(dict) => dict,
+                _ => continue,
+            };
+            if dict.obj_id().is_none_or(|id| self.inspected.insert(id)) {
+                pending.extend(dict.keys().filter_map(|key| dict.get::<Object<'a>>(&*key)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the streams entries `keys` of `dict` lead to.
+    fn streams_under(&mut self, dict: &Dict<'a>, keys: &[&[u8]]) -> Result<()> {
+        for key in keys {
+            if let Some(object) = dict.get::<Object<'a>>(key) {
+                self.streams_in(object)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the streams of the colour space `resources` call `name`.
+    fn named_space(&mut self, name: Option<&[u8]>, resources: &Resources<'a>) -> Result<()> {
+        match name.and_then(|name| resources.color_spaces.get::<Object<'a>>(name)) {
+            Some(space) => self.streams_in(space),
+            None => Ok(()),
+        }
     }
 
     /// Check that `stream` decodes to at most `at_most` bytes before anything decodes it.
@@ -223,6 +299,10 @@ impl<'a> Walker<'a> {
                     Some(pattern) => self.pattern(&pattern, resources)?,
                     None => 0,
                 },
+                b"cs" | b"CS" => {
+                    self.named_space(last_name(&instruction).as_deref(), resources)?;
+                    0
+                }
                 b"gs" => match last_name(&instruction)
                     .and_then(|n| resources.ext_g_states.get::<Dict<'a>>(&*n))
                 {
@@ -243,7 +323,10 @@ impl<'a> Walker<'a> {
                 b"BI" => {
                     for operand in instruction.operands() {
                         if let Object::Stream(image) = operand {
-                            self.image(image, true)?;
+                            self.image(image)?;
+                            let space = image.dict().get::<Name<'_>>(b"CS");
+                            let space = space.or_else(|| image.dict().get(b"ColorSpace"));
+                            self.named_space(space.as_deref(), resources)?;
                         }
                     }
                     0
@@ -280,10 +363,17 @@ impl<'a> Walker<'a> {
     ) -> Result<u64> {
         match xobject.dict().get::<Name<'a>>(b"Subtype").as_deref() {
             Some(b"Image") => {
-                self.image(xobject, false)?;
+                self.image(xobject)?;
+                let spaces: [&[u8]; 2] = [b"CS", b"ColorSpace"];
+                self.streams_under(xobject.dict(), &spaces)?;
+                for key in spaces {
+                    let space = xobject.dict().get::<Name<'a>>(key);
+                    self.named_space(space.as_deref(), resources)?;
+                }
                 for key in [&b"SMask"[..], b"Mask"] {
                     if let Some(mask) = xobject.dict().get::<Stream<'a>>(key) {
-                        self.image(&mask, false)?;
+                        self.image(&mask)?;
+                        self.streams_under(mask.dict(), &spaces)?;
                     }
                 }
                 Ok(1)
@@ -325,10 +415,13 @@ impl<'a> Walker<'a> {
                 &empty
             }
         };
+        if let Some(group) = stream.dict().get::<Dict<'a>>(b"Group") {
+            self.streams_under(&group, &[b"CS"])?;
+        }
         // What does not decode, the interpreter does not draw either.
         let cost = match self.stream(stream, self.limits.max_stream_bytes) {
             Err(error) => Err(error),
-            Ok(()) => match stream.decoded() {
+            Ok(()) => match stream.decoded_data() {
                 Ok(data) => {
                     let bytes = u64::try_from(data.len()).unwrap_or(u64::MAX);
                     self.peaks.stream_bytes = self.peaks.stream_bytes.max(bytes);
@@ -348,35 +441,34 @@ impl<'a> Walker<'a> {
     }
 
     /// An image: its pixels, then what its data decodes to, up to eight bytes a pixel.
-    fn image(&mut self, image: &Stream<'_>, inline: bool) -> Result<()> {
+    fn image(&mut self, image: &Stream<'_>) -> Result<()> {
         self.record(image);
         let dict = image.dict();
-        let side = |long: &[u8], short: &[u8]| {
-            dict.get::<f64>(long)
-                .or_else(|| inline.then(|| dict.get::<f64>(short)).flatten())
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .unwrap_or(0.0)
-        };
-        let pixels = side(b"Width", b"W") * side(b"Height", b"H");
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let whole = pixels.min(u64::MAX as f64) as u64;
-        self.peaks.image_pixels = self.peaks.image_pixels.max(whole);
-        #[allow(clippy::cast_precision_loss)]
-        if pixels > self.limits.max_image_pixels as f64 {
+        let width = side(dict, b"W", b"Width").unwrap_or(0);
+        let height = side(dict, b"H", b"Height").unwrap_or(0);
+        let pixels = u64::from(width) * u64::from(height);
+        self.peaks.image_pixels = self.peaks.image_pixels.max(pixels);
+        if pixels > self.limits.max_image_pixels {
             return Err(exceeded("max_image_pixels"));
         }
         self.stream(
             image,
-            self.limits.max_stream_bytes.max(whole.saturating_mul(8)),
+            self.limits.max_stream_bytes.max(pixels.saturating_mul(8)),
         )
     }
 
     fn shading(&mut self, shading: &Object<'a>) -> Result<u64> {
+        let dict = match shading {
+            Object::Dict(dict) => dict,
+            Object::Stream(mesh) => mesh.dict(),
+            _ => return Ok(1),
+        };
+        self.streams_under(dict, &[b"ColorSpace", b"CS", b"Function"])?;
         let Object::Stream(mesh) = shading else {
             return Ok(1);
         };
         self.stream(mesh, self.limits.max_stream_bytes)?;
-        if let Ok(data) = mesh.decoded() {
+        if let Ok(data) = mesh.decoded_data() {
             let bytes = u64::try_from(data.len()).unwrap_or(u64::MAX);
             self.peaks.mesh_bytes = self.peaks.mesh_bytes.max(bytes);
             if bytes > self.limits.max_mesh_bytes {
@@ -416,10 +508,11 @@ impl<'a> Walker<'a> {
         if let Some(Object::Array(dashes)) = dashes.and_then(|d| d.iter::<Object<'a>>().next()) {
             self.dashes(&dashes)?;
         }
-        match state
-            .get::<Dict<'a>>(b"SMask")
-            .and_then(|mask| mask.get::<Stream<'a>>(b"G"))
-        {
+        let Some(mask) = state.get::<Dict<'a>>(b"SMask") else {
+            return Ok(0);
+        };
+        self.streams_under(&mask, &[b"TR"])?;
+        match mask.get::<Stream<'a>>(b"G") {
             Some(group) => self.form(&group, Some(resources)),
             None => Ok(0),
         }

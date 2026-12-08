@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use common::pdf;
@@ -686,4 +687,114 @@ fn what_nests_too_deep_is_refused() {
 
     let images = "BI /W 1 /H 1 ID a EI EI ".repeat(40);
     assert_eq!(refused_for(page(&images, "", &[])), Some("inline images"));
+}
+
+/// Every stream hayro decodes to draw a page counts, whatever leads to it, its filters and their
+/// parameters read as hayro reads them.
+#[test]
+fn every_stream_a_page_decodes_is_bounded() {
+    let deflated = |dict: &str, bytes: usize| {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(&vec![b' '; bytes]).unwrap();
+        let data = encoder.finish().unwrap();
+        let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+        format!(
+            "<< {dict} /Filter [/ASCIIHexDecode /FlateDecode] /Length {} >>\nstream\n{hex}>\nendstream",
+            hex.len() + 1
+        )
+    };
+    let large = deflated("/N 3 /FunctionType 4 /Domain [0 1] /Range [0 1]", 300_000);
+    let small = deflated("", 60_000);
+    let image = |entries: &str| {
+        format!("<< /Type /XObject /Subtype /Image {entries} /Length 1 >>\nstream\n \nendstream")
+    };
+    let sized = "/Width 1 /Height 1 /BitsPerComponent 8";
+    let profile = image(&format!("{sized} /ColorSpace [/ICCBased 5 0 R]"));
+    let palette = image(&format!(
+        "{sized} /ColorSpace [/Indexed /DeviceRGB 1 5 0 R]"
+    ));
+    let symbols = image(&format!(
+        "{sized} /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 5 0 R >>"
+    ));
+    let plain = image(&format!("{sized} /ColorSpace /DeviceGray"));
+    let resources = "/XObject << /Profile 7 0 R /Palette 8 0 R /Symbols 9 0 R /Plain 10 0 R >> \
+         /ColorSpace << /Tint [/Separation /Spot /DeviceGray 5 0 R] >> \
+         /Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 1] \
+         /Function 5 0 R >> >> \
+         /ExtGState << /Mask << /SMask << /S /Alpha /TR 5 0 R >> >> >>";
+    let more = [
+        (5, large.as_str()),
+        (6, small.as_str()),
+        (7, profile.as_str()),
+        (8, palette.as_str()),
+        (9, symbols.as_str()),
+        (10, plain.as_str()),
+    ];
+    let mut limits = Limits::default();
+    limits.max_stream_bytes = 200_000;
+    let refused = |data: Vec<u8>| {
+        let doc = Document::open(data, &OpenOptions::default().limits(limits)).unwrap();
+        match doc.check_page(0) {
+            Ok(()) => None,
+            Err(Error::LimitExceeded { what }) => Some(what),
+            Err(error) => panic!("{error}"),
+        }
+    };
+    for content in [
+        "/Profile Do",
+        "/Palette Do",
+        "/Symbols Do",
+        "/Tint cs",
+        "/Sh sh",
+        "/Mask gs",
+        "BI /W 1 /H 1 /CS /Tint ID a EI",
+    ] {
+        assert_eq!(
+            refused(page(content, resources, &more)),
+            Some("max_stream_bytes"),
+            "{content}"
+        );
+    }
+    assert_eq!(refused(page("/Plain Do", resources, &more)), None);
+
+    // The streams of a content are joined: one named four times counts four times.
+    for (times, expected) in [(3, None), (4, Some("max_stream_bytes"))] {
+        let contents = "6 0 R ".repeat(times);
+        let page =
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents [{contents}] >>");
+        let data = pdf(
+            &[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+                (3, &page),
+                (6, &small),
+            ],
+            false,
+        );
+        assert_eq!(refused(data), expected, "{times}");
+    }
+}
+
+/// A fax is decoded to the columns its parameters give, a byte a pixel, whatever its dictionary
+/// declares: 4 GB at once for this one, which aborted the process.
+#[test]
+fn a_fax_counts_at_the_size_its_parameters_give_it() {
+    let fax = |image: &str, parameters: &str| {
+        let image = format!(
+            "<< /Type /XObject /Subtype /Image {image} /BitsPerComponent 1 \
+             /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms {parameters} \
+             /Length 4 >>\nstream\n\0\0\0\0\nendstream"
+        );
+        refused_for(page("/Im Do", "/XObject << /Im 5 0 R >>", &[(5, &image)]))
+    };
+    let refused = Some("max_image_pixels");
+    let sized = "/Width 1 /Height 1000";
+    assert_eq!(fax(sized, "<< /K -1 /Columns 4000000 >>"), refused);
+    assert_eq!(fax(sized, "<< /K -1 /Columns 1728 >>"), None);
+    // Its short names come first, in an image that is not in the content too.
+    let both = "/W 100000 /H 100000 /Width 1 /Height 1";
+    assert_eq!(fax(both, "<< /K -1 /Columns 1 >>"), refused);
+    let tall = "/Width 1 /Height 0";
+    assert_eq!(fax(tall, "<< /Columns 100000 /Rows 100000 >>"), refused);
+    assert_eq!(fax(tall, "<< /Columns 100000000 >>"), refused);
 }

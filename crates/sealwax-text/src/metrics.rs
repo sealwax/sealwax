@@ -80,7 +80,7 @@ pub(crate) fn of_font(font: &Dict<'_>) -> Metrics {
     // A side the descriptor lacks: the program read only then.
     let (own_ascent, own_descent) = match descriptor.as_ref().and_then(program) {
         Some(program) => program
-            .decoded()
+            .decoded_data()
             .ok()
             .and_then(|data| truetype(&data))
             .unwrap_or((Metrics::USUAL.ascent, Metrics::USUAL.descent)),
@@ -339,7 +339,7 @@ fn glyph_boxes(font: &Dict<'_>) -> Option<[f64; 4]> {
     for name in procedures.keys().take(MAX_TYPE3_GLYPHS) {
         let Some(data) = procedures
             .get::<Stream<'_>>(name.as_ref())
-            .and_then(|procedure| procedure.decoded().ok())
+            .and_then(|procedure| procedure.decoded_data().ok())
         else {
             continue;
         };

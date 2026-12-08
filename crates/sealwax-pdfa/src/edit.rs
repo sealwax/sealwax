@@ -167,7 +167,7 @@ pub(crate) fn decoded(doc: &Document, id: ObjId) -> Option<Vec<u8>> {
         .get::<hayro_syntax::object::Stream<'_>>(identifier)?;
     // Past the document's bound, a stream reads as one that does not decode.
     doc.limits().check_stream(&stream).ok()?;
-    stream.decoded().ok().map(std::borrow::Cow::into_owned)
+    stream.decoded_data().ok().map(std::borrow::Cow::into_owned)
 }
 
 /// Follow `value` if it is a reference.

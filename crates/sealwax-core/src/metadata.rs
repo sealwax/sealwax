@@ -224,7 +224,7 @@ impl Document {
             metadata.pdfa = catalog
                 .get::<HayroStream<'_>>(b"Metadata")
                 .filter(|stream| self.limits().check_stream(stream).is_ok())
-                .and_then(|stream| stream.decoded().ok().and_then(|xmp| pdfa_claim(&xmp)));
+                .and_then(|stream| stream.decoded_data().ok().and_then(|xmp| pdfa_claim(&xmp)));
         }
         // After the catalog: the first read that fails repairs the cross-reference of a damaged
         // file, and what is read after it can differ from what was read before.

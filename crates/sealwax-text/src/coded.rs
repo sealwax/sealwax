@@ -1,5 +1,5 @@
 //! What an image's own data say of it: a JPEG 2000 or JBIG2 image is decoded to the size they
-//! give it, whatever its dictionary declares.
+//! give it, and a fax to the one its parameters do, whatever its dictionary declares.
 
 use hayro_interpret::hayro_syntax::Filter;
 use hayro_interpret::hayro_syntax::object::Stream;
@@ -33,6 +33,12 @@ impl CodedImage {
         let coded = match image.filters().last() {
             Some(Filter::JpxDecode) => jpeg2000(&limits.image_data(image)?),
             Some(Filter::Jbig2Decode) => jbig2(&limits.image_data(image)?),
+            Some(Filter::CcittFaxDecode) => limits.fax(image)?.map(|(width, height)| Self {
+                width,
+                height,
+                components: 1,
+                halvings: 0,
+            }),
             _ => None,
         };
         match coded {
