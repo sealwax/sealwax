@@ -66,12 +66,21 @@ impl CopyRules {
 
     /// For a redacted copy, take out of `object`, read from `doc`, what nothing draws and may hold
     /// what was redacted: the data an application keeps for itself (`/PieceInfo`), the metadata,
-    /// the files attached to it (`/AF`), and what a form or an image stands for (`/OPI`, `/Ref`).
-    pub(crate) fn take_private(&self, doc: &Document, object: &mut Object) -> Result<()> {
+    /// the files attached to it (`/AF`, `/MCAF`), and what a form or an image stands for (`/OPI`, `/Ref`).
+    ///
+    /// `object` holds resources, under their names, when `are_names`: those it refers to are added
+    /// to `names`.
+    pub(crate) fn take_private(
+        &self,
+        doc: &Document,
+        object: &mut Object,
+        are_names: bool,
+        names: &mut HashSet<ObjId>,
+    ) -> Result<()> {
         if !self.redacted {
             return Ok(());
         }
-        let mut pending = vec![(object, false)];
+        let mut pending = vec![(object, are_names)];
         while let Some((object, are_names)) = pending.pop() {
             let dict = match object {
                 Object::Array(items) => {
@@ -85,15 +94,23 @@ impl CopyRules {
                 Object::Dict(dict) => dict,
                 _ => continue,
             };
-            for key in [&b"PieceInfo"[..], b"OPI", b"Metadata", b"AF"] {
-                if !are_names && self.is_private(doc, key, dict.get(key))? {
-                    dict.remove(key);
+            // That of a pattern is under the name of those of resources.
+            if !are_names || dict.contains_key(b"ShadingType") {
+                for key in PRIVATE {
+                    if self.is_private(doc, key, dict.get(key))? {
+                        dict.remove(key);
+                    }
                 }
             }
-            pending.extend(dict.iter_mut().map(|(key, value)| {
+            for (key, value) in dict.iter_mut() {
                 let are_names = RESOURCES.contains(&key.as_bytes());
-                (value, are_names)
-            }));
+                if let Object::Ref(id) = value
+                    && are_names
+                {
+                    names.insert(*id);
+                }
+                pending.push((value, are_names));
+            }
         }
         Ok(())
     }
@@ -109,7 +126,7 @@ impl CopyRules {
         let kinds: [&[u8]; 4] = [b"Type", b"Subtype", b"ShadingType", b"PatternType"];
         Ok(match doc.resolved(value)? {
             // A file, or several.
-            Some(Object::Dict(file)) if key == b"AF" && file.contains_key(b"EF") => true,
+            Some(Object::Dict(file)) if key.ends_with(b"AF") && file.contains_key(b"EF") => true,
             Some(Object::Dict(dict)) => !kinds.iter().any(|kind| dict.contains_key(kind)),
             Some(Object::Stream(stream)) => !stream.dict.contains_key(b"ShadingType"),
             // A colour space starts with its name.
@@ -119,6 +136,9 @@ impl CopyRules {
         })
     }
 }
+
+/// The keys of what nothing draws; the last two, of the files of an object and of marked content.
+const PRIVATE: [&[u8]; 5] = [b"PieceInfo", b"OPI", b"Metadata", b"AF", b"MCAF"];
 
 /// The entries of resources: the keys of what they hold are names.
 const RESOURCES: [&[u8]; 7] = [

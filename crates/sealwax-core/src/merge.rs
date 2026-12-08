@@ -233,6 +233,7 @@ impl Document {
         let kept: HashSet<usize> = wanted.iter().map(|(page, _)| *page).collect();
         let mut copies: HashMap<ObjId, ObjId> = HashMap::new();
         let mut pending: Vec<ObjId> = Vec::new();
+        let mut names: HashSet<ObjId> = HashSet::new();
         let mut left_out = None;
         let mut null = |doc: &mut Document| -> Result<ObjId> {
             if let Some(null) = left_out {
@@ -334,7 +335,7 @@ impl Document {
                 page.insert("Resources", resources.clone());
             }
             let mut page = Object::Dict(page);
-            rules.take_private(other, &mut page)?;
+            rules.take_private(other, &mut page, false, &mut names)?;
             let copied = copy(self, page, &mut copies, &mut pending, 0)?;
             self.set_object(copies[id], copied);
             pages.push((
@@ -378,7 +379,7 @@ impl Document {
                 Some(object) if !rules.leaves_behind(other, id, &object)? => object,
                 _ => Object::Null,
             };
-            rules.take_private(other, &mut object)?;
+            rules.take_private(other, &mut object, names.contains(&id), &mut names)?;
             let copied = copy(self, object, &mut copies, &mut pending, 0)?;
             self.set_object(copies[&id], copied);
         }

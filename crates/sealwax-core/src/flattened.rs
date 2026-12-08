@@ -164,12 +164,12 @@ impl Document {
     ///   tagged), and the forms, images and tiling patterns no page draws, even when the
     ///   resources of a page still name them (several pages often share theirs). So do the
     ///   private data, the metadata, the attached files and the originals (`/PieceInfo`,
-    ///   `/Metadata`, `/AF`, `/OPI`, `/Ref`) of what the pages draw.
+    ///   `/Metadata`, `/AF`, `/MCAF`, `/OPI`, `/Ref`) of what the pages draw.
     ///
     /// What was redacted may still be in what comes along whole: all that the resources of a
     /// content name when it cannot be decoded, the images of the glyphs of a Type 3 font the pages
-    /// still use, the files attached to annotations left visible, the property lists of the
-    /// resources, used or not (their `/ActualText` and `/Alt` are text), and entries of the
+    /// still use, the files attached to annotations left visible, the rest of the property lists of
+    /// the resources, used or not (their `/ActualText` and `/Alt` are text), and entries of the
     /// resources no standard defines.
     ///
     /// # Errors

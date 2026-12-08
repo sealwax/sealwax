@@ -560,12 +560,39 @@ fn a_redacted_copy_leaves_private_data_behind_wherever_it_is() {
         let copy = rebuilt("/X Do", "/XObject << /X 5 0 R >>", &more);
         assert!(!contains(&copy, "SECRET"), "{entries}");
     }
-    let resources = "/Properties << /MC0 << /Metadata 5 0 R >> >>";
-    assert!(!contains(
-        &rebuilt("/Artwork /MC0 BDC EMC", resources, &[private()]),
-        "SECRET"
-    ));
-    // What is drawn may have these names.
+    for (tag, list) in [
+        ("Artwork", "/Metadata 5 0 R"),
+        ("AF", "/MCAF [6 0 R]"),
+        ("AF", "/AF 6 0 R"),
+    ] {
+        let more = [
+            private(),
+            "<< /Type /Filespec /F (a) /EF << /F 5 0 R >> >>".to_owned(),
+        ];
+        for resources in [
+            format!("/Properties << /MC0 << {list} >> >>"),
+            "/Properties << /MC0 7 0 R >>".to_owned(),
+            "/Properties 8 0 R".to_owned(),
+        ] {
+            let more = [
+                &more[..],
+                &[format!("<< {list} >>"), "<< /MC0 7 0 R >>".to_owned()],
+            ]
+            .concat();
+            let copy = rebuilt(&format!("/{tag} /MC0 BDC EMC"), &resources, &more);
+            assert!(!contains(&copy, "SECRET"), "{list}: {resources}");
+        }
+    }
+    // A pattern has its shading under the name of those of resources.
+    let pattern = "/Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /PieceInfo 5 0 R >> \
+                   >> >>";
+    let copy = rebuilt("/Pattern cs /P scn", pattern, &[private()]);
+    assert!(!contains(&copy, "SECRET"));
+}
+
+/// What is drawn may have the names of private data.
+#[test]
+fn a_redacted_copy_keeps_resources_named_as_private_data() {
     for name in ["PieceInfo", "Metadata", "OPI", "AF"] {
         let resources = format!(
             "/XObject << /{name} 5 0 R >> /Font << /{name} << /Type /Font /Subtype /Type1 \
@@ -583,6 +610,8 @@ fn a_redacted_copy_leaves_private_data_behind_wherever_it_is() {
         // Without a type, in the resources or elsewhere.
         for (resources, kind) in [
             ("/ExtGState << /NAME << /CA 0.123 >> >>", "0.123"),
+            ("/ExtGState 9 0 R", "0.123"),
+            ("/ExtGState 10 0 R", "0.123"),
             (
                 "/Font << /NAME << /Subtype /Type1 /BaseFont /NAMED >> >>",
                 "NAMED",
@@ -596,6 +625,9 @@ fn a_redacted_copy_leaves_private_data_behind_wherever_it_is() {
                 "<< /NAME [/Separation /NAMED /DeviceGray 8 0 R] >>",
                 "<< /NAME << /ShadingType 2 /ColorSpace /NAMED >> >>",
                 "<< /FunctionType 2 /Domain [0 1] /N 1 >>",
+                "<< /NAME << /CA 0.123 >> >>",
+                "<< /NAME 11 0 R >>",
+                "<< /CA 0.123 >>",
             ];
             let more = more.map(|object| object.replace("/NAME ", &format!("/{name} ")));
             let copy = rebuilt(
