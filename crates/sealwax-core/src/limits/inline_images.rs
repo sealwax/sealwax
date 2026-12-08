@@ -16,11 +16,11 @@ use hayro_syntax::reader::{Reader, ReaderExt};
 use memchr::memmem;
 
 use super::exceeded;
+use super::work::read_in_vain;
 use crate::error::Result;
 
-/// The most the search may cost for one content, about a byte read for each: a fraction of a
-/// second.
-const MAX_COST: u64 = 1 << 28;
+/// The most the search may cost for one content, about a byte read for each: a third of a second.
+const MAX_COST: u64 = 1 << 26;
 /// How deep the search may nest.
 const MAX_DEPTH: u32 = 64;
 /// What going from one `EI` or `BI` to the next costs.
@@ -32,19 +32,20 @@ const OPERATORS: usize = 20;
 /// The most operands hayro keeps: with as many before its `BI`, an image ends the content.
 const MAX_OPERANDS: usize = 33;
 
-/// Check that hayro finds the end of the images written in `data` within bounds.
-pub(super) fn check(data: &[u8]) -> Result<()> {
+/// Check that hayro finds the end of the images written in `data` within bounds, and tell what it
+/// spends each time.
+pub(super) fn check(data: &[u8]) -> Result<u64> {
     if ![&b"BI"[..], b"#42", b"#49"]
         .iter()
         .any(|written| memmem::find(data, written).is_some())
     {
-        return Ok(());
+        return Ok(0);
     }
-    images_of(data).map(|_| ())
+    images_of(data).map(|(_, spent)| spent.cost)
 }
 
-/// Where the images written in `data` end.
-fn images_of(data: &[u8]) -> Result<Vec<usize>> {
+/// Where the images written in `data` end, and what finding it takes.
+fn images_of(data: &[u8]) -> Result<(Vec<usize>, Spent)> {
     let mut search = Search::new(data);
     let mut spent = Spent::default();
     let mut ends = Vec::new();
@@ -56,7 +57,7 @@ fn images_of(data: &[u8]) -> Result<Vec<usize>> {
             None => break,
         }
     }
-    Ok(ends)
+    Ok((ends, spent))
 }
 
 /// What a part of the search takes hayro, which does it again each time.
@@ -148,8 +149,9 @@ impl<'d> Search<'d> {
         }
         let mut spent = Spent::default();
         let mut found = None;
-        if let Some(start) = self.dictionary_end(at) {
-            self.spend(&mut spent, start - at)?;
+        let (dictionary, read) = self.dictionary_end(at);
+        self.spend(&mut spent, read)?;
+        if let Some(start) = dictionary {
             let mut reader = Reader::new(&self.data[start..]);
             if reader.read_white_space().is_some() {
                 found = self.end_from(start + reader.offset(), depth, &mut spent)?;
@@ -228,8 +230,9 @@ impl<'d> Search<'d> {
                     at = end + 1;
                 }
                 (_, Some(image)) => {
-                    if let Some(end) = self.dictionary_end(image + 2) {
-                        self.spend(spent, end - image)?;
+                    let (dictionary, read) = self.dictionary_end(image + 2);
+                    self.spend(spent, read)?;
+                    if dictionary.is_some() {
                         break;
                     }
                     at = image + 1;
@@ -303,17 +306,22 @@ impl<'d> Search<'d> {
         (self.data.len(), Stop::Content(false))
     }
 
-    /// Where the dictionary of an image, from the end of its `BI`, ends: past its `ID`.
-    fn dictionary_end(&self, at: usize) -> Option<usize> {
-        let mut reader = Reader::new(self.data.get(at..)?);
+    /// Where the dictionary of an image, from the end of its `BI`, ends, past its `ID`; and the
+    /// bytes read to know, whether it has one or not.
+    fn dictionary_end(&self, at: usize) -> (Option<usize>, usize) {
+        let mut reader = Reader::new(self.data.get(at..).unwrap_or_default());
         loop {
             reader.skip_white_spaces_and_comments();
             if reader.forward_tag(b"ID").is_some() {
-                return Some(at + reader.offset());
+                return (Some(at + reader.offset()), reader.offset());
             }
-            reader.read_without_context::<Name<'_>>()?;
+            if reader.read_without_context::<Name<'_>>().is_none() {
+                return (None, reader.offset());
+            }
             reader.skip_white_spaces_and_comments();
-            reader.read_without_context::<Object<'_>>()?;
+            if reader.read_without_context::<Object<'_>>().is_none() {
+                return (None, reader.offset() + read_in_vain(&reader));
+            }
         }
     }
 
@@ -510,8 +518,8 @@ mod tests {
                 .flat_map(|_| PARTS[next(PARTS.len())])
                 .copied()
                 .collect();
-            let found: Vec<usize> = images_of(&data)
-                .unwrap()
+            let (found, _) = images_of(&data).unwrap();
+            let found: Vec<usize> = found
                 .into_iter()
                 .map(|end| data[..end].len() - blanks_before(&data[..end]))
                 .collect();

@@ -3,7 +3,7 @@
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 use hayro_syntax::page::Resources;
 
-use super::walker::resource_key;
+use super::walker::{resource_key, start_of};
 use super::{Walker, exceeded};
 use crate::error::Result;
 
@@ -25,34 +25,29 @@ impl<'a> Walker<'a> {
     /// What drawing one glyph of `font` costs past the glyph itself, after checking what the
     /// interpreter would build from it.
     pub(super) fn font(&mut self, font: &Dict<'a>, resources: &Resources<'a>) -> Result<u64> {
-        let id = font.obj_id();
         let subtype = font.get::<Name<'a>>(b"Subtype");
         let inherits =
             subtype.as_deref() == Some(b"Type3") && font.get::<Dict<'a>>(b"Resources").is_none();
-        let key = id.map(|id| (id, inherits.then(|| resource_key(resources))));
-        if let Some(cost) = key.and_then(|key| self.fonts.get(&key)) {
+        let key = (
+            start_of(font.data()),
+            inherits.then(|| resource_key(resources)),
+        );
+        if let Some(cost) = self.fonts.get(&key) {
             return Ok(*cost);
         }
-        let bound = self.limits.max_stream_bytes;
-        for key in [&b"ToUnicode"[..], b"Encoding"] {
-            if let Some(cmap) = font.get::<Stream<'a>>(key) {
-                self.stream(&cmap, bound)?;
-            }
-        }
-        let descendant = font
-            .get::<Array<'a>>(b"DescendantFonts")
-            .and_then(|fonts| fonts.iter::<Dict<'a>>().next());
-        let described = descendant.as_ref().unwrap_or(font);
-        if let Some(descriptor) = described.get::<Dict<'a>>(b"FontDescriptor") {
-            for key in [&b"FontFile"[..], b"FontFile2", b"FontFile3"] {
-                if let Some(program) = descriptor.get::<Stream<'a>>(key) {
-                    self.stream(&program, bound)?;
-                }
-            }
-        }
+        self.streams_under(
+            font,
+            &[
+                b"ToUnicode",
+                b"Encoding",
+                b"DescendantFonts",
+                b"FontDescriptor",
+            ],
+        )?;
         let cost = match subtype.as_deref() {
             Some(b"Type0") => {
-                if let Some(descendant) = &descendant {
+                let descendants = font.get::<Array<'a>>(b"DescendantFonts");
+                if let Some(descendant) = descendants.and_then(|d| d.iter::<Dict<'a>>().next()) {
                     for (key, values) in [(&b"W"[..], 1), (b"W2", 3)] {
                         if let Some(widths) = descendant.get::<Array<'a>>(key) {
                             self.widths(&widths, values)?;
@@ -78,9 +73,7 @@ impl<'a> Walker<'a> {
             }
             _ => 0,
         };
-        if let Some(key) = key {
-            self.fonts.insert(key, cost);
-        }
+        self.fonts.insert(key, cost);
         Ok(cost)
     }
 

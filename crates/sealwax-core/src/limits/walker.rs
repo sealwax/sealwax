@@ -6,7 +6,9 @@ use hayro_syntax::content::{Instruction, UntypedIter};
 use hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::{Page, Resources};
 
+use super::drawn::Unread;
 use super::streams::side;
+use super::work::as_u64;
 use super::{Limits, Peaks, end_in, exceeded, inline_images};
 use crate::error::Result;
 
@@ -16,9 +18,14 @@ const TICKS_PER_CLOCK: u32 = 4096;
 /// as deep, and the stack it takes is not bounded otherwise.
 const MAX_NESTED: usize = 100;
 
-// Resource dictionaries borrow immutable input bytes throughout one walk. Distinguish the
-// dictionaries a form or Type 3 glyph procedure inherits at different drawing sites.
-pub(super) type CostKey = (ObjectIdentifier, Option<[usize; 7]>);
+/// A form or a font, and the resources it inherits where it is drawn.
+pub(super) type CostKey<T> = (T, Option<[usize; 7]>);
+
+/// Where `data`, a part of the document, is: what tells an object written in another one apart,
+/// which has the number of the one around it. The document does not move throughout one walk.
+pub(super) fn start_of(data: &[u8]) -> usize {
+    data.as_ptr().addr()
+}
 
 pub(super) fn resource_key(resources: &Resources<'_>) -> [usize; 7] {
     [
@@ -30,27 +37,28 @@ pub(super) fn resource_key(resources: &Resources<'_>) -> [usize; 7] {
         &resources.properties,
         &resources.color_spaces,
     ]
-    .map(|d| d.data().as_ptr() as usize)
+    .map(|d| start_of(d.data()))
 }
 
 /// Walks what drawing pages reads, each stream once, and adds up what drawing them costs.
 pub(crate) struct Walker<'a> {
     pub(super) limits: Limits,
     /// What drawing each form, tiling pattern or appearance costs, once known.
-    costs: HashMap<CostKey, u64>,
+    costs: HashMap<CostKey<ObjectIdentifier>, u64>,
     /// Those being walked: one drawn again before its walk is done draws itself.
     open: HashSet<ObjectIdentifier>,
     /// What drawing one glyph of each font checked costs: its glyph procedures' for a Type 3
     /// font, none for another.
-    pub(super) fonts: HashMap<CostKey, u64>,
+    pub(super) fonts: HashMap<CostKey<usize>, u64>,
     /// The bytes each stream decoded to, once counted: what a stream decodes to depends on it
     /// alone, so a document keeps these from one page to the next (a font program used on
     /// every page is decoded once).
     pub(crate) streams: HashMap<ObjectIdentifier, u64>,
     /// The forms, images and patterns the pages draw, when asked for ([`Walker::recording`]).
     pub(super) drawn: Option<HashSet<ObjectIdentifier>>,
-    /// The dictionaries [`Walker::streams_in`] went through.
-    pub(super) inspected: HashSet<ObjectIdentifier>,
+    pub(super) unread: Unread<'a>,
+    /// The dictionaries (`true`) and arrays [`Walker::streams_in`] went through.
+    pub(super) inspected: HashSet<(bool, usize)>,
     ticks: u32,
     pub(crate) peaks: Peaks,
     _pages: std::marker::PhantomData<Page<'a>>,
@@ -65,6 +73,7 @@ impl<'a> Walker<'a> {
             fonts: HashMap::new(),
             streams: HashMap::new(),
             drawn: None,
+            unread: Unread::default(),
             inspected: HashSet::new(),
             ticks: 0,
             peaks: Peaks::default(),
@@ -105,6 +114,7 @@ impl<'a> Walker<'a> {
                 cost = self.add(cost, drawn.saturating_add(1))?;
             }
         }
+        self.record_pending()?;
         self.peaks.page_cost = self.peaks.page_cost.max(cost);
         Ok(cost)
     }
@@ -151,8 +161,8 @@ impl<'a> Walker<'a> {
 
     #[expect(clippy::too_many_lines)]
     fn content(&mut self, data: &[u8], resources: &Resources<'a>) -> Result<u64> {
-        inline_images::check(data)?;
-        let mut cost = 0;
+        let searched = inline_images::check(data)?;
+        let mut cost = self.add(0, reading(as_u64(data.len()).saturating_add(searched)))?;
         let mut operators: u64 = 0;
         // What a glyph of the current font costs past its own (a Type 3 glyph is drawn by a
         // content stream). Kept until the next `Tf`, past a `Q` that would restore an earlier
@@ -341,6 +351,8 @@ impl<'a> Walker<'a> {
                 Err(_) => self.record_all(resources).map(|()| 0),
             },
         };
+        let raw = as_u64(stream.raw_data().len());
+        let cost = cost.and_then(|cost| self.add(cost, reading(raw)));
         if let Some(id) = id {
             self.open.remove(&id);
         }
@@ -404,11 +416,16 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn graphics_state(&mut self, state: &Dict<'a>, resources: &Resources<'a>) -> Result<u64> {
+    pub(super) fn graphics_state(
+        &mut self,
+        state: &Dict<'a>,
+        resources: &Resources<'a>,
+    ) -> Result<u64> {
         let dashes = state.get::<Array<'a>>(b"D");
         if let Some(Object::Array(dashes)) = dashes.and_then(|d| d.iter::<Object<'a>>().next()) {
             self.dashes(&dashes)?;
         }
+        self.streams_under(state, &[b"TR", b"TR2"])?;
         let Some(mask) = state.get::<Dict<'a>>(b"SMask") else {
             return Ok(0);
         };
@@ -418,6 +435,11 @@ impl<'a> Walker<'a> {
             None => Ok(0),
         }
     }
+}
+
+/// What reading `bytes` costs, next to drawing: what is drawn is read again each time.
+fn reading(bytes: u64) -> u64 {
+    bytes / 64
 }
 
 /// The last operand of `instruction`, when it is a name: the resource most operators use.

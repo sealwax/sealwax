@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use hayro_syntax::object::{Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::{Page, Resources};
 
+use super::walker::{resource_key, start_of};
 use super::{Limits, Walker};
 use crate::error::Result;
 
@@ -41,10 +42,15 @@ impl<'a> Walker<'a> {
 
     /// Record all that `resources` names: those of a content that cannot be decoded.
     pub(super) fn record_all(&mut self, resources: &Resources<'a>) -> Result<()> {
-        if self.drawn.is_none() {
+        if self.drawn.is_none() || !self.unread.whole.insert(resource_key(resources)) {
             return Ok(());
         }
-        for named in [&resources.x_objects, &resources.patterns] {
+        for named in [
+            &resources.x_objects,
+            &resources.patterns,
+            &resources.ext_g_states,
+            &resources.fonts,
+        ] {
             for name in named.keys() {
                 self.record_name(&name, resources)?;
             }
@@ -83,16 +89,75 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
+    /// Keep what `name` is in `resources`, to walk it once what names it is walked: what is unread
+    /// may name all there is, which would nest as deep.
     fn record_name(&mut self, name: &Name<'_>, resources: &Resources<'a>) -> Result<()> {
         self.tick()?;
-        if let Some(xobject) = resources.x_objects.get::<Stream<'a>>(name) {
-            self.xobject(&xobject, resources)?;
-        }
-        if let Some(pattern) = resources.patterns.get::<Object<'a>>(name) {
-            self.pattern(&pattern, resources)?;
+        let named = [
+            (Kind::XObject, &resources.x_objects),
+            (Kind::Pattern, &resources.patterns),
+            (Kind::State, &resources.ext_g_states),
+            (Kind::Font, &resources.fonts),
+        ];
+        for (kind, named) in named {
+            let Some(object) = named.get::<Object<'a>>(name) else {
+                continue;
+            };
+            let start = match &object {
+                Object::Stream(stream) => start_of(stream.dict().data()),
+                Object::Dict(dict) => start_of(dict.data()),
+                _ => continue,
+            };
+            let key = (kind, start, resource_key(resources));
+            if self.unread.known.insert(key) {
+                self.unread.pending.push((kind, object, resources.clone()));
+            }
         }
         Ok(())
     }
+
+    /// Walk what [`Walker::record_name`] kept.
+    pub(super) fn record_pending(&mut self) -> Result<()> {
+        while let Some((kind, object, resources)) = self.unread.pending.pop() {
+            match (kind, object) {
+                (Kind::XObject, Object::Stream(xobject)) => {
+                    self.xobject(&xobject, &resources)?;
+                }
+                (Kind::Pattern, pattern) => {
+                    self.pattern(&pattern, &resources)?;
+                }
+                // The soft mask of a state and the glyphs of a font are forms.
+                (Kind::State, Object::Dict(state)) => {
+                    self.state_font(&state, &resources)?;
+                    self.graphics_state(&state, &resources)?;
+                }
+                (Kind::Font, Object::Dict(font)) => {
+                    self.font(&font, &resources)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a name is looked for as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Kind {
+    XObject,
+    Pattern,
+    State,
+    Font,
+}
+
+/// What contents hayro does not read to their end may draw.
+#[derive(Default)]
+pub(super) struct Unread<'a> {
+    pending: Vec<(Kind, Object<'a>, Resources<'a>)>,
+    /// What was kept once, with the resources it inherits, by where each is.
+    known: HashSet<(Kind, usize, [usize; 7])>,
+    /// The resources kept whole.
+    whole: HashSet<[usize; 7]>,
 }
 
 /// The names written in `data`, whatever they are there for.

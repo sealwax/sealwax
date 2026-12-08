@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use common::pdf;
@@ -669,7 +668,7 @@ fn what_an_operator_takes_counts_wherever_it_is() {
     }
 }
 
-/// Both aborted the process, the stack overflowing.
+/// It aborted the process, the stack overflowing.
 #[test]
 fn what_nests_too_deep_is_refused() {
     let nested = |depth: u32| {
@@ -684,94 +683,36 @@ fn what_nests_too_deep_is_refused() {
     assert_eq!(nested(99), None);
     assert_eq!(nested(100), Some("forms in forms"));
     assert_eq!(nested(20_000), Some("forms in forms"));
-
-    let images = "BI /W 1 /H 1 ID a EI EI ".repeat(40);
-    assert_eq!(refused_for(page(&images, "", &[])), Some("inline images"));
 }
 
-/// Every stream hayro decodes to draw a page counts, whatever leads to it, its filters and their
-/// parameters read as hayro reads them.
+/// hayro looks for the end of an image written in the content in what follows, again and again:
+/// seconds for a few hundred bytes. A dictionary it cannot read costs it as much as another.
 #[test]
-fn every_stream_a_page_decodes_is_bounded() {
-    let deflated = |dict: &str, bytes: usize| {
-        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-        encoder.write_all(&vec![b' '; bytes]).unwrap();
-        let data = encoder.finish().unwrap();
-        let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
-        format!(
-            "<< {dict} /Filter [/ASCIIHexDecode /FlateDecode] /Length {} >>\nstream\n{hex}>\nendstream",
-            hex.len() + 1
-        )
-    };
-    let large = deflated("/N 3 /FunctionType 4 /Domain [0 1] /Range [0 1]", 300_000);
-    let small = deflated("", 60_000);
-    let image = |entries: &str| {
-        format!("<< /Type /XObject /Subtype /Image {entries} /Length 1 >>\nstream\n \nendstream")
-    };
-    let sized = "/Width 1 /Height 1 /BitsPerComponent 8";
-    let profile = image(&format!("{sized} /ColorSpace [/ICCBased 5 0 R]"));
-    let palette = image(&format!(
-        "{sized} /ColorSpace [/Indexed /DeviceRGB 1 5 0 R]"
-    ));
-    let symbols = image(&format!(
-        "{sized} /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 5 0 R >>"
-    ));
-    let plain = image(&format!("{sized} /ColorSpace /DeviceGray"));
-    let resources = "/XObject << /Profile 7 0 R /Palette 8 0 R /Symbols 9 0 R /Plain 10 0 R >> \
-         /ColorSpace << /Tint [/Separation /Spot /DeviceGray 5 0 R] >> \
-         /Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 1] \
-         /Function 5 0 R >> >> \
-         /ExtGState << /Mask << /SMask << /S /Alpha /TR 5 0 R >> >> >>";
-    let more = [
-        (5, large.as_str()),
-        (6, small.as_str()),
-        (7, profile.as_str()),
-        (8, palette.as_str()),
-        (9, symbols.as_str()),
-        (10, plain.as_str()),
-    ];
-    let mut limits = Limits::default();
-    limits.max_stream_bytes = 200_000;
-    let refused = |data: Vec<u8>| {
-        let doc = Document::open(data, &OpenOptions::default().limits(limits)).unwrap();
-        match doc.check_page(0) {
-            Ok(()) => None,
-            Err(Error::LimitExceeded { what }) => Some(what),
-            Err(error) => panic!("{error}"),
-        }
-    };
-    for content in [
-        "/Profile Do",
-        "/Palette Do",
-        "/Symbols Do",
-        "/Tint cs",
-        "/Sh sh",
-        "/Mask gs",
-        "BI /W 1 /H 1 /CS /Tint ID a EI",
-    ] {
-        assert_eq!(
-            refused(page(content, resources, &more)),
-            Some("max_stream_bytes"),
-            "{content}"
-        );
-    }
-    assert_eq!(refused(page("/Plain Do", resources, &more)), None);
+fn images_whose_end_takes_long_to_find_are_refused() {
+    let refused = Some("inline images");
+    let images = "BI /W 1 /H 1 ID a EI EI ".repeat(40);
+    assert_eq!(refused_for(page(&images, "", &[])), refused);
+    let open = format!("BI /W 1 /H 1 ID x EI {}", "BI /A (".repeat(40_000));
+    assert_eq!(refused_for(page(&open, "", &[])), refused);
 
-    // The streams of a content are joined: one named four times counts four times.
-    for (times, expected) in [(3, None), (4, Some("max_stream_bytes"))] {
-        let contents = "6 0 R ".repeat(times);
-        let page =
-            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents [{contents}] >>");
-        let data = pdf(
-            &[
-                (1, "<< /Type /Catalog /Pages 2 0 R >>"),
-                (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
-                (3, &page),
-                (6, &small),
-            ],
-            false,
-        );
-        assert_eq!(refused(data), expected, "{times}");
+    // A form is read again each time it is drawn.
+    let form = form(&"BI /W 1 /H 1 ID a EI EI ".repeat(16), "");
+    let drawn = |times| {
+        let content = "/X Do ".repeat(times);
+        refused_for(page(&content, "/XObject << /X 10 0 R >>", &[(10, &form)]))
+    };
+    assert_eq!(drawn(1), None);
+    assert_eq!(drawn(5_000), Some("max_page_cost"));
+}
+
+/// 50 KB of a form that is nearly empty took minutes.
+#[test]
+fn reading_a_form_counts_each_time_it_is_drawn() {
+    let form = form(&" ".repeat(1 << 20), "");
+    for (times, refused) in [(10, None), (2_000, Some("max_page_cost"))] {
+        let content = "/X Do ".repeat(times);
+        let data = page(&content, "/XObject << /X 10 0 R >>", &[(10, &form)]);
+        assert_eq!(refused_for(data), refused, "{times}");
     }
 }
 

@@ -380,10 +380,10 @@ impl Document {
                 other.check_time()?;
                 self.check_time()?;
             }
-            let object = other
-                .object(id)?
-                .filter(|object| !rules.leaves_behind(id, object))
-                .unwrap_or(Object::Null);
+            let object = match other.object(id)? {
+                Some(object) if !rules.leaves_behind(other, id, &object)? => object,
+                _ => Object::Null,
+            };
             let copied = copy(self, object, &mut copies, &mut pending, 0)?;
             self.set_object(copies[&id], copied);
         }
@@ -572,16 +572,28 @@ impl CopyRules {
         }
     }
 
-    /// Whether `object`, numbered `id`, is a form, an image or a tiling pattern no page draws.
-    fn leaves_behind(&self, id: ObjId, object: &Object) -> bool {
+    /// Whether `object`, numbered `id` in `doc`, is a form, an image or a tiling pattern no page
+    /// draws. It is told by what each has too, whatever its type says: the box of a form, the
+    /// sides of an image.
+    fn leaves_behind(&self, doc: &Document, id: ObjId, object: &Object) -> Result<bool> {
         let Object::Stream(stream) = object else {
-            return false;
+            return Ok(false);
         };
-        let subtype = stream.dict.get(b"Subtype").and_then(Object::as_name);
-        self.redacted
-            && !self.drawn.contains(&id)
-            && (matches!(subtype, Some(b"Form" | b"Image"))
-                || stream.dict.contains_key(b"PatternType"))
+        if !self.redacted || self.drawn.contains(&id) {
+            return Ok(false);
+        }
+        let has = |key: &[u8]| stream.dict.contains_key(key);
+        // A mesh may have a box.
+        if (has(b"BBox") && !has(b"ShadingType"))
+            || [&b"PatternType"[..], b"Width", b"Height", b"W", b"H"]
+                .into_iter()
+                .any(has)
+        {
+            return Ok(true);
+        }
+        let subtype = doc.resolved(stream.dict.get(b"Subtype"))?;
+        let subtype = subtype.as_ref().and_then(Object::as_name);
+        Ok(matches!(subtype, Some(b"Form" | b"Image")))
     }
 }
 
