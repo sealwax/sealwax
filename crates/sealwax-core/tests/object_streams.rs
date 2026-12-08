@@ -232,6 +232,122 @@ fn trailers_count_for_what_each_makes_hayro_decode() {
     }
 }
 
+/// The last object stream with the catalog is the one hayro decodes: a file that holds others as
+/// they are, as a portfolio does, was refused for the largest of all.
+#[test]
+fn trailers_count_for_the_last_object_stream_with_their_catalog() {
+    let typed = "/Type /ObjStm /Filter /FlateDecode";
+    for (paddings, expected) in [
+        ([1 << 20, 100], None),
+        ([100, 1 << 20], Some("trailers")),
+        ([1 << 20, 1 << 20], Some("trailers")),
+    ] {
+        let mut file = File::new();
+        for padding in paddings {
+            file.object();
+            container(&mut file, typed, padding);
+        }
+        assert_eq!(
+            refused(file.end_damaged(5_000), Limits::default()),
+            expected,
+            "{paddings:?}"
+        );
+    }
+    // One whose members have no place holds none.
+    let mut file = File::new();
+    file.object();
+    container(&mut file, typed, 1 << 20);
+    file.object();
+    file.stream("/Type /ObjStm /N 1 /First 6", b"1 99  null");
+    assert_eq!(
+        refused(file.end_damaged(5_000), Limits::default()),
+        Some("trailers")
+    );
+}
+
+/// A catalog that is an object of its own is read again for each trailer too.
+#[test]
+fn trailers_count_for_a_long_catalog() {
+    for (trailers, expected) in [(10, None), (5_000, Some("trailers"))] {
+        let mut data = b"%PDF-1.7\n".to_vec();
+        for (number, object) in [
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>".to_owned(),
+            ),
+            (
+                1,
+                format!(
+                    "<< /Type /Catalog /Pages 2 0 R /Pad ({}) >>",
+                    "x".repeat(1 << 20)
+                ),
+            ),
+        ] {
+            data.extend(format!("{number} 0 obj\n{object}\nendobj\n").bytes());
+        }
+        data.extend("trailer\n<< /Root 1 0 R >>\n".repeat(trailers).bytes());
+        assert_eq!(refused(data, Limits::default()), expected);
+    }
+}
+
+/// hayro keeps an object stream it can read, and decodes another again for each object.
+#[test]
+fn a_large_object_stream_that_cannot_be_read_is_refused() {
+    for (filter, bytes, expected) in [
+        (
+            "[/FlateDecode /Crypt]",
+            4 << 20,
+            Some("object streams that cannot be read"),
+        ),
+        ("[/FlateDecode /Crypt]", 1_000, None),
+        ("[/FlateDecode]", 4 << 20, None),
+    ] {
+        let mut file = File::new();
+        file.object();
+        container(&mut file, "/Type /ObjStm /Filter /FlateDecode", 0);
+        file.object();
+        let dict = format!("/Type /ObjStm /N 1 /First 4 /Filter {filter}");
+        file.stream(&dict, &deflate(&vec![b' '; bytes]));
+        // Object 9 is the first one of object 5.
+        let data = file.end_after("9 1", &[[2, 0, 0, 0, 5, 0]]);
+        assert_eq!(
+            refused(data, Limits::default()),
+            expected,
+            "{filter} {bytes}"
+        );
+    }
+}
+
+/// The parameters of `FlateDecode` may be anywhere: they add nothing to what it decodes to.
+#[test]
+fn an_object_stream_with_parameters_elsewhere_opens() {
+    for (parameters, padding, expected) in [
+        ("/DecodeParms 5 0 R", 1_000, None),
+        ("/DecodeParms 5 0 R", 4 << 20, Some("max_stream_bytes")),
+        ("/DP 5 0 R", 1_000, None),
+    ] {
+        let mut file = File::new();
+        file.object();
+        container(
+            &mut file,
+            &format!("/Type /ObjStm /Filter /FlateDecode {parameters}"),
+            padding,
+        );
+        file.object();
+        file.data.extend(b"<< /Predictor 1 >>\nendobj\n");
+        assert_eq!(refused(file.end(), a_megabyte()), expected, "{parameters}");
+    }
+}
+
+/// Without any object stream either, a damaged file is read from start to end.
+#[test]
+fn objects_one_in_another_are_refused_in_any_file() {
+    let mut data = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec();
+    data.extend("5 0 obj [\n".repeat(50_000).bytes());
+    assert_eq!(refused(data, Limits::default()), Some("objects in objects"));
+}
+
 /// 100 KB took 5 GB: hayro keeps where each object is, and a byte is enough to name one.
 #[test]
 fn a_cross_reference_naming_too_many_objects_is_refused() {

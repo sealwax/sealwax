@@ -6,13 +6,13 @@
 //! from start to end, takes those whose `/Type` says so, and finds those already named where they
 //! really are. Both are followed here as it does.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hayro_syntax::Filter;
 use hayro_syntax::object::{Dict, MaybeRef, Object, ObjectIdentifier, Stream};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
 
-use super::cross_reference::{Entries, MAX_ENTRIES, Objects};
+use super::cross_reference::{Containers, Entries, MAX_ENTRIES, Objects};
 use super::repair;
 use super::work::{Work, as_u64, read_in_vain};
 use super::{Limits, exceeded};
@@ -20,58 +20,61 @@ use crate::error::Result;
 
 /// The sections of a cross-reference hayro follows.
 const MAX_SECTIONS: usize = 256;
-/// The bytes hayro may decode looking for the trailer of a damaged file: for each, it decodes
-/// again the object stream with the catalog.
-const MAX_TRAILER_BYTES: u64 = 1 << 31;
+/// The bytes hayro may decode again and again.
+pub(super) const MAX_AGAIN: u64 = 1 << 31;
+/// How many times an object of an object stream may be looked for, at least.
+const FEWEST_USES: u64 = 1 << 11;
 
 /// Check that the streams hayro decodes whole to open the document in `data` decode, together
 /// and at every stage of their filters, to at most [`Limits::max_stream_bytes`].
 ///
 /// The object streams of an encrypted document are not checked: they would have to be decrypted.
 pub(crate) fn check_structure_streams(data: &[u8], limits: &Limits) -> Result<()> {
+    if limits.max_stream_bytes == u64::MAX {
+        return Ok(());
+    }
     let mut structure = Structure {
         data,
         limits,
         work: Work::new(data.len(), limits),
         total: 0,
-        largest: 0,
         members: 0,
-        checked: HashSet::new(),
+        read: HashSet::new(),
+        sizes: HashMap::new(),
     };
     let (mut objects, mut containers) = structure.cross_reference()?;
-    if containers.is_empty() && !has_name(data, b"ObjStm") {
-        return Ok(());
-    }
     let found = repair::scan(data, &mut structure.work)?;
-    objects.add(found.objects);
-    containers.extend(found.containers);
-    for start in &found.typed {
+    let starts = found.objects.iter();
+    let starts = starts.filter(|(id, _)| id.gen_number == 0);
+    objects.add(starts.map(|(id, place)| (id.obj_number, place.start)));
+    for (start, number) in &found.typed {
         structure.object_stream(*start, &objects)?;
+        if let Some(number) = number {
+            containers.entry(*number).or_default();
+        }
     }
     structure.containers(&objects, &containers)?;
-    if found.trailers.saturating_mul(structure.largest) > MAX_TRAILER_BYTES {
-        return Err(exceeded("trailers"));
-    }
-    Ok(())
+    structure.trailers(&found)
 }
 
-struct Structure<'d> {
-    data: &'d [u8],
-    limits: &'d Limits,
+pub(super) struct Structure<'d> {
+    pub(super) data: &'d [u8],
+    pub(super) limits: &'d Limits,
     work: Work<'d>,
-    /// What the streams checked decode to together, and the largest of them.
+    /// What the streams checked decode to together.
     total: u64,
-    largest: u64,
     /// The objects the object streams hold: hayro keeps where each is.
     members: u64,
-    /// Where the objects and the dictionaries of the object streams checked start.
-    checked: HashSet<usize>,
+    /// Where the objects read as object streams start.
+    read: HashSet<usize>,
+    /// What the object streams checked decode to, by where their dictionary starts.
+    pub(super) sizes: HashMap<usize, u64>,
 }
 
 impl<'d> Structure<'d> {
     /// Check the streams of the cross-reference `startxref` leads to. Returns the objects it names,
-    /// and the numbers of those it says are object streams.
-    fn cross_reference(&mut self) -> Result<(Objects, HashSet<u32>)> {
+    /// and those it says are object streams.
+    fn cross_reference(&mut self) -> Result<(Objects, Containers)> {
         let mut entries = Entries::new(self.data);
         let mut visited = HashSet::new();
         while let Some(at) = entries.next_section() {
@@ -88,7 +91,7 @@ impl<'d> Structure<'d> {
             let mut object = reader.clone();
             if object.read_without_context::<ObjectIdentifier>().is_none() {
                 entries.table(&mut reader)?;
-            } else if let Some(section) = self.stream_at(&mut object)? {
+            } else if let Some(section) = self.next_stream(&mut object)? {
                 self.section(&section, &mut entries)?;
             }
         }
@@ -108,39 +111,54 @@ impl<'d> Structure<'d> {
         entries.rows(section, size, widths)
     }
 
-    /// Check those of `objects` whose number is in `containers`, object streams if they are
-    /// streams.
-    fn containers(&mut self, objects: &Objects, containers: &HashSet<u32>) -> Result<()> {
-        for number in containers {
+    /// Check those of `objects` that are in `containers`, object streams if they are streams.
+    fn containers(&mut self, objects: &Objects, containers: &Containers) -> Result<()> {
+        for (number, uses) in containers {
             for (_, start) in objects.starts_of(*number) {
                 self.work.read(0)?;
                 // Many entries may lead to one object.
-                if !self.checked.insert(*start) {
+                if !self.read.insert(*start) {
                     continue;
                 }
-                let mut reader = Reader::new(self.data);
-                reader.jump(*start);
-                if reader.read_without_context::<ObjectIdentifier>().is_some() {
-                    reader.skip_white_spaces_and_comments();
-                    self.work.read(reader.offset().saturating_sub(*start))?;
-                    self.object_stream(reader.offset(), objects)?;
+                if let Some(dict) = dictionary_of(self.data, *start) {
+                    self.work.read(dict.saturating_sub(*start))?;
+                    let size = self.object_stream(dict, objects)?;
+                    self.check_uses(dict, size, *uses)?;
                 }
             }
         }
         Ok(())
     }
 
-    /// Check the object stream whose dictionary starts at `start`.
-    fn object_stream(&mut self, start: usize, objects: &Objects) -> Result<()> {
-        if !self.checked.insert(start) {
+    /// Check that the object stream whose dictionary starts at `start` can be read, when it decodes
+    /// to much and holds `uses` objects: hayro keeps it then, and otherwise decodes it again for
+    /// each object looked for there.
+    fn check_uses(&mut self, start: usize, size: u64, uses: u64) -> Result<()> {
+        if size.saturating_mul(uses.max(FEWEST_USES)) <= MAX_AGAIN {
             return Ok(());
         }
-        let mut reader = Reader::new(self.data);
-        reader.jump(start);
-        let Some(stream) = self.stream_at(&mut reader)? else {
-            return Ok(());
+        self.limits.check_time()?;
+        match self.stream_at(start)? {
+            Some(stream)
+                if has_reference(stream.dict(), &PARAMETERS) || stream.decoded_data().is_err() =>
+            {
+                Err(exceeded("object streams that cannot be read"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Check the object stream whose dictionary starts at `start`. Returns what it decodes to.
+    fn object_stream(&mut self, start: usize, objects: &Objects) -> Result<u64> {
+        if let Some(size) = self.sizes.get(&start) {
+            return Ok(*size);
+        }
+        let Some(stream) = self.stream_at(start)? else {
+            self.sizes.insert(start, 0);
+            return Ok(0);
         };
         let counted = self.count(&stream, objects)?;
+        self.sizes.insert(start, counted);
         // Two numbers and what separates them, for each object, before the first one.
         let number = |key: &[u8]| stream.dict().get::<usize>(key).map_or(u64::MAX, as_u64);
         let most = number(b"First").min(counted) / 4;
@@ -148,11 +166,18 @@ impl<'d> Structure<'d> {
         if self.members > MAX_ENTRIES {
             return Err(exceeded("objects in object streams"));
         }
-        Ok(())
+        Ok(counted)
+    }
+
+    /// The stream whose dictionary starts at `start`, or after blanks.
+    pub(super) fn stream_at(&mut self, start: usize) -> Result<Option<Stream<'d>>> {
+        let mut reader = Reader::new(self.data);
+        reader.jump(start);
+        self.next_stream(&mut reader)
     }
 
     /// The stream whose dictionary comes next.
-    fn stream_at(&mut self, reader: &mut Reader<'d>) -> Result<Option<Stream<'d>>> {
+    fn next_stream(&mut self, reader: &mut Reader<'d>) -> Result<Option<Stream<'d>>> {
         reader.skip_white_spaces_and_comments();
         let start = reader.offset();
         let stream = reader.read_indirect::<Stream<'d>>(&ReaderContext::dummy());
@@ -166,9 +191,12 @@ impl<'d> Structure<'d> {
     /// Count what `stream` decodes to.
     fn count(&mut self, stream: &Stream<'d>, objects: &Objects) -> Result<u64> {
         self.limits.check_time()?;
-        // What another object says cannot be read yet, and no writer does it for the filters.
-        let filters: [&[u8]; 4] = [b"F", b"Filter", b"DP", b"DecodeParms"];
-        if filters.iter().any(|key| has_reference(stream.dict(), key)) {
+        // What another object says cannot be read yet. The parameters of `FlateDecode` add nothing
+        // to what it decodes to.
+        let only_flate = matches!(stream.filters()[..], [Filter::FlateDecode]);
+        if has_reference(stream.dict(), &[b"F", b"Filter"])
+            || !only_flate && has_reference(stream.dict(), &PARAMETERS)
+        {
             return Err(exceeded("max_stream_bytes"));
         }
         // hayro decodes no image here.
@@ -189,7 +217,6 @@ impl<'d> Structure<'d> {
         let left = self.limits.max_stream_bytes.saturating_sub(self.total);
         let counted = self.limits.count_data(stream, data, left)?;
         self.total = self.total.saturating_add(counted);
-        self.largest = self.largest.max(counted);
         Ok(counted)
     }
 
@@ -216,9 +243,24 @@ impl<'d> Structure<'d> {
     }
 }
 
-/// Whether entry `key` of `dict` is, or holds, a reference to another object.
-fn has_reference(dict: &Dict<'_>, key: &[u8]) -> bool {
-    let mut pending: Vec<_> = dict.get_raw::<Object<'_>>(key).into_iter().collect();
+/// Where the parameters of the filters of a stream are.
+const PARAMETERS: [&[u8]; 2] = [b"DP", b"DecodeParms"];
+
+/// Where what comes after the number of the object at `start` starts.
+pub(super) fn dictionary_of(data: &[u8], start: usize) -> Option<usize> {
+    let mut reader = Reader::new(data);
+    reader.jump(start);
+    reader.read_without_context::<ObjectIdentifier>()?;
+    reader.skip_white_spaces_and_comments();
+    Some(reader.offset())
+}
+
+/// Whether one of the entries `keys` of `dict` is, or holds, a reference to another object.
+fn has_reference(dict: &Dict<'_>, keys: &[&[u8]]) -> bool {
+    let values = keys
+        .iter()
+        .filter_map(|key| dict.get_raw::<Object<'_>>(key));
+    let mut pending: Vec<_> = values.collect();
     while let Some(value) = pending.pop() {
         match value {
             MaybeRef::Ref(_) => return true,
@@ -230,39 +272,4 @@ fn has_reference(dict: &Dict<'_>, key: &[u8]) -> bool {
         }
     }
     false
-}
-
-/// Whether `name` is somewhere in `data`, its characters written as such or as `#` and their code.
-fn has_name(data: &[u8], name: &[u8]) -> bool {
-    if memchr::memmem::find(data, name).is_some() {
-        return true;
-    }
-    // Where its first code is, what comes before is written as such.
-    memchr::memchr_iter(b'#', data).any(|code| {
-        (0..name.len()).any(|plain| {
-            let start = code.checked_sub(plain + 1);
-            start.is_some_and(|start| {
-                data.get(start) == Some(&b'/')
-                    && data.get(start + 1..code) == name.get(..plain)
-                    && is_name(data.get(start + 1..).unwrap_or_default(), name)
-            })
-        })
-    })
-}
-
-/// Whether `data` start with `name`.
-fn is_name(mut data: &[u8], name: &[u8]) -> bool {
-    name.iter().all(|expected| {
-        let (byte, rest) = match data {
-            [b'#', high, low, rest @ ..] => {
-                let digit = |byte: &u8| char::from(*byte).to_digit(16);
-                let code = digit(high).zip(digit(low)).map(|(h, l)| h * 16 + l);
-                (code.and_then(|code| u8::try_from(code).ok()), rest)
-            }
-            [byte, rest @ ..] => (Some(*byte), rest),
-            [] => (None, data),
-        };
-        data = rest;
-        byte == Some(*expected)
-    })
 }

@@ -26,6 +26,7 @@ mod repair;
 mod streams;
 mod structure;
 mod text;
+mod trailers;
 mod walker;
 mod work;
 
@@ -109,7 +110,9 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// No bound at all, no deadline: for documents sealwax can trust, and for measuring.
+    /// No bound at all, no deadline: for documents sealwax can trust, and for measuring. What
+    /// opening a document decodes is not looked at first when [`Limits::max_stream_bytes`] is
+    /// `u64::MAX`, as here.
     pub fn unbounded() -> Self {
         Self {
             max_operators: u64::MAX,

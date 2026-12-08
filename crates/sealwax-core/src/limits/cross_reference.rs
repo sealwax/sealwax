@@ -1,6 +1,6 @@
 //! What the cross-reference of a file says, read in the order hayro reads it.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use hayro_syntax::object::{Array, Dict, Number, ObjectIdentifier, Stream};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
@@ -12,6 +12,9 @@ use crate::error::Result;
 /// The objects in use all sections may name together: the most a document may have is 8,388,607.
 /// hayro keeps each, and a section of 256 MB could name as many objects as it has bytes.
 pub(super) const MAX_ENTRIES: u64 = 1 << 23;
+
+/// The numbers of object streams, with how many objects are said to be in each.
+pub(super) type Containers = HashMap<u32, u64>;
 
 /// Where objects start, by number.
 #[derive(Default)]
@@ -79,7 +82,7 @@ impl Objects {
 #[derive(Default)]
 pub(super) struct Entries {
     objects: Objects,
-    containers: HashSet<u32>,
+    containers: Containers,
     /// The sections still to read, the next one last.
     pending: Vec<usize>,
     count: u64,
@@ -98,8 +101,8 @@ impl Entries {
         self.pending.pop()
     }
 
-    /// The objects, and the numbers of those said to be object streams.
-    pub(super) fn read(self) -> (Objects, HashSet<u32>) {
+    /// The objects, and those said to be object streams.
+    pub(super) fn read(self) -> (Objects, Containers) {
         (self.objects.sorted(), self.containers)
     }
 
@@ -142,7 +145,7 @@ impl Entries {
                         .extend(usize::try_from(field).map(|at| (number, at))),
                     _ => {
                         self.objects.held.push(number);
-                        self.containers.insert(field);
+                        *self.containers.entry(field).or_default() += 1;
                     }
                 }
                 self.counted()?;

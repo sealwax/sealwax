@@ -1,35 +1,31 @@
 //! What hayro finds when it reads a file from start to end, its cross-reference being wrong.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::ops::Range;
 
 use hayro_syntax::object::{Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
 
-use super::work::{Work, as_u64, read_in_vain};
+use super::work::{Work, read_in_vain};
 use crate::error::Result;
 
 /// What reading the whole file finds.
+#[derive(Default)]
 pub(super) struct Found {
-    /// Where the objects start, by number.
-    pub(super) objects: HashMap<u32, usize>,
-    /// Where the dictionaries that say they are those of an object stream start.
-    pub(super) typed: Vec<usize>,
-    /// The numbers of the objects hayro then takes for object streams: for each of `typed`, the
-    /// last object read, which may be another one.
-    pub(super) containers: HashSet<u32>,
-    /// The trailers whose catalog is in an object stream: hayro decodes it for each.
-    pub(super) trailers: u64,
+    /// Where the objects are, each where it is last.
+    pub(super) objects: HashMap<ObjectIdentifier, Range<usize>>,
+    /// Where the dictionaries that say they are those of an object stream start, with the number of
+    /// the object hayro then takes for it: the last one read, which may be another.
+    pub(super) typed: Vec<(usize, Option<u32>)>,
+    /// The catalogs, with how many trailers name each.
+    pub(super) catalogs: HashMap<ObjectIdentifier, u64>,
 }
 
 struct Scan<'d, 'w> {
     reader: Reader<'d>,
     work: &'w mut Work<'d>,
-    /// Those of generation 0, as object streams are, each where it is last.
-    objects: HashMap<u32, usize>,
     last: Option<u32>,
-    typed: Vec<usize>,
-    containers: HashSet<u32>,
-    catalogs: Vec<u32>,
+    found: Found,
 }
 
 /// Read `data` from start to end.
@@ -37,11 +33,8 @@ pub(super) fn scan<'d>(data: &'d [u8], work: &mut Work<'d>) -> Result<Found> {
     let mut scan = Scan {
         reader: Reader::new(data),
         work,
-        objects: HashMap::new(),
         last: None,
-        typed: Vec::new(),
-        containers: HashSet::new(),
-        catalogs: Vec::new(),
+        found: Found::default(),
     };
     while let Some(byte) = scan.reader.peek_byte() {
         let known = if byte.is_ascii_digit() {
@@ -53,14 +46,7 @@ pub(super) fn scan<'d>(data: &'d [u8], work: &mut Work<'d>) -> Result<Found> {
             scan.skip_word()?;
         }
     }
-    let in_streams = |catalog: &&u32| !scan.objects.contains_key(catalog);
-    let trailers = scan.catalogs.iter().filter(in_streams).count();
-    Ok(Found {
-        trailers: as_u64(trailers),
-        objects: scan.objects,
-        typed: scan.typed,
-        containers: scan.containers,
-    })
+    Ok(scan.found)
 }
 
 impl Scan<'_, '_> {
@@ -78,9 +64,7 @@ impl Scan<'_, '_> {
         let read = object.skip::<Object<'_>>(false).is_some();
         self.work.read(object.offset() - self.reader.offset())?;
         if read {
-            if id.gen_number == 0 {
-                self.objects.insert(id.obj_number, start);
-            }
+            self.found.objects.insert(id, start..object.offset());
             self.last = Some(id.obj_number);
         } else {
             self.work.read(read_in_vain(&object))?;
@@ -100,14 +84,13 @@ impl Scan<'_, '_> {
         };
         self.work.read(self.reader.offset() - start)?;
         if let Some(MaybeRef::Ref(catalog)) = dict.get_raw::<Object<'_>>(b"Root") {
-            self.catalogs.push(catalog.obj_number);
+            *self.found.catalogs.entry(catalog.into()).or_default() += 1;
         }
         if dict.get::<Name<'_>>(b"Type").as_deref() == Some(b"ObjStm") {
             let mut after = self.reader.clone();
             after.skip_white_spaces_and_comments();
             if after.forward_tag(b"stream").is_some() {
-                self.typed.push(start);
-                self.containers.extend(self.last);
+                self.found.typed.push((start, self.last));
             }
         }
         Ok(true)
