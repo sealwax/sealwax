@@ -17,6 +17,7 @@ use crate::error::{Error, Result};
 mod cross_reference;
 mod drawn;
 mod fonts;
+mod forms;
 mod inline_images;
 mod named;
 mod operands;

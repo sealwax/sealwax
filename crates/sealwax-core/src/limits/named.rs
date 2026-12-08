@@ -62,6 +62,8 @@ impl<'a> Walker<'a> {
             return Ok((None, 0));
         };
         let cost = self.read(written(&object).map_or(0, <[u8]>::len))?;
+        // A font is kept for each content, and only compared.
+        let cost = if kind == Kind::Font { cost / 16 } else { cost };
         Ok((Some(object), cost))
     }
 

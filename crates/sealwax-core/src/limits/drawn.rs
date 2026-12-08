@@ -9,6 +9,7 @@ use hayro_syntax::page::{Page, Resources};
 
 use super::fonts::state_font;
 use super::named::{Kind, written};
+use super::text::Text;
 use super::walker::{CostKey, resource_key, start_of};
 use super::{Limits, Walker};
 use crate::error::Result;
@@ -173,7 +174,7 @@ impl<'a> Walker<'a> {
         while let Some((kind, object, resources)) = self.unread.pending.pop() {
             match (kind, object) {
                 (Kind::XObject, Object::Stream(xobject)) => {
-                    self.xobject(&xobject, &resources, None)?;
+                    self.xobject(&xobject, &resources, &Text::default())?;
                 }
                 (Kind::Pattern, pattern) => {
                     self.pattern(&pattern, &resources)?;

@@ -3,7 +3,7 @@
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 use hayro_syntax::page::Resources;
 
-use super::text::is_type3;
+use super::text::{Text, is_type3};
 use super::walker::{resource_key, start_of};
 use super::{Walker, exceeded};
 use crate::error::Result;
@@ -18,11 +18,23 @@ impl<'a> Walker<'a> {
             inherits.then(|| resource_key(resources)),
             None,
         );
-        if let Some(cost) = self.fonts.get(&key).copied() {
-            self.record_needs(&key, resources)?;
-            return Ok(cost);
-        }
-        self.start_needs();
+        let walked = match self.fonts.get(&key).copied() {
+            Some(walked) => walked,
+            None => {
+                self.start_needs();
+                let walked = self.apart(|walker| walker.glyphs(font, resources))?;
+                self.fonts.insert(key, walked);
+                self.end_needs(key);
+                walked
+            }
+        };
+        self.record_needs(&key, resources)?;
+        self.draws(&walked, &Text::default());
+        Ok(walked.cost)
+    }
+
+    /// As [`Walker::font`], for one not seen yet.
+    fn glyphs(&mut self, font: &Dict<'a>, resources: &Resources<'a>) -> Result<u64> {
         self.streams_under(
             font,
             &[
@@ -32,7 +44,7 @@ impl<'a> Walker<'a> {
                 b"FontDescriptor",
             ],
         )?;
-        let cost = match font.get::<Name<'a>>(b"Subtype").as_deref() {
+        Ok(match font.get::<Name<'a>>(b"Subtype").as_deref() {
             Some(b"Type0") => {
                 let descendants = font.get::<Array<'a>>(b"DescendantFonts");
                 if let Some(descendant) = descendants.and_then(|d| d.iter::<Dict<'a>>().next()) {
@@ -52,18 +64,14 @@ impl<'a> Walker<'a> {
                         self.tick()?;
                         if let Some(procedure) = procedures.get::<Stream<'a>>(key.as_ref()) {
                             let resources = own.as_ref().unwrap_or(resources);
-                            most = most.max(self.form(&procedure, resources, None)?);
+                            most = most.max(self.form(&procedure, resources, &Text::default())?);
                         }
                     }
                 }
                 most
             }
             _ => 0,
-        };
-        self.fonts.insert(key, cost);
-        self.end_needs(key);
-        self.record_needs(&key, resources)?;
-        Ok(cost)
+        })
     }
 
     /// A CID font's `/W` or `/W2`: `c [...]` entries, or `first last` ranges followed by
@@ -93,8 +101,10 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// The font graphics state `state` sets, if it sets one.
+/// The font graphics state `state` sets, if it sets one: none without a size.
 pub(super) fn state_font<'a>(state: &Dict<'a>) -> Option<Dict<'a>> {
     let set = state.get::<Array<'a>>(b"Font")?;
-    set.iter::<Object<'a>>().next()?.into_dict()
+    let mut items = set.iter::<Object<'a>>();
+    let font = items.next()?.into_dict()?;
+    matches!(items.next()?, Object::Number(_)).then_some(font)
 }

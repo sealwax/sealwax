@@ -705,6 +705,24 @@ fn images_whose_end_takes_long_to_find_are_refused() {
     assert_eq!(drawn(5_000), Some("max_page_cost"));
 }
 
+/// A photo may be written in the content in ASCII85: each of these letters may start an
+/// operator, and two of them end the image.
+#[test]
+fn a_photo_written_in_the_content_is_read() {
+    let mut state: u32 = 1;
+    let mut letter = || {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        char::from(b'!' + u8::try_from((state >> 16) % 85).unwrap())
+    };
+    let mut lines = String::new();
+    for _ in 0..140_000 {
+        lines.extend((0..60).map(|_| letter()));
+        lines.push('\n');
+    }
+    let content = format!("BI /W 2000 /H 1500 /BPC 8 /CS /RGB /F [/A85 /Fl] ID\n{lines}~>\nEI\n");
+    assert_eq!(refused_for(page(&content, "", &[])), None);
+}
+
 /// 50 KB of a form that is nearly empty took minutes.
 #[test]
 fn reading_a_form_counts_each_time_it_is_drawn() {

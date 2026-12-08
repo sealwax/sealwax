@@ -26,6 +26,15 @@ pub(super) fn first_of_two<'b, 'a>(instruction: &Instruction<'b, 'a>) -> Option<
     instruction.operands().nth(before)
 }
 
+/// The font `instruction`, a `Tf`, sets: none without a name and a size, hayro then keeps the one
+/// it has.
+pub(super) fn font_name<'a>(instruction: &Instruction<'_, 'a>) -> Option<Name<'a>> {
+    match (first_of_two(instruction)?, instruction.operands().last()?) {
+        (Object::Name(name), Object::Number(_)) => Some(name.clone()),
+        _ => None,
+    }
+}
+
 /// The bytes the strings of a text-showing operator hold.
 pub(super) fn shown_bytes(instruction: &Instruction<'_, '_>) -> u64 {
     let mut shown: u64 = 0;

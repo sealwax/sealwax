@@ -5,6 +5,7 @@ use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 use hayro_syntax::page::Resources;
 
 use super::streams::side;
+use super::text::Text;
 use super::walker::reading;
 use super::work::as_u64;
 use super::{Walker, exceeded};
@@ -32,7 +33,7 @@ impl<'a> Walker<'a> {
         &mut self,
         xobject: &Stream<'a>,
         resources: &Resources<'a>,
-        font: Option<&Dict<'a>>,
+        text: &Text<'a>,
     ) -> Result<u64> {
         match xobject.dict().get::<Name<'a>>(b"Subtype").as_deref() {
             Some(b"Image") => {
@@ -51,7 +52,7 @@ impl<'a> Walker<'a> {
                 }
                 Ok(1)
             }
-            Some(b"Form") => self.form(xobject, resources, font),
+            Some(b"Form") => self.form(xobject, resources, text),
             _ => {
                 // Another reader may draw it.
                 self.record(xobject);
@@ -100,9 +101,10 @@ impl<'a> Walker<'a> {
             Object::Stream(mesh) => mesh.dict(),
             _ => return Ok(1),
         };
-        let read = self.streams_under(dict, &[b"ColorSpace", b"CS", b"Function"])?;
+        // hayro keeps what it makes of these.
+        self.streams_under(dict, &[b"ColorSpace", b"CS", b"Function"])?;
         let Object::Stream(mesh) = shading else {
-            return Ok(reading(read).saturating_add(1));
+            return Ok(1);
         };
         self.stream(mesh, self.limits.max_stream_bytes)?;
         let mut bytes = 0;
@@ -114,7 +116,8 @@ impl<'a> Walker<'a> {
                 return Err(exceeded("max_mesh_bytes"));
             }
         }
-        Ok(reading(read.saturating_add(bytes)).saturating_add(1))
+        // Its triangles are drawn each time.
+        Ok(reading(bytes).saturating_add(1))
     }
 
     pub(super) fn pattern(
@@ -123,7 +126,7 @@ impl<'a> Walker<'a> {
         resources: &Resources<'a>,
     ) -> Result<u64> {
         match pattern {
-            Object::Stream(tiling) => self.form(tiling, resources, None),
+            Object::Stream(tiling) => self.form(tiling, resources, &Text::default()),
             Object::Dict(shading_pattern) => match shading_pattern.get::<Object<'a>>(b"Shading") {
                 Some(shading) => self.shading(&shading),
                 None => Ok(0),
@@ -147,7 +150,7 @@ impl<'a> Walker<'a> {
         if let Some(mask) = state.get::<Dict<'a>>(b"SMask") {
             read = read.saturating_add(self.streams_under(&mask, &[b"TR"])?);
             if let Some(group) = mask.get::<Stream<'a>>(b"G") {
-                drawn = self.form(&group, resources, None)?;
+                drawn = self.form(&group, resources, &Text::default())?;
             }
         }
         Ok(reading(read).saturating_add(drawn))

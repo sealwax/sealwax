@@ -8,63 +8,128 @@ use hayro_syntax::page::Resources;
 
 use super::named::Known;
 use super::operands::shown_bytes;
+use super::walker::start_of;
 use super::{Walker, exceeded};
 use crate::error::Result;
 
-/// How many states may be saved one in another: hayro keeps 65,536, those it saves around each
-/// content included, and restores no font past them.
-const MAX_SAVED: usize = 60_000;
+/// How many states hayro keeps saved one in another, forms included: past them, a font is not
+/// restored.
+const MAX_SAVED: usize = 1 << 16;
+/// Past how many a page that uses a Type 3 font is refused: fewer, for those hayro saves itself
+/// around each content.
+const MAX_FOLLOWED: usize = 60_000;
+/// The states hayro saves around a form, at most.
+const SAVED_AROUND: usize = 4;
 
+/// The font text is shown with.
 #[derive(Clone, Default)]
-struct Text<'a> {
-    /// The font, when it is a Type 3 one.
+pub(super) struct Text<'a> {
+    /// It, when it is a Type 3 one.
     font: Option<Dict<'a>>,
     /// What a glyph costs past its own with the resources of the content, once known.
     glyph: Option<u64>,
+    /// Whether the content started with it.
+    inherited: bool,
+}
+
+impl Text<'_> {
+    /// Where the Type 3 font is.
+    pub(super) fn place(&self) -> Option<usize> {
+        self.font.as_ref().map(|font| start_of(font.data()))
+    }
 }
 
 /// The states of a content, and what it named.
 pub(super) struct States<'a> {
-    current: Text<'a>,
+    pub(super) current: Text<'a>,
     saved: Vec<Text<'a>>,
+    /// Those saved past [`MAX_SAVED`].
+    overflow: usize,
     pub(super) known: Known<'a>,
 }
 
 impl<'a> States<'a> {
-    /// Those of a content drawn while `font` is set.
-    pub(super) fn new(font: Option<&Dict<'a>>) -> Self {
+    /// Those of a content drawn while `text` is.
+    pub(super) fn new(text: &Text<'a>) -> Self {
         Self {
             current: Text {
-                font: font.cloned(),
+                font: text.font.clone(),
                 glyph: None,
+                inherited: true,
             },
             saved: Vec::new(),
+            overflow: 0,
             known: Known::new(),
-        }
-    }
-
-    /// The Type 3 font a form drawn now starts with.
-    pub(super) fn font(&self) -> Option<Dict<'a>> {
-        self.current.font.clone()
-    }
-
-    /// Whether the state could be saved.
-    pub(super) fn save(&mut self) -> bool {
-        let has_room = self.saved.len() < MAX_SAVED;
-        if has_room {
-            self.saved.push(self.current.clone());
-        }
-        has_room
-    }
-
-    pub(super) fn restore(&mut self) {
-        if let Some(saved) = self.saved.pop() {
-            self.current = saved;
         }
     }
 }
 
+/// What walking a content or a font found.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Walked {
+    pub(super) cost: u64,
+    /// The most states it saves one in another, with what it draws.
+    deepest: usize,
+    /// Whether it sets a Type 3 font, or draws what does.
+    type3: bool,
+    /// Whether it shows text in the font it starts with.
+    pub(super) inherits_font: bool,
+}
+
+/// What is known of the content being walked.
+#[derive(Default)]
+pub(super) struct Frame {
+    saved: usize,
+    found: Walked,
+}
+
 impl<'a> Walker<'a> {
+    /// What `walk` finds in a content or a font of its own.
+    pub(super) fn apart(&mut self, walk: impl FnOnce(&mut Self) -> Result<u64>) -> Result<Walked> {
+        let around = std::mem::take(&mut self.frame);
+        let cost = walk(self)?;
+        let walked = std::mem::replace(&mut self.frame, around).found;
+        Ok(Walked { cost, ..walked })
+    }
+
+    /// What `walk`, all a page draws, costs.
+    pub(super) fn whole(&mut self, walk: impl FnOnce(&mut Self) -> Result<u64>) -> Result<u64> {
+        let walked = self.apart(walk)?;
+        if walked.type3 && walked.deepest > MAX_FOLLOWED && self.drawn.is_none() {
+            return Err(exceeded("saved states"));
+        }
+        Ok(walked.cost)
+    }
+
+    /// The content being walked draws what was `walked`, while `text` is set.
+    pub(super) fn draws(&mut self, walked: &Walked, text: &Text<'_>) {
+        let deepest = self.frame.saved + walked.deepest + SAVED_AROUND;
+        let found = &mut self.frame.found;
+        found.deepest = found.deepest.max(deepest);
+        found.type3 |= walked.type3;
+        found.inherits_font |= walked.inherits_font && text.inherited;
+    }
+
+    pub(super) fn save(&mut self, states: &mut States<'a>) {
+        self.frame.saved += 1;
+        let found = &mut self.frame.found;
+        found.deepest = found.deepest.max(self.frame.saved);
+        if states.saved.len() < MAX_SAVED {
+            states.saved.push(states.current.clone());
+        } else {
+            states.overflow += 1;
+        }
+    }
+
+    pub(super) fn restore(&mut self, states: &mut States<'a>) {
+        self.frame.saved = self.frame.saved.saturating_sub(1);
+        if states.overflow > 0 {
+            states.overflow -= 1;
+        } else if let Some(saved) = states.saved.pop() {
+            states.current = saved;
+        }
+    }
+
     /// Set `font`, or one hayro does not find.
     pub(super) fn set_font(
         &mut self,
@@ -76,9 +141,12 @@ impl<'a> Walker<'a> {
             Some(font) => self.font(font, resources)?,
             None => 0,
         };
+        let font = font.filter(is_type3);
+        self.frame.found.type3 |= font.is_some();
         states.current = Text {
-            font: font.filter(is_type3),
+            font,
             glyph: Some(glyph),
+            inherited: false,
         };
         Ok(())
     }
@@ -95,12 +163,14 @@ impl<'a> Walker<'a> {
         if shown > self.limits.max_shown_bytes {
             return Err(exceeded("max_shown_bytes"));
         }
-        let glyph = match (states.current.glyph, states.font()) {
+        let text = &mut states.current;
+        self.frame.found.inherits_font |= text.inherited;
+        let glyph = match (text.glyph, &text.font) {
             (Some(glyph), _) => glyph,
-            (None, Some(font)) => self.font(&font, resources)?,
+            (None, Some(font)) => self.font(font, resources)?,
             (None, None) => 0,
         };
-        states.current.glyph = Some(glyph);
+        text.glyph = Some(glyph);
         Ok(shown.saturating_mul(glyph.saturating_add(1)))
     }
 }

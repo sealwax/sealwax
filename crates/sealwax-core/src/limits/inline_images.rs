@@ -19,8 +19,9 @@ use super::work::read_in_vain;
 use super::{Limits, exceeded};
 use crate::error::Result;
 
-/// The most the search may cost for one content, about a byte read for each: a third of a second.
-const MAX_COST: u64 = 1 << 26;
+/// The most the search may cost for one content, about a byte read for each: three seconds, when
+/// made for that. A photo of six million pixels written in hexadecimal or ASCII85 takes less.
+const MAX_COST: u64 = 1 << 29;
 /// What is spent between two looks at the clock.
 const CLOCK_EVERY: u64 = 1 << 20;
 /// How deep the search may nest.

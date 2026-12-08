@@ -3,29 +3,27 @@
 use std::collections::{HashMap, HashSet};
 
 use hayro_syntax::content::{Instruction, UntypedIter};
-use hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier, Stream};
+use hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier};
 use hayro_syntax::page::{Page, Resources};
 
 use super::drawn::Unread;
 use super::fonts::state_font;
 use super::named::Kind;
-use super::operands::{any_name, first_of_two, last_name};
-use super::text::States;
+use super::operands::{any_name, first_of_two, font_name, last_name};
+use super::text::{Frame, States, Text, Walked};
 use super::work::as_u64;
 use super::{Limits, Peaks, end_in, exceeded, inline_images};
 use crate::error::Result;
 
 /// How many operators pass between two looks at the clock.
 const TICKS_PER_CLOCK: u32 = 4096;
-/// How deep forms, tiling patterns and glyph procedures may draw one another: reading them nests
-/// as deep, and the stack it takes is not bounded otherwise.
-const MAX_NESTED: usize = 100;
 /// The most looking for the images written in all contents may cost when only
-/// [`Walker::recording`]: a few seconds.
+/// [`Walker::recording`]: a few seconds, and one more for each page.
 const MAX_SEARCHED: u64 = 1 << 30;
+const MAX_SEARCHED_PER_PAGE: u64 = 1 << 28;
 
 /// Where a form or a font is, with the resources it inherits where it is drawn, and the Type 3 font
-/// set there.
+/// set there when it shows text in it.
 pub(super) type CostKey = (usize, Option<[usize; 7]>, Option<usize>);
 
 /// Where `data`, a part of the document, is: what tells an object written in another one apart,
@@ -51,12 +49,16 @@ pub(super) fn resource_key(resources: &Resources<'_>) -> [usize; 7] {
 pub(crate) struct Walker<'a> {
     pub(super) limits: Limits,
     /// What drawing each form, tiling pattern or appearance costs, once known.
-    costs: HashMap<CostKey, u64>,
+    pub(super) costs: HashMap<CostKey, Walked>,
+    /// What reading the resources of each costs, for those that have their own.
+    pub(super) own_resources: HashMap<usize, Option<u64>>,
+    /// What drawing one of several appearances costs, by where they are.
+    pub(super) choices: HashMap<(usize, [usize; 7]), Walked>,
     /// Those being walked: one drawn again before its walk is done draws itself.
-    open: HashSet<ObjectIdentifier>,
+    pub(super) open: HashSet<ObjectIdentifier>,
     /// What drawing one glyph of each font checked costs: its glyph procedures' for a Type 3
     /// font, none for another.
-    pub(super) fonts: HashMap<CostKey, u64>,
+    pub(super) fonts: HashMap<CostKey, Walked>,
     /// The bytes each stream decoded to, once counted: what a stream decodes to depends on it
     /// alone, so a document keeps these from one page to the next (a font program used on
     /// every page is decoded once).
@@ -67,8 +69,9 @@ pub(crate) struct Walker<'a> {
     /// The bytes read to check the streams an array (`true`) or a dictionary leads to, by where it
     /// is ([`Walker::streams_in`]).
     pub(super) led: HashMap<(bool, usize), u64>,
-    /// What looking for the images written in the contents cost.
-    searched: u64,
+    /// What looking for the images written in the contents may still cost.
+    searchable: u64,
+    pub(super) frame: Frame,
     ticks: u32,
     pub(crate) peaks: Peaks,
     _pages: std::marker::PhantomData<Page<'a>>,
@@ -79,13 +82,16 @@ impl<'a> Walker<'a> {
         Self {
             limits,
             costs: HashMap::new(),
+            own_resources: HashMap::new(),
+            choices: HashMap::new(),
             open: HashSet::new(),
             fonts: HashMap::new(),
             streams: HashMap::new(),
             drawn: None,
             unread: Unread::default(),
             led: HashMap::new(),
-            searched: 0,
+            searchable: MAX_SEARCHED,
+            frame: Frame::default(),
             ticks: 0,
             peaks: Peaks::default(),
             _pages: std::marker::PhantomData,
@@ -94,6 +100,13 @@ impl<'a> Walker<'a> {
 
     /// What drawing `page` costs, its annotations' appearances included.
     pub(crate) fn page(&mut self, page: &Page<'a>) -> Result<u64> {
+        self.searchable = self.searchable.saturating_add(MAX_SEARCHED_PER_PAGE);
+        let cost = self.whole(|walker| walker.page_and_annotations(page))?;
+        self.peaks.page_cost = self.peaks.page_cost.max(cost);
+        Ok(cost)
+    }
+
+    fn page_and_annotations(&mut self, page: &Page<'a>) -> Result<u64> {
         let bound = self.limits.max_stream_bytes;
         match page.raw().get::<Object<'a>>(b"Contents") {
             Some(Object::Stream(contents)) => self.stream(&contents, bound)?,
@@ -104,7 +117,10 @@ impl<'a> Walker<'a> {
             Some(data) => {
                 let bytes = u64::try_from(data.len()).unwrap_or(u64::MAX);
                 self.peaks.stream_bytes = self.peaks.stream_bytes.max(bytes);
-                self.content(data, page.resources(), None)?
+                let drawn =
+                    self.apart(|walker| walker.content(data, page.resources(), &Text::default()))?;
+                self.draws(&drawn, &Text::default());
+                drawn.cost
             }
             None => 0,
         };
@@ -120,6 +136,7 @@ impl<'a> Walker<'a> {
                 let read = self.read(annotation.data().len())?;
                 let drawn = match annotation.get::<Object<'a>>(b"AP") {
                     Some(Object::Dict(appearances)) => {
+                        self.read(appearances.data().len())?;
                         self.appearances(&appearances, b"N", page.resources())?
                     }
                     _ => 0,
@@ -129,7 +146,6 @@ impl<'a> Walker<'a> {
             }
         }
         self.record_pending()?;
-        self.peaks.page_cost = self.peaks.page_cost.max(cost);
         Ok(cost)
     }
 
@@ -147,7 +163,7 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
-    fn add(&self, cost: u64, more: u64) -> Result<u64> {
+    pub(super) fn add(&self, cost: u64, more: u64) -> Result<u64> {
         let total = cost.saturating_add(more);
         if total > self.limits.max_page_cost {
             return Err(exceeded("max_page_cost"));
@@ -155,45 +171,22 @@ impl<'a> Walker<'a> {
         Ok(total)
     }
 
-    /// Appearance `kind` (`/N`, the normal one): a stream, or one stream per state, of which one
-    /// is drawn. One without resources has those of its page, `resources`.
-    pub(super) fn appearances(
-        &mut self,
-        appearances: &Dict<'a>,
-        kind: &[u8],
-        resources: &Resources<'a>,
-    ) -> Result<u64> {
-        match appearances.get::<Object<'a>>(kind) {
-            Some(Object::Stream(stream)) => self.form(&stream, resources, None),
-            Some(Object::Dict(states)) => {
-                let mut most = 0;
-                for key in states.keys() {
-                    if let Some(stream) = states.get::<Stream<'a>>(key.as_ref()) {
-                        most = most.max(self.form(&stream, resources, None)?);
-                    }
-                }
-                Ok(most)
-            }
-            _ => Ok(0),
-        }
-    }
-
     /// What drawing `data` with `resources` costs, within the limits.
     pub(crate) fn content_of(&mut self, data: &[u8], resources: &Resources<'a>) -> Result<u64> {
-        self.content(data, resources, None)
+        self.whole(|walker| walker.content(data, resources, &Text::default()))
     }
 
-    /// As [`Walker::content_of`], while the Type 3 font `font` is set.
-    fn content(
+    /// As [`Walker::content_of`], drawn while `text` is set.
+    pub(super) fn content(
         &mut self,
         data: &[u8],
         resources: &Resources<'a>,
-        font: Option<&Dict<'a>>,
+        text: &Text<'a>,
     ) -> Result<u64> {
         let searched = self.images_in(data)?;
         let mut cost = self.add(0, reading(as_u64(data.len()).saturating_add(searched)))?;
         let mut operators: u64 = 0;
-        let mut states = States::new(font);
+        let mut states = States::new(text);
         let mut iter = UntypedIter::new(data);
         let mut read = 0;
         while let Some(instruction) = iter.next() {
@@ -215,9 +208,9 @@ impl<'a> Walker<'a> {
     /// it for all the contents of a document whose pages are only recorded.
     fn images_in(&mut self, data: &[u8]) -> Result<u64> {
         let cost = inline_images::check(data, &self.limits)?;
-        self.searched = self.searched.saturating_add(cost);
-        if self.drawn.is_some() && self.searched > MAX_SEARCHED {
-            return Err(exceeded("inline images"));
+        if self.drawn.is_some() {
+            let left = self.searchable.checked_sub(cost);
+            self.searchable = left.ok_or(exceeded("inline images"))?;
         }
         Ok(cost)
     }
@@ -232,13 +225,11 @@ impl<'a> Walker<'a> {
         let (kind, name) = match &**instruction.operator {
             b"Tj" | b"'" | b"\"" | b"TJ" => return self.shown(instruction, resources, states),
             b"q" => {
-                if !states.save() && self.drawn.is_none() {
-                    return Err(exceeded("saved states"));
-                }
+                self.save(states);
                 return Ok(0);
             }
             b"Q" => {
-                states.restore();
+                self.restore(states);
                 return Ok(0);
             }
             b"d" => {
@@ -248,9 +239,9 @@ impl<'a> Walker<'a> {
                 return Ok(0);
             }
             b"BI" => return self.written_images(instruction, resources),
-            b"Tf" => match first_of_two(instruction) {
-                Some(Object::Name(name)) => (Kind::Font, Some(name.clone())),
-                _ => (Kind::Font, None),
+            b"Tf" => match font_name(instruction) {
+                Some(name) => (Kind::Font, Some(name)),
+                None => return Ok(0),
             },
             b"Do" => (Kind::XObject, last_name(instruction)),
             b"sh" => (Kind::Shading, last_name(instruction)),
@@ -280,7 +271,7 @@ impl<'a> Walker<'a> {
                 0
             }
             (Kind::XObject, Some(Object::Stream(xobject))) => {
-                self.xobject(&xobject, resources, states.font().as_ref())?
+                self.xobject(&xobject, resources, &states.current)?
             }
             (Kind::Shading, Some(shading)) => self.shading(&shading)?,
             (Kind::Pattern, Some(pattern)) => self.pattern(&pattern, resources)?,
@@ -297,72 +288,6 @@ impl<'a> Walker<'a> {
             }
             _ => 0,
         })
-    }
-
-    /// A form, a tiling pattern or an appearance: content drawn with its own resources, or with
-    /// `inherited`, those of what draws it, when it has none; for a form, while the Type 3 font
-    /// `font` is set.
-    pub(super) fn form(
-        &mut self,
-        stream: &Stream<'a>,
-        inherited: &Resources<'a>,
-        font: Option<&Dict<'a>>,
-    ) -> Result<u64> {
-        self.record(stream);
-        let own = stream.dict().get::<Dict<'a>>(b"Resources");
-        let key = (
-            start_of(stream.dict().data()),
-            own.is_none().then(|| resource_key(inherited)),
-            font.map(|font| start_of(font.data())),
-        );
-        if let Some(cost) = self.costs.get(&key).copied() {
-            self.record_needs(&key, inherited)?;
-            return Ok(cost);
-        }
-        if self.open.len() >= MAX_NESTED {
-            return Err(exceeded("forms in forms"));
-        }
-        let id = stream.dict().obj_id();
-        if let Some(id) = id
-            && !self.open.insert(id)
-        {
-            // It is recorded already, and nothing is drawn from what is recorded.
-            return match self.drawn {
-                Some(_) => Ok(0),
-                None => Err(exceeded("forms drawing themselves")),
-            };
-        }
-        self.start_needs();
-        let own = own.map(Resources::new);
-        let cost = self.form_content(stream, own.as_ref().unwrap_or(inherited), font)?;
-        if let Some(id) = id {
-            self.open.remove(&id);
-        }
-        self.costs.insert(key, cost);
-        self.end_needs(key);
-        self.record_needs(&key, inherited)?;
-        Ok(cost)
-    }
-
-    fn form_content(
-        &mut self,
-        stream: &Stream<'a>,
-        resources: &Resources<'a>,
-        font: Option<&Dict<'a>>,
-    ) -> Result<u64> {
-        if let Some(group) = stream.dict().get::<Dict<'a>>(b"Group") {
-            self.streams_under(&group, &[b"CS"])?;
-        }
-        self.stream(stream, self.limits.max_stream_bytes)?;
-        // What does not decode, the interpreter does not draw either.
-        let cost = if let Ok(data) = stream.decoded_data() {
-            self.peaks.stream_bytes = self.peaks.stream_bytes.max(as_u64(data.len()));
-            self.content(&data, resources, font)?
-        } else {
-            self.record_all(resources)?;
-            0
-        };
-        self.add(cost, reading(as_u64(stream.raw_data().len())))
     }
 }
 
