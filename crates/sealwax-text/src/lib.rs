@@ -14,6 +14,7 @@
 //! The census retains counts and font names.
 
 mod actual;
+mod area;
 mod breaks;
 mod cache;
 mod coded;

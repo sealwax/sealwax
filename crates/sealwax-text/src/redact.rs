@@ -43,6 +43,7 @@ use hayro_interpret::{
 };
 use sealwax_core::{Dict, Document, Limits, Name, ObjId, Object, Rect, Stream};
 
+use crate::area::{covered, has_surface, line_reach, meets};
 use crate::coded::CodedImage;
 use crate::images::stream_of;
 use crate::scan::{Op, Operand, dict_entries, object_end, operands, operator, operators};
@@ -657,20 +658,17 @@ impl<'a> Walker<'a, '_> {
                         && (tiled || self.options.paths != PathRedaction::Keep)
                         && let Some(bounds) = bounds
                     {
-                        // Half the line's width in user space; a line of no width is drawn a
-                        // device pixel wide.
-                        let half = if stroked {
-                            (state.line_width * state.ctm.determinant().abs().sqrt() / 2.0).max(0.5)
+                        let reach = if stroked {
+                            line_reach(state.line_width, state.ctm)
                         } else {
-                            0.0
+                            Vec2::ZERO
                         };
-                        let painted = bounds.inflate(half, half);
+                        let painted = bounds.inflate(reach.x, reach.y);
                         let taken = self.areas.iter().any(|area| {
                             if !tiled && self.options.paths == PathRedaction::Covered {
                                 area.contains_rect(painted)
                             } else {
-                                let overlap = area.intersect(painted);
-                                overlap.width() > 0.0 && overlap.height() > 0.0
+                                meets(painted, *area)
                             }
                         });
                         if taken {
@@ -999,7 +997,8 @@ impl<'a> Walker<'a, '_> {
         if self.options.images == ImageRedaction::Keep || !covered(&corners, self.areas) {
             return;
         }
-        let grabbed = if self.options.images == ImageRedaction::Pixels {
+        // Without a surface, the pixels under an area cannot be told from the others.
+        let grabbed = if self.options.images == ImageRedaction::Pixels && has_surface(state.ctm) {
             self.grab(drawing, resources).filter(|image| {
                 let pixels = u64::from(image.width) * u64::from(image.height);
                 let within = pixels <= self.budget;
@@ -1347,46 +1346,6 @@ fn ink(font: &Font<'_>, code: CharCode) -> Option<KurboRect> {
         }
         _ => None,
     }
-}
-
-/// Whether the parallelogram of `points` (origin, along the baseline, up, both) overlaps an area
-/// by any surface: no axis of either separates them (the separating axis theorem), a touch along
-/// an edge not counting.
-fn covered(points: &[Point; 4], areas: &[KurboRect]) -> bool {
-    if !points.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
-        return false;
-    }
-    let along = points[1] - points[0];
-    let up = points[2] - points[0];
-    let corners = [points[0], points[1], points[3], points[2]];
-    areas.iter().any(|area| {
-        let rect = [
-            Point::new(area.x0, area.y0),
-            Point::new(area.x1, area.y0),
-            Point::new(area.x1, area.y1),
-            Point::new(area.x0, area.y1),
-        ];
-        let axes = [
-            Vec2::new(1.0, 0.0),
-            Vec2::new(0.0, 1.0),
-            Vec2::new(-along.y, along.x),
-            Vec2::new(-up.y, up.x),
-        ];
-        axes.iter().all(|axis| {
-            if axis.hypot2() == 0.0 {
-                return true;
-            }
-            let project = |points: &[Point; 4]| {
-                points.iter().fold((f64::MAX, f64::MIN), |(low, high), p| {
-                    let t = p.to_vec2().dot(*axis);
-                    (low.min(t), high.max(t))
-                })
-            };
-            let (a0, a1) = project(&corners);
-            let (b0, b1) = project(&rect);
-            a1.min(b1) - a0.max(b0) > 1e-9 * axis.hypot()
-        })
-    })
 }
 
 /// A number as content streams write it.

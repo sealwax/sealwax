@@ -1204,3 +1204,65 @@ fn a_rebuilt_copy_leaves_behind_what_only_shared_resources_name() {
         "inside form private"
     );
 }
+
+/// Text a matrix flattens is drawn as a line, or not at all, and readers still extract it.
+#[test]
+fn text_without_a_surface_is_redacted_too() {
+    let fonts = ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned()];
+    let area = [Rect::from_corners(290.0, 390.0, 400.0, 440.0)];
+    for (shown, places) in [
+        ("12", "1 0 0 0 {x} 400 Tm"),
+        ("12", "0 0 0 1 {x} 400 Tm"),
+        ("12", "1 1 1 1 {x} 400 Tm"),
+        ("12", "0 0 0 0 {x} 400 Tm"),
+        ("0", "1 0 0 1 {x} 400 Tm"),
+        ("12", "1 0 0 1 {x} 400 Tm 0 Tz"),
+    ] {
+        let at = |x: &str, text: &str| {
+            let place = places.replace("{x}", x);
+            format!("BT /F1 {shown} Tf {place} ({text}) Tj ET ")
+        };
+        let content = at("300", "SECRET") + &at("100", "KEPT");
+        let mut doc = page(&content, "/Font << /F1 5 0 R >>", &fonts);
+        let done = redact(&mut doc, 0, &area, &RedactOptions::default()).unwrap();
+        assert_eq!(done.glyphs, 6, "{content}");
+        let after = decoded_content(&doc);
+        assert!(!after.contains("SECRET"), "{after}");
+        assert!(after.contains("KEPT"), "{after}");
+    }
+}
+
+/// The pixels of an image drawn as a line cannot be told apart: it goes whole.
+#[test]
+fn an_image_without_a_surface_is_taken_out_whole() {
+    let area = [Rect::from_corners(290.0, 390.0, 350.0, 440.0)];
+    for matrix in ["100 0 0 0 300 400", "0 0 0 100 300 400", "0 0 0 0 300 400"] {
+        let content = format!("q {matrix} cm /I Do Q q 10 0 0 10 0 0 cm /J Do Q");
+        let resources = "/XObject << /I 5 0 R /J 7 0 R >>";
+        let mut doc = page(&content, resources, &picture_objects());
+        let done = redact(&mut doc, 0, &area, &RedactOptions::default()).unwrap();
+        assert_eq!((done.images, done.images_removed), (0, 1), "{matrix}");
+        let left: Vec<String> = images(&doc).into_iter().map(|image| image.0).collect();
+        assert_eq!(left, ["J"], "{matrix}");
+    }
+}
+
+#[test]
+fn a_path_goes_wherever_its_line_or_its_flat_fill_is_painted() {
+    let area = [Rect::from_corners(290.0, 390.0, 350.0, 440.0)];
+    for (content, taken) in [
+        // Filled without a surface: readers paint a thin line.
+        ("300 400 m 340 400 l f", 1),
+        ("300 400 0 20 re f", 1),
+        ("100 400 m 140 400 l f", 0),
+        // A line 100 wide across, a hundredth of that along.
+        ("q 100 0 0 1 0 0 cm 1 w 2.6 380 m 2.6 450 l S Q", 1),
+        ("q 100 0 0 1 0 0 cm 1 w 2.2 380 m 2.2 450 l S Q", 0),
+        // As wide, its width along the line.
+        ("q 1 0 0 100 0 0 cm 1 w 260 4.1 m 260 4.2 l S Q", 0),
+    ] {
+        let mut doc = page(content, "", &[]);
+        let done = redact(&mut doc, 0, &area, &RedactOptions::default()).unwrap();
+        assert_eq!(done.paths, taken, "{content}");
+    }
+}
