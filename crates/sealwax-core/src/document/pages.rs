@@ -10,6 +10,7 @@ use hayro_syntax::page::{Page, Rotation as HayroRotation};
 use hayro_syntax::xref::XRef;
 
 use crate::document::Document;
+use crate::document::direct::parent_of;
 use crate::error::{Error, Result};
 use crate::geometry::{PageGeometry, Rect, Rotation};
 use crate::object::{Converter, ObjId, Object, StreamData};
@@ -81,7 +82,7 @@ pub(crate) fn page_boxes(
     // hands down.
     let mut unknown = Vec::new();
     let mut handed: Boxes = (None, None);
-    let mut parent = page.get_raw::<Dict<'_>>(b"Parent");
+    let mut parent = parent_of(page);
     for _ in 1..MAX_TREE_DEPTH {
         let Some(node) = parent_node(parent, xref, |id| inherited.get(&id).copied(), &mut handed)
         else {
@@ -151,7 +152,7 @@ impl Document {
                 }
                 let mut unknown = Vec::new();
                 let mut handed = None;
-                let mut parent = raw.get_raw::<Dict<'_>>(b"Parent");
+                let mut parent = parent_of(raw);
                 for _ in 0..MAX_TREE_DEPTH {
                     let Some(node) = parent_node(
                         parent,

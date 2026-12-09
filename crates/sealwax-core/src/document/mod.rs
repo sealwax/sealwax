@@ -1,4 +1,5 @@
 mod checks;
+mod direct;
 mod objects;
 mod pages;
 
@@ -17,6 +18,8 @@ use crate::limits::{Limits, check_opening};
 use crate::object::{ObjId, Object, StreamData};
 use crate::save::{self, SaveOptions};
 use crate::trailer::BaseTrailer;
+
+use self::direct::Direct;
 
 pub(crate) use pages::{page_boxes, page_geometry};
 
@@ -102,6 +105,7 @@ pub struct Document {
     overlay: BTreeMap<ObjId, Object>,
     /// Each page object, and its index in hayro's page tree.
     page_index: HashMap<ObjId, usize>,
+    direct: Direct,
     /// The catalog as the pages were found from it, read when the document opened.
     catalog: Option<Object>,
     /// Pages added after those of the input ([`Document::append_pages`]), with their geometry.
@@ -172,6 +176,7 @@ impl Document {
             trailer,
             overlay: BTreeMap::new(),
             page_index: HashMap::new(),
+            direct: Direct::new(),
             catalog: None,
             appended: Vec::new(),
             rotations: HashMap::new(),
@@ -186,11 +191,11 @@ impl Document {
             limits: options.limits,
             pdf: Arc::new(pdf),
         };
-        // The first page to claim an object number keeps it.
+        document.number_direct_pages()?;
         let mut page_index = HashMap::new();
         for (index, id) in document.page_ids().into_iter().enumerate() {
             if let Some(id) = id {
-                page_index.entry(id).or_insert(index);
+                page_index.insert(id, index);
             }
         }
         document.page_index = page_index;
@@ -285,12 +290,10 @@ impl Document {
         self.pdf
             .pages()
             .iter()
-            .map(|page| {
-                let id = page.raw().obj_id()?;
-                Some(ObjId {
-                    number: id.obj_number,
-                    generation: u16::try_from(id.gen_number).ok()?,
-                })
+            .enumerate()
+            .map(|(index, page)| match self.direct.get(&index) {
+                Some((own, _)) => Some(*own),
+                None => ObjId::from_hayro(page.raw().obj_id()?.into()),
             })
             .chain(self.appended.iter().map(|(id, _)| Some(*id)))
             .collect()

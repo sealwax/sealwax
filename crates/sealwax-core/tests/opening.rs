@@ -64,9 +64,9 @@ fn many_pages_and_those_of_a_damaged_document_are_read() {
     assert_eq!(opened(&damaged, &OpenOptions::default()), Ok(1));
 }
 
-/// A document with an object of 4 MB in an object stream, encrypted with `cipher`.
+/// A document with an object of 1 MB in an object stream, encrypted with `cipher`.
 fn encrypted(cipher: Cipher, user: &str) -> Vec<u8> {
-    let long = format!("[{}]", "0 ".repeat(2 << 20));
+    let long = format!("[{}]", "0 ".repeat(1 << 19));
     let objects = [
         (1, "<< /Type /Catalog /Pages 2 0 R /Long 4 0 R >>"),
         (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
@@ -84,7 +84,7 @@ fn encrypted(cipher: Cipher, user: &str) -> Vec<u8> {
     let saved = plain
         .save(&SaveOptions::default().encrypt(encrypt))
         .unwrap();
-    assert!(saved.len() < 1 << 20, "in an object stream");
+    assert!(saved.len() < 1 << 18, "in an object stream");
     saved
 }
 
@@ -100,7 +100,7 @@ fn damaged(data: &[u8]) -> Vec<u8> {
 #[test]
 fn the_object_streams_of_an_encrypted_document_are_bounded() {
     let mut small = Limits::default();
-    small.max_stream_bytes = 1 << 20;
+    small.max_stream_bytes = 1 << 18;
     for cipher in [Cipher::Rc4, Cipher::Aes128, Cipher::Aes256] {
         for user in ["", "user"] {
             let whole = encrypted(cipher, user);

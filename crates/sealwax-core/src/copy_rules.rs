@@ -191,10 +191,13 @@ impl Roles {
     /// its resources from.
     pub(crate) fn holders(&mut self, doc: &Document, id: ObjId, page: &Dict) -> Result<Vec<ObjId>> {
         let mut holders = vec![id];
+        // Where a page is written in the page tree, what is written in it is there too.
+        let within = doc.holder_of_page(id);
         if page.contains_key(b"Resources") {
+            holders.extend(within);
             return Ok(holders);
         }
-        let mut parent = page.get(b"Parent").and_then(Object::as_ref_id);
+        let mut parent = page.get(b"Parent").and_then(Object::as_ref_id).or(within);
         while let Some(node) = parent
             && holders.len() < MAX_TREE_DEPTH
             && !holders.contains(&node)

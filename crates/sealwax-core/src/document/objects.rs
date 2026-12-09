@@ -118,6 +118,7 @@ impl Document {
             trailer: self.trailer.clone(),
             overlay: self.overlay.clone(),
             page_index: self.page_index.clone(),
+            direct: self.direct.clone(),
             catalog: self.catalog.clone(),
             appended: self.appended.clone(),
             rotations: self.rotations.clone(),
