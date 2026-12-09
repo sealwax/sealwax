@@ -112,7 +112,8 @@ impl Document {
     ///
     /// # Errors
     /// As [`Document::measure_pages`]; as [`Document::reopened_keeping_numbers`] for a modified
-    /// document, read again.
+    /// document, read again; [`Error::Unsupported`] when a content cannot be decoded, and its
+    /// resources name what no other draws.
     pub(crate) fn drawn(&self) -> Result<Drawn> {
         let reread;
         let reader = if self.is_modified() {
@@ -126,7 +127,7 @@ impl Document {
             walker.page(page)?;
             self.limits.check_time()?;
         }
-        Ok(walker.into_drawn())
+        walker.into_drawn()
     }
 
     /// Exclude time spent in a caller-supplied external service from the document deadline.

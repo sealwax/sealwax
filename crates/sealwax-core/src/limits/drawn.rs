@@ -14,7 +14,7 @@ use super::named::{Kind, written};
 use super::text::Text;
 use super::walker::{CostKey, resource_key, start_of};
 use super::{Limits, Walker};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::object::ObjId;
 
 /// What the pages draw, and what their contents name.
@@ -24,12 +24,18 @@ pub(crate) struct Drawn {
     streams: HashSet<ObjId>,
     /// The names used, with the entry of the resources that holds each (`/CharProcs` for the
     /// glyphs of a Type 3 font) and the object it is written in.
-    names: HashSet<(ObjId, &'static [u8], Vec<u8>)>,
+    names: HashSet<Named>,
     /// The entries used whole.
     whole: HashSet<(ObjId, &'static [u8])>,
     /// Whether a name was used in what has no number, or a glyph of a font not known.
     unsure: Unsure,
+    /// What the resources of contents that cannot be decoded name: the resources, as in `names`,
+    /// and the object each name leads to.
+    doubtful: HashMap<Named, Option<ObjId>>,
 }
+
+/// A name of resources: the object these are written in, their entry that has it, and the name.
+type Named = (ObjId, &'static [u8], Vec<u8>);
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Unsure {
@@ -57,6 +63,24 @@ impl Drawn {
             }
             None => self.unsure.names = true,
         }
+    }
+
+    /// Take what contents that cannot be decoded name as used, when others draw it too.
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`] when none does: whether it is drawn is not known.
+    fn settle(mut self) -> Result<Self> {
+        for ((holder, entry, name), object) in std::mem::take(&mut self.doubtful) {
+            let is_drawn = object.is_some_and(|id| self.has(id));
+            if !is_drawn && !self.uses(holder, entry, &name) {
+                return Err(Error::Unsupported {
+                    what: "a redacted copy of a document with a content that cannot be decoded: \
+                           what it draws is not known",
+                });
+            }
+            self.names.insert((holder, entry, name));
+        }
+        Ok(self)
     }
 
     pub(super) fn insert_glyph(&mut self, procedures: &Dict<'_>, name: &[u8]) {
@@ -97,8 +121,12 @@ impl<'a> Walker<'a> {
     }
 
     /// What the pages walked draw.
-    pub(crate) fn into_drawn(self) -> Drawn {
-        self.drawn.unwrap_or_default()
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`] when it is not known: a content cannot be decoded, and its resources
+    /// name what no other draws.
+    pub(crate) fn into_drawn(self) -> Result<Drawn> {
+        self.drawn.unwrap_or_default().settle()
     }
 
     pub(super) fn record(&mut self, stream: &Stream<'_>) {
@@ -149,14 +177,26 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
-    /// Record all that `resources` names: those of a content that cannot be decoded.
-    pub(super) fn record_all(&mut self, resources: &Resources<'a>) -> Result<()> {
+    /// Record all that `resources` names as doubtful: those of a content that cannot be decoded.
+    pub(super) fn record_doubt(&mut self, resources: &Resources<'a>) -> Result<()> {
         if self.drawn.is_none() || !self.unread.whole.insert(resource_key(resources)) {
             return Ok(());
         }
         for kind in DRAWN {
-            for name in kind.of(resources).keys() {
-                self.record_name(kind, &name, resources)?;
+            let named = kind.of(resources);
+            for name in named.keys() {
+                self.tick()?;
+                let Some(drawn) = &mut self.drawn else {
+                    return Ok(());
+                };
+                let object = named.get_ref(&*name).and_then(|id| number(id.into()));
+                match named.obj_id().and_then(number) {
+                    Some(holder) => {
+                        let name = (holder, kind.entry(), name.to_vec());
+                        drawn.doubtful.insert(name, object);
+                    }
+                    None => drawn.unsure.names = true,
+                }
             }
         }
         Ok(())
@@ -212,7 +252,8 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
-    /// Record all that the resources of `page` name when a part of its content cannot be decoded.
+    /// Record what the resources of `page` name as doubtful when a part of its content cannot be
+    /// decoded.
     pub(super) fn record_unreadable(&mut self, page: &Page<'a>) -> Result<()> {
         if self.drawn.is_none() {
             return Ok(());
@@ -225,7 +266,7 @@ impl<'a> Walker<'a> {
             _ => false,
         };
         if unreadable {
-            self.record_all(page.resources())?;
+            self.record_doubt(page.resources())?;
         }
         Ok(())
     }
@@ -322,7 +363,7 @@ pub(super) struct Unread<'a> {
     pending: Vec<(Kind, Object<'a>, Resources<'a>)>,
     /// What was kept once, with the resources it inherits, by where each is.
     known: HashSet<(Kind, usize, [usize; 7])>,
-    /// The resources kept whole.
+    /// The resources of contents that cannot be decoded.
     whole: HashSet<[usize; 7]>,
     /// The forms and fonts walked so far.
     walks: u64,

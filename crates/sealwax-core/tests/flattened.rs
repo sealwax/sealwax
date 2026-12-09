@@ -331,8 +331,8 @@ fn a_redacted_copy_keeps_the_streams_the_pages_draw_and_no_other() {
     assert!(!contains(&bytes, "GONE-"));
 }
 
-/// The copy of a page with `content` and `resources`, object 5 and on being `more`, in the clear.
-fn rebuilt(content: &str, resources: &str, more: &[String]) -> Vec<u8> {
+/// A document of a page with `content` and `resources`, object 5 and on being `more`.
+fn document(content: &str, resources: &str, more: &[String]) -> Document {
     let page = format!(
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R \
          /Resources << {resources} >> >>"
@@ -345,11 +345,13 @@ fn rebuilt(content: &str, resources: &str, more: &[String]) -> Vec<u8> {
         (4, content.as_str()),
     ];
     objects.extend((5..).zip(more.iter().map(String::as_str)));
-    saved(
-        &open(common::pdf(&objects, false))
-            .rebuilt_for_redaction()
-            .unwrap(),
-    )
+    open(common::pdf(&objects, false))
+}
+
+/// The copy of such a document, in the clear.
+fn rebuilt(content: &str, resources: &str, more: &[String]) -> Vec<u8> {
+    let doc = document(content, resources, more);
+    saved(&doc.rebuilt_for_redaction().unwrap())
 }
 
 /// The fonts are written in the resources: both have the number of the page. What follows 33
@@ -640,47 +642,63 @@ fn a_redacted_copy_keeps_resources_named_as_private_data() {
     }
 }
 
-/// Contents that cannot be decoded and name one another draw at most once each, not one in
-/// another: the copy of a damaged document with many forms was refused.
+/// What a content that cannot be decoded draws is not known: what it alone may draw may be what was
+/// redacted, and no copy is made.
 #[test]
-fn a_redacted_copy_is_made_of_many_unreadable_forms() {
-    let form = stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Filter /JPXDecode",
-        "KEPT",
-    );
-    let forms = vec![form; 300];
-    let named: String = (5..305).map(|n| format!("/X{n} {n} 0 R ")).collect();
-    let bytes = rebuilt("/X5 Do", &format!("/XObject << {named} >>"), &forms);
-    let kept = bytes.windows(4).filter(|window| window == b"KEPT").count();
-    assert_eq!(kept, 300);
-}
-
-/// What a content that cannot be decoded draws is not known: all its resources name stays.
-#[test]
-fn a_redacted_copy_keeps_what_unreadable_content_may_draw() {
-    let image = stream(
-        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
-         /BitsPerComponent 8",
-        "KEPT-IMAGE",
-    );
-    let doc = open(common::pdf(
-        &[
-            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
-            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
-            (
-                3,
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
-                 /Resources << /XObject << /Im 5 0 R >> >> >>",
-            ),
-            (4, &stream("/Filter /JPXDecode", "not an image")),
-            (5, &image),
-        ],
-        false,
-    ));
-    assert!(contains(
-        &saved(&doc.rebuilt_for_redaction().unwrap()),
-        "KEPT-IMAGE"
-    ));
+fn a_redacted_copy_is_not_made_of_what_only_unreadable_content_may_draw() {
+    let unreadable = |resources: &str| {
+        let dict = format!("{FORM} /Filter /JPXDecode {resources}");
+        stream(&dict, "not an image")
+    };
+    let copy = |content: &str, resources: &str, form: String| {
+        let more = [form, stream(FORM, "n% DRAWN"), stream(FORM, "n% SECRET")];
+        let doc = document(content, resources, &more);
+        doc.rebuilt_for_redaction().map(|copy| saved(&copy))
+    };
+    for (content, resources, form) in [
+        ("/U Do", "/XObject << /U 5 0 R /S 7 0 R >>", unreadable("")),
+        (
+            "/U Do",
+            "/XObject << /U 5 0 R >>",
+            unreadable("/Resources << /XObject << /S 7 0 R >> >>"),
+        ),
+        (
+            "/U Do",
+            "/XObject << /U 5 0 R >>",
+            unreadable("/Resources << /Properties << /P << /ActualText (SECRET) >> >> >>"),
+        ),
+    ] {
+        let refused = copy(content, resources, form);
+        assert!(
+            matches!(refused, Err(Error::Unsupported { .. })),
+            "{resources}"
+        );
+    }
+    // Nothing is in doubt when the form names nothing, or what others draw.
+    for (content, resources, form) in [
+        (
+            "/U Do",
+            "/XObject << /U 5 0 R /S 7 0 R >>",
+            unreadable("/Resources << >>"),
+        ),
+        (
+            "/U Do /D Do",
+            "/XObject << /U 5 0 R /D 6 0 R >>",
+            unreadable(""),
+        ),
+        (
+            "/U Do /D Do",
+            "/XObject << /U 5 0 R /D 6 0 R /S 7 0 R >>",
+            unreadable("/Resources << /XObject << /Other 6 0 R >> >>"),
+        ),
+    ] {
+        let copy = copy(content, resources, form).unwrap();
+        assert!(contains(&copy, "not an image"), "{resources}");
+        assert!(!contains(&copy, "SECRET"), "{resources}");
+        let drawn =
+            contains(&copy, "DRAWN") && (!resources.contains("/D ") || contains(&copy, "/D "));
+        assert_eq!(drawn, content.contains("/D Do"), "{resources}");
+    }
 }
 
 /// A form another engine flattened: its signature field 4, painted and taken out of the page,

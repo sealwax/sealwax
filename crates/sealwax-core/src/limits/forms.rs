@@ -150,7 +150,7 @@ impl<'a> Walker<'a> {
             self.peaks.stream_bytes = self.peaks.stream_bytes.max(as_u64(data.len()));
             self.content(&data, resources, text)?
         } else {
-            self.record_all(resources)?;
+            self.record_doubt(resources)?;
             0
         };
         self.add(cost, reading(as_u64(stream.raw_data().len())))
