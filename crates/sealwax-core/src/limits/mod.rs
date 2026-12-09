@@ -56,10 +56,12 @@ pub struct Limits {
     pub max_shown_bytes: u64,
     /// What drawing one page costs: its operators and the bytes it shows, with those of each
     /// form, tiling pattern, Type 3 glyph and annotation appearance it draws, counted each time it
-    /// draws them. Reading a content, and what it names, counts too, one for 64 bytes.
+    /// draws them. Reading a content, and what it names, counts too, one for 64 bytes; to render
+    /// the page, so does decoding its images, each time one is drawn.
     pub max_page_cost: u64,
     /// Pixels of one image, as its dictionary declares them, and as its own data do when it is
-    /// decoded: a JPEG 2000 or JBIG2 image is decoded to the size they give it.
+    /// decoded: a JPEG 2000 or JBIG2 image is decoded to the size they give it. All the regions a
+    /// JBIG2 image is made of count, as each is decoded.
     pub max_image_pixels: u64,
     /// Decoded bytes of one mesh shading: the interpreter keeps a triangle for every few bytes.
     pub max_mesh_bytes: u64,
@@ -93,7 +95,10 @@ pub struct Limits {
     /// declares them: a layout reads its parts whole, and a few kilobytes of ZIP can unpack to
     /// gigabytes. The largest of 1,246 test documents unpacks to 29 MB.
     pub max_unpacked_bytes: u64,
-    /// When to give up: an operation still running then fails with [`Error::Timeout`].
+    /// When to give up: an operation still running then fails with [`Error::Timeout`]. Reading a
+    /// page stops there, but for an image being decoded. Rendering one does not once it has
+    /// started: it does not start when reading the page shows too little time is left. Where a
+    /// panic ends the program, as in a browser, the deadline is looked at between pages only.
     pub deadline: Option<Instant>,
 }
 

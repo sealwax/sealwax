@@ -6,6 +6,37 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Redaction left in the page what an area covers when it has no surface, such as text or an image a
+  matrix flattens, or a path of no height. Lines are now measured as they are drawn: a width set by
+  a graphics state (`/LW`) was ignored, and so were a matrix that stretches the line one way, the
+  point two lines make and square ends.
+- `rebuilt_for_redaction` keeps the fonts, colour spaces, graphics states, property lists, forms and
+  images that contents name, and no other. Copies made before are worth making again.
+- The pages written in the page tree itself, and not as objects of their own, can be modified and
+  saved: each took the place of the object around it, and the document could not be saved. An
+  incremental save of such a document, once modified, is refused (`Unsupported`).
+- The deadline is looked at while a page is read, and not only between pages: 16 seconds past it
+  for a small file of nested forms. A page is not rendered when the time left is too short for it.
+  In a browser it is still looked at between pages only.
+- Small files that took gigabytes or minutes are refused (`LimitExceeded`): page trees read again and
+  again (`page tree`), the object streams of encrypted documents, JBIG2 images made of many regions
+  (`max_image_pixels`), an image drawn many times, the colour spaces and layers hayro reads again
+  each time something is drawn (`max_page_cost`), and contents read again for each page to make a
+  redacted copy (`contents`).
+- A JPEG 2000 image of 255 colours and an opacity is refused (`image components`): it made hayro
+  panic, which ends the program in a browser.
+- A damaged file with an attached text of long lines full of percentages opens again, up to lines
+  almost three times as long: 0.14.1 refused it (`objects in objects`).
+
+### Changed
+
+- `rebuilt_for_redaction` fails (`Unsupported`) when a content cannot be decoded and its resources
+  name what no other content draws: what was redacted could not be told from what is still drawn,
+  and came along. Of 1,123 documents, one is refused, made by a fuzzer.
+- A redacted copy of a document of many photos without a lossy compression is made twice as fast.
+
 ## [0.14.1] - 2026-12-08
 
 ### Fixed
