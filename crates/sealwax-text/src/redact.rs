@@ -51,12 +51,14 @@ use crate::images::stream_of;
 use crate::outline::{Outline, Pen};
 use crate::scan::{Op, Operand, dict_entries, object_end, operands, operator, operators};
 use crate::timed::Timed;
+use clipped::{TextClips, clip_nothing};
 use forms::{Draw, Mask, MaskKey};
 use inked::InkKey;
 use paths::{Built, is_of_patterns};
 use shown::{Showing, Shown, number_text};
 use written::{Drawn, Kind, Names, fresh_name, replaced, rewrite_content};
 
+mod clipped;
 mod forms;
 mod inked;
 mod paths;
@@ -425,8 +427,9 @@ struct State<'a> {
     scale: f64,
     leading: f64,
     rise: f64,
-    /// Whether a line is drawn around the glyphs (`Tr`).
+    /// Whether a line is drawn around the glyphs, and whether they clip (`Tr`).
     strokes_text: bool,
+    clips_text: bool,
     /// Whether what is drawn is a soft mask.
     in_mask: bool,
     /// The text matrix and the text line matrix: hayro saves them with the rest, and a form
@@ -464,6 +467,7 @@ impl Default for State<'_> {
             leading: 0.0,
             rise: 0.0,
             strokes_text: false,
+            clips_text: false,
             in_mask: false,
             tm: Affine::IDENTITY,
             tlm: Affine::IDENTITY,
@@ -488,6 +492,9 @@ struct Walker<'a, 'r> {
     plan: Plan,
     /// Shown operators of each stream, by operator index, while it is read.
     shown: HashMap<Source, HashMap<usize, (Range<usize>, Shown)>>,
+    /// The text objects that show text clipping, and the operators of the one open in each content.
+    text_clips: TextClips,
+    open_clips: HashMap<Source, Vec<usize>>,
     /// The marked-content sequences open, through the forms drawn: indexes into the plan's
     /// sequences (`None` for a `BMC`, which has no properties).
     marked: Vec<Option<usize>>,
@@ -532,6 +539,8 @@ fn plan(
         settings: InterpreterSettings::default(),
         plan: Plan::default(),
         shown: HashMap::new(),
+        text_clips: HashMap::new(),
+        open_clips: HashMap::new(),
         marked: Vec::new(),
         saved: 0,
         taken: 0,
@@ -542,6 +551,9 @@ fn plan(
     walker.limits.check_time()?;
     let mut plan = walker.plan;
     for (source, ops) in walker.shown {
+        if let Some(clips) = walker.text_clips.remove(&source) {
+            clip_nothing(&mut plan, source, clips, &ops);
+        }
         let mut kept: Vec<(Range<usize>, Shown)> = ops
             .into_values()
             .filter(|(_, shown)| !shown.removed.is_empty())
@@ -609,6 +621,7 @@ impl<'a> Walker<'a, '_> {
         for (index, op) in operators(content).iter().enumerate() {
             let operator = &*operator(content, op);
             let args = operands(content, op);
+            self.note_clipping(source, (index, op), operator, &state);
             let number = |at: usize| -> Option<f64> {
                 match args.get(at) {
                     Some(Operand::Number(n)) => Some(*n),
@@ -758,6 +771,7 @@ impl<'a> Walker<'a, '_> {
                 b"Tr" => {
                     let mode = number(0).map(f64::trunc);
                     state.strokes_text = [1.0, 2.0, 5.0, 6.0].map(Some).contains(&mode);
+                    state.clips_text = mode.is_some_and(|mode| (4.0..=7.0).contains(&mode));
                 }
                 b"Tf" => {
                     if let (Some(Operand::Name(name)), Some(size)) = (args.first(), number(1)) {

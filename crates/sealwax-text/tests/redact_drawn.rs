@@ -587,3 +587,34 @@ fn a_type_3_glyph_keeps_the_names_it_borrows() {
         assert_eq!(kept, written, "{content}");
     }
 }
+
+/// What is painted after text that clips shows through its glyphs only: without any, hayro sets no
+/// clip, and all would show.
+#[test]
+fn text_that_clipped_clips_nothing_once_taken_out() {
+    let fonts = format!("/Font << /F {HELVETICA} >>");
+    // Two letters from 50 to 117, the first to 81.
+    let both = [40.0, 95.0, 130.0, 130.0];
+    let first = [40.0, 95.0, 70.0, 130.0];
+    for (mode, area, nothing) in [
+        (7, both, true),
+        (4, both, true),
+        (7, first, false),
+        (0, both, false),
+        (3, both, false),
+    ] {
+        let content = format!("{mode} Tr BT /F 40 Tf 50 100 Td (OO) Tj ET 0 0 300 300 re f");
+        let mut doc = document(&content, &fonts, &[]);
+        let found = redacted(&mut doc, 0, area, RedactOptions::default());
+        assert!(found.glyphs > 0, "{content}");
+        let words = contents(&doc)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            words.contains("ET 0 0 0 0 re W n"),
+            nothing,
+            "{content}: {words}"
+        );
+    }
+}

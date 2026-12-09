@@ -8,6 +8,7 @@ use hayro_font::{CharCode, Font, OutlineGlyph};
 use hayro_interpret::hayro_syntax::page::Resources;
 use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect as KurboRect, Shape as _, Vec2};
 
+use super::clipped::outlined;
 use super::{Source, State, Walker};
 use crate::area::{corners, covered};
 use crate::outline::Outline;
@@ -53,6 +54,8 @@ pub(super) struct Shown {
     elements: Vec<Element>,
     /// The codes taken out, numbered across the elements.
     pub(super) removed: BTreeSet<usize>,
+    /// The codes whose outlines clip.
+    pub(super) clipping: BTreeSet<usize>,
     /// Its font could not be read: the strings are taken out whole when any is.
     pub(super) unread: bool,
     resized: Option<Resized>,
@@ -225,6 +228,7 @@ impl<'a> Walker<'a, '_> {
         let setting = Setting::new(font.as_ref(), state);
         let mut elements = Vec::new();
         let mut removed = BTreeSet::new();
+        let mut clipping = BTreeSet::new();
         let mut first = 0;
         for item in shown {
             match item {
@@ -240,6 +244,9 @@ impl<'a> Walker<'a, '_> {
                         let length = usize::from(code.len).clamp(1, bytes.len() - at);
                         if self.is_under(source, &setting, code, resources, state) {
                             removed.insert(first + codes.len());
+                        }
+                        if state.clips_text && outlined(setting.font, code) {
+                            clipping.insert(first + codes.len());
                         }
                         let moved = moved_by(&setting, code, length, state);
                         setting.advance(state, moved);
@@ -270,6 +277,7 @@ impl<'a> Walker<'a, '_> {
             prefix: showing.prefix,
             elements,
             removed,
+            clipping,
             unread,
             resized,
         };
@@ -285,7 +293,10 @@ impl<'a> Walker<'a, '_> {
         let ops = self.shown.entry(source).or_default();
         match ops.get_mut(&index) {
             // A form drawn again: what any drawing puts under an area is taken out.
-            Some((_, existing)) => existing.removed.extend(shown.removed),
+            Some((_, existing)) => {
+                existing.removed.extend(shown.removed);
+                existing.clipping.extend(shown.clipping);
+            }
             None => {
                 ops.insert(index, (range, shown));
             }
