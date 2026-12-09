@@ -62,6 +62,7 @@ mod clipped;
 mod forms;
 mod inked;
 mod paths;
+mod resized;
 mod shown;
 mod written;
 
@@ -421,6 +422,8 @@ struct State<'a> {
     font_box: Option<[f64; 4]>,
     /// The `Tf` that set it, in the content being read; `None` when anything else did.
     font_set: Option<Range<usize>>,
+    /// Its number.
+    font_id: Option<ObjectIdentifier>,
     size: f64,
     char_space: f64,
     word_space: f64,
@@ -459,6 +462,7 @@ impl Default for State<'_> {
             font: None,
             font_box: None,
             font_set: None,
+            font_id: None,
             // hayro's, when no font size is set.
             size: 1.0,
             char_space: 0.0,
@@ -577,6 +581,7 @@ impl<'a> Walker<'a, '_> {
 
     fn set_font(&self, dict: Option<&HayroDict<'a>>, state: &mut State<'a>) {
         state.font = dict.and_then(|dict| self.font(dict));
+        state.font_id = dict.and_then(HayroDict::obj_id);
         state.font_box = dict.and_then(|dict| dict.get::<[f64; 4]>(b"FontBBox"));
     }
 

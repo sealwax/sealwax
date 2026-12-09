@@ -9,10 +9,11 @@ use hayro_interpret::hayro_syntax::page::Resources;
 use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect as KurboRect, Shape as _, Vec2};
 
 use super::clipped::outlined;
+use super::resized::{Resized, resized};
 use super::{Source, State, Walker};
 use crate::area::{corners, covered};
 use crate::outline::Outline;
-use crate::scan::{Op, Operand, object_end};
+use crate::scan::{Op, Operand};
 
 /// Glyph units per em (hayro-font's).
 pub(super) const UNITS: f64 = 1000.0;
@@ -20,7 +21,7 @@ pub(super) const UNITS: f64 = 1000.0;
 const DESCENT: f64 = 0.2;
 const ASCENT: f64 = 0.8;
 /// The font size under which the adjustments of a `TJ`, which it multiplies, move by nothing.
-const FLAT: f64 = 1e-4;
+pub(super) const FLAT: f64 = 1e-4;
 
 /// A code of a string shown.
 #[derive(Debug, Clone)]
@@ -35,14 +36,6 @@ struct Code {
 enum Element {
     Codes(Vec<Code>),
     Adjust(f64),
-}
-
-/// The operators that set the font at a size of 1, then as it was: what is too small for an
-/// adjustment to move by anything is written between them.
-#[derive(Debug, Clone)]
-struct Resized {
-    to_one: Vec<u8>,
-    back: Vec<u8>,
 }
 
 /// A text-showing operator, and the codes of it to take out.
@@ -270,7 +263,7 @@ impl<'a> Walker<'a, '_> {
         if !removed.is_empty() {
             self.lose();
         }
-        let resized = resized(&showing, state);
+        let resized = resized(&showing, state, resources);
         if state.size.abs() < FLAT && resized.is_none() {
             stay_put(&mut elements);
         }
@@ -419,17 +412,6 @@ fn box_of(
         glyph = glyph.inflate(UNITS / 20.0, 0.0);
     }
     glyph
-}
-
-/// What sets the font of `showing` at a size of 1 and back, when its size asks for it and this
-/// content set it.
-fn resized(showing: &Showing<'_>, state: &State<'_>) -> Option<Resized> {
-    let set = state.font_set.clone().filter(|_| state.size.abs() < FLAT)?;
-    let name = set.start..object_end(showing.content, set.start);
-    let mut to_one = showing.content[name].to_vec();
-    to_one.extend_from_slice(b" 1 Tf ");
-    let back = showing.content[set].to_vec();
-    Some(Resized { to_one, back })
 }
 
 /// Take the adjustments off `elements`: the size they are for cannot be set.

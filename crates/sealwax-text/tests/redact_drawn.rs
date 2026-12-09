@@ -636,3 +636,38 @@ fn a_point_moved_to_and_left_is_not_drawn() {
         assert_eq!(found.paths, 1, "{content}");
     }
 }
+
+/// Text of no size set by a graphics state, or by the content that draws a form: the space
+/// between its characters still moves what follows.
+#[test]
+fn text_of_no_size_set_elsewhere_stays_where_it_was() {
+    let resources = "/Font << /F 5 0 R >> /ExtGState << /G << /Font [5 0 R 0] >> >> \
+                     /XObject << /X 6 0 R >>";
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F 5 0 R >> >>",
+        "BT 20 100 Td 10 Tc (abc) Tj 0 Tc /F 20 Tf (KEPT) Tj ET",
+    );
+    for content in [
+        "BT 20 100 Td 10 Tc /G gs (abc) Tj 0 Tc /F 20 Tf (KEPT) Tj ET",
+        "BT 20 100 Td 10 Tc /F 5 Tf /G gs (abc) Tj 0 Tc /F 20 Tf (KEPT) Tj ET",
+        "BT /F 0 Tf ET /X Do",
+    ] {
+        let mut doc = document(content, resources, &[HELVETICA.to_owned(), form.clone()]);
+        let before = shown(&doc);
+        let found = redacted(
+            &mut doc,
+            0,
+            [10.0, 90.0, 48.0, 110.0],
+            RedactOptions::default(),
+        );
+        assert_eq!(found.glyphs, 3, "{content}");
+        let saved = doc.save(&SaveOptions::default()).unwrap();
+        let after = shown(&Document::open(saved, &OpenOptions::default()).unwrap());
+        let kept = |shown: &[(String, f64)]| shown.iter().find(|(text, _)| text == "K").cloned();
+        assert_eq!(
+            kept(&after),
+            kept(&before),
+            "{content}: {before:?} {after:?}"
+        );
+    }
+}
