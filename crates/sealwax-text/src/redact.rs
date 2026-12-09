@@ -19,13 +19,13 @@
 //! elements those are tied to, with their ancestors.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::ops::Range;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use hayro_font::{CharCode, Font, FontCache};
+use hayro_font::{Font, FontCache};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_interpret::font::GlyphRun;
@@ -36,25 +36,31 @@ use hayro_interpret::hayro_syntax::object::{
 };
 use hayro_interpret::hayro_syntax::page::Resources;
 use hayro_interpret::kurbo::BezPath;
-use hayro_interpret::kurbo::{Affine, Point, Rect as KurboRect, Shape as _, Vec2};
+use hayro_interpret::kurbo::{Affine, Point, Rect as KurboRect};
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData, ImageDrawProps,
     InterpreterCache, InterpreterSettings, SoftMask, interpret,
 };
 use sealwax_core::{Dict, Document, Limits, Name, ObjId, Object, Rect, Stream};
 
-use crate::area::{covered, has_surface, meets};
+use crate::area::{covered, has_surface};
 use crate::coded::CodedImage;
 use crate::images::stream_of;
-use crate::outline::{Outline, Pen};
+use crate::outline::Pen;
 use crate::scan::{Op, Operand, dict_entries, object_end, operands, operator, operators};
 use crate::timed::Timed;
+use forms::{Draw, Mask, MaskKey};
+use inked::InkKey;
+use paths::{Built, is_of_patterns};
+use shown::{Showing, Shown, number_text};
+use written::{Drawn, Kind, fresh_name, replaced, rewrite_content};
 
-/// Glyph units per em (hayro-font's).
-const UNITS: f64 = 1000.0;
-/// How far below its baseline a glyph's box goes, and above it, in ems.
-const DESCENT: f64 = 0.2;
-const ASCENT: f64 = 0.8;
+mod forms;
+mod inked;
+mod paths;
+mod shown;
+mod written;
+
 /// How deep form XObjects are followed.
 const MAX_DEPTH: usize = 12;
 /// How many graphics states are followed, saved one in another: hayro keeps 65,535, those it
@@ -324,47 +330,6 @@ enum Source {
     Draw(usize),
 }
 
-/// A form XObject drawn.
-#[derive(Debug, Clone)]
-struct Draw {
-    form: ObjId,
-    /// The content whose `Do` draws it.
-    parent: Source,
-    /// That `Do`, in the parent's content.
-    op: Range<usize>,
-    /// The form has resources of its own (else it uses its parent's).
-    own_resources: bool,
-}
-
-/// A code of a string shown.
-#[derive(Debug, Clone)]
-struct Code {
-    bytes: Vec<u8>,
-    /// The `TJ` adjustment that moves as far as the code does; `None` when none can (a font
-    /// size of 0).
-    adjustment: Option<f64>,
-}
-
-/// An element of what an operator shows.
-#[derive(Debug, Clone)]
-enum Element {
-    Codes(Vec<Code>),
-    Adjust(f64),
-}
-
-/// A text-showing operator, and the codes of it to take out.
-#[derive(Debug, Clone)]
-struct Shown {
-    /// What is written before the `TJ` that replaces it: `T*` for `'`, the spacing and `T*` for
-    /// `"`.
-    prefix: Vec<u8>,
-    elements: Vec<Element>,
-    /// The codes taken out, numbered across the elements.
-    removed: BTreeSet<usize>,
-    /// Its font could not be read: the strings are taken out whole when any is.
-    unread: bool,
-}
-
 /// What redacting a page changes.
 #[derive(Default)]
 struct Plan {
@@ -443,12 +408,18 @@ struct State<'a> {
     ctm: Affine,
     pen: Pen,
     font: Option<Font<'a>>,
+    /// The `Tf` that set it, in the content being read; `None` when anything else did.
+    font_set: Option<Range<usize>>,
     size: f64,
     char_space: f64,
     word_space: f64,
     scale: f64,
     leading: f64,
     rise: f64,
+    /// Whether a line is drawn around the glyphs (`Tr`).
+    strokes_text: bool,
+    /// Whether what is drawn is a soft mask.
+    in_mask: bool,
     /// The text matrix and the text line matrix: hayro saves them with the rest, and a form
     /// drawn in a text object starts from them.
     tm: Affine,
@@ -474,6 +445,7 @@ impl Default for State<'_> {
             ctm: Affine::IDENTITY,
             pen: Pen::default(),
             font: None,
+            font_set: None,
             // hayro's, when no font size is set.
             size: 1.0,
             char_space: 0.0,
@@ -481,6 +453,8 @@ impl Default for State<'_> {
             scale: 1.0,
             leading: 0.0,
             rise: 0.0,
+            strokes_text: false,
+            in_mask: false,
             tm: Affine::IDENTITY,
             tlm: Affine::IDENTITY,
             fill_pattern: None,
@@ -511,6 +485,9 @@ struct Walker<'a, 'r> {
     saved: usize,
     /// How many times something was taken out.
     taken: usize,
+    /// The soft masks read, and the boxes of the Type 3 glyphs.
+    masks: HashMap<MaskKey, Mask>,
+    inks: HashMap<InkKey, Option<KurboRect>>,
 }
 
 fn object_id(id: ObjectIdentifier) -> ObjId {
@@ -548,6 +525,8 @@ fn plan(
         marked: Vec::new(),
         saved: 0,
         taken: 0,
+        masks: HashMap::new(),
+        inks: HashMap::new(),
     };
     walker.walk(Source::Page, content, page.resources(), State::default(), 0)?;
     walker.limits.check_time()?;
@@ -585,6 +564,7 @@ impl<'a> Walker<'a, '_> {
         if let (Some(dict), Some(size)) = (dict, size) {
             state.size = size;
             state.font = self.font(&dict);
+            state.font_set = None;
         }
     }
 
@@ -607,10 +587,7 @@ impl<'a> Walker<'a, '_> {
     ) -> sealwax_core::Result<()> {
         let mut state = initial;
         let mut stack: Vec<State<'a>> = Vec::new();
-        // The path being built: its operators (another may come between them, a text object
-        // drawn in the middle of a path), what it covers, and whether it clips.
-        let mut path: Option<(Vec<Range<usize>>, Outline)> = None;
-        let mut clips = false;
+        let mut path = Built::default();
         // The sequences open when this content starts are its drawing's; those it leaves open
         // close with it.
         let base = self.marked.len();
@@ -624,64 +601,16 @@ impl<'a> Walker<'a, '_> {
                 }
             };
             if matches!(operator, b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h") {
-                let (ops, outline) = path.get_or_insert_default();
-                ops.push(op.start..op.end);
+                path.ops.push(op.start..op.end);
                 let numbers: Vec<f64> = (0..args.len()).filter_map(number).collect();
+                let outline = path.outline.get_or_insert_default();
                 outline.add(operator, &numbers, state.ctm);
                 continue;
             }
             match operator {
-                b"W" | b"W*" => clips = true,
+                b"W" | b"W*" => path.clips = true,
                 b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
-                    let stroked = matches!(operator, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
-                    let filled = operator != b"n" && !matches!(operator, b"S" | b"s");
-                    let used: Vec<PatternColour> = [
-                        state.fill_pattern.clone().filter(|_| filled),
-                        state.stroke_pattern.clone().filter(|_| stroked),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect();
-                    // A tiling pattern draws content, images and text: a shape it paints goes
-                    // under an area whatever `paths` asks, so that none of it shows there.
-                    let tiled = used.iter().any(|colour| colour.tiled);
-                    let before = self.taken;
-                    if let Some((built, mut outline)) = path.take()
-                        && operator != b"n"
-                        && (tiled || self.options.paths != PathRedaction::Keep)
-                        && let Some(painted) = {
-                            if matches!(operator, b"s" | b"b" | b"b*") {
-                                outline.close();
-                            }
-                            outline.painted(stroked.then_some(&state.pen), state.ctm)
-                        }
-                    {
-                        let taken = self.areas.iter().any(|area| {
-                            if !tiled && self.options.paths == PathRedaction::Covered {
-                                area.contains_rect(painted)
-                            } else {
-                                meets(painted, *area)
-                            }
-                        });
-                        if taken {
-                            // A clipping path keeps clipping, painting nothing; any other goes,
-                            // operator by operator.
-                            let cuts = self.plan.cuts.entry(source).or_default();
-                            if clips {
-                                cuts.push((op.start..op.end, b"n".to_vec()));
-                            } else {
-                                cuts.extend(built.into_iter().map(|range| (range, Vec::new())));
-                                cuts.push((op.start..op.end, Vec::new()));
-                            }
-                            self.plan.paths += 1;
-                            self.lose();
-                        }
-                    }
-                    if operator != b"n" {
-                        self.used_patterns(used, self.taken != before);
-                    }
-                    path = None;
-                    clips = false;
+                    self.paint(source, op, operator, std::mem::take(&mut path), &state);
                 }
                 b"scn" | b"SCN" => {
                     // hayro ignores a colour of anything but numbers and a name.
@@ -719,6 +648,9 @@ impl<'a> Walker<'a, '_> {
                         state.fill_pattern = colour;
                     }
                 }
+                // hayro keeps the pattern set when the colour space is still one of patterns.
+                b"cs" | b"CS" if matches!(args.last(), Some(Operand::Name(name)) if is_of_patterns(name, resources)) =>
+                    {}
                 b"sc" | b"cs" | b"g" | b"rg" | b"k" => state.fill_pattern = None,
                 b"SC" | b"CS" | b"G" | b"RG" | b"K" => state.stroke_pattern = None,
                 b"w" | b"J" | b"j" | b"M" => state.pen.set(operator, number(0)),
@@ -807,9 +739,14 @@ impl<'a> Walker<'a, '_> {
                 b"Tz" => state.scale = number(0).map_or(state.scale, |s| s / 100.0),
                 b"TL" => state.leading = number(0).unwrap_or(state.leading),
                 b"Ts" => state.rise = number(0).unwrap_or(state.rise),
+                b"Tr" => {
+                    let mode = number(0).map(f64::trunc);
+                    state.strokes_text = [1.0, 2.0, 5.0, 6.0].map(Some).contains(&mode);
+                }
                 b"Tf" => {
                     if let (Some(Operand::Name(name)), Some(size)) = (args.first(), number(1)) {
                         state.size = size;
+                        state.font_set = Some(op.start..op.end);
                         state.font = resources
                             .fonts
                             .get::<HayroDict<'a>>(name.as_slice())
@@ -824,6 +761,7 @@ impl<'a> Walker<'a, '_> {
                     {
                         state.pen.set_from(&graphics);
                         self.set_font_from(&graphics, &mut state);
+                        self.set_mask(source, op, name, resources, &state, depth)?;
                     }
                 }
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
@@ -850,7 +788,13 @@ impl<'a> Walker<'a, '_> {
                         state.tm = state.tlm;
                         prefix.extend_from_slice(b"T* ");
                     }
-                    self.show(source, index, op, prefix, &shown, &mut state);
+                    let showing = Showing {
+                        content,
+                        index,
+                        op,
+                        prefix,
+                    };
+                    self.show(source, showing, &shown, resources, &mut state);
                     if operator == b"TJ" && matches!(args.last(), Some(Operand::String(_))) {
                         // Some readers draw a string given to `TJ`; hayro does not.
                         state.tm = before;
@@ -866,17 +810,7 @@ impl<'a> Walker<'a, '_> {
                             .shown
                             .get(&source)
                             .and_then(|ops| ops.get(&index))
-                            .is_none_or(|(_, shown)| {
-                                let codes: usize = shown
-                                    .elements
-                                    .iter()
-                                    .map(|e| match e {
-                                        Element::Codes(codes) => codes.len(),
-                                        Element::Adjust(_) => 0,
-                                    })
-                                    .sum();
-                                shown.removed.len() >= codes
-                            });
+                            .is_none_or(|(_, shown)| shown.is_gone());
                         self.used_patterns(used, whole);
                     }
                 }
@@ -907,33 +841,9 @@ impl<'a> Walker<'a, '_> {
                             what: "redacting an unknown XObject",
                         });
                     }
-                    let id = object_id(stream.obj_id());
-                    self.limits.check_time()?;
-                    if depth >= MAX_DEPTH {
-                        return Err(sealwax_core::Error::LimitExceeded {
-                            what: "redaction form depth",
-                        });
-                    }
-                    let data = decoded_content(&stream)?;
-                    self.plan.forms.entry(id).or_insert_with(|| data.to_vec());
-                    let matrix = dict
-                        .get::<Array<'a>>(b"Matrix")
-                        .map(|array| array.iter::<f64>().collect::<Vec<f64>>())
-                        .and_then(|m| <[f64; 6]>::try_from(m).ok())
-                        .map_or(Affine::IDENTITY, Affine::new);
-                    let own = dict.get::<HayroDict<'a>>(b"Resources").map(Resources::new);
-                    let mut inner = state.clone();
-                    inner.ctm *= matrix;
-                    let draw = self.plan.draws.len();
-                    self.plan.draws.push(Draw {
-                        form: id,
-                        parent: source,
-                        op: op.start..op.end,
-                        own_resources: own.is_some(),
-                    });
-                    let resources = own.as_ref().unwrap_or(resources);
                     let before = self.taken;
-                    self.walk(Source::Draw(draw), &data, resources, inner, depth + 1)?;
+                    let drawing = (source, op, None);
+                    self.draw(drawing, &stream, resources, state.clone(), depth)?;
                     if self.taken != before {
                         self.plan.struct_parents.extend(tied);
                     }
@@ -1071,162 +981,6 @@ impl<'a> Walker<'a, '_> {
         }));
         grabber.found
     }
-
-    /// Place the codes `shown` shows, from the text matrix of `state`, which moves past them, and
-    /// note those under the areas.
-    #[expect(clippy::too_many_lines)]
-    fn show(
-        &mut self,
-        source: Source,
-        index: usize,
-        op: &Op,
-        prefix: Vec<u8>,
-        shown: &[Operand],
-        state: &mut State<'a>,
-    ) {
-        let fallback = if state.font.is_none() {
-            self.fallback()
-        } else {
-            None
-        };
-        let font = state.font.as_ref().or(fallback.as_ref());
-        let horizontal = font.is_none_or(Font::is_horizontal);
-        let scale = if horizontal { state.scale } else { 1.0 };
-        let temp = Affine::new([state.size * scale, 0.0, 0.0, state.size, 0.0, state.rise]);
-        let mut elements = Vec::new();
-        let mut removed = BTreeSet::new();
-        let mut code_index = 0;
-        let unread = font.is_none();
-        for item in shown {
-            match item {
-                Operand::Number(n) => {
-                    let moved = -n / UNITS * state.size * scale;
-                    state.tm *= if horizontal {
-                        Affine::translate((moved, 0.0))
-                    } else {
-                        Affine::translate((0.0, -n / UNITS * state.size))
-                    };
-                    elements.push(Element::Adjust(*n));
-                }
-                Operand::String(bytes) => {
-                    let mut codes = Vec::new();
-                    let mut at = 0;
-                    while at < bytes.len() {
-                        let code = match font {
-                            Some(font) => font.read_code(bytes, at),
-                            None => CharCode {
-                                value: u32::from(bytes[at]),
-                                len: 1,
-                            },
-                        };
-                        let length = usize::from(code.len).clamp(1, bytes.len() - at);
-                        let (advance, displacement, ink) = match font {
-                            Some(font) => (
-                                font.code_advance(code),
-                                font.origin_displacement(code),
-                                ink(font, code),
-                            ),
-                            None => (Vec2::ZERO, Vec2::ZERO, None),
-                        };
-                        let word = if code.value == 32 && length == 1 {
-                            state.word_space
-                        } else {
-                            0.0
-                        };
-                        let place = state.ctm
-                            * state.tm
-                            * temp
-                            * Affine::scale(1.0 / UNITS)
-                            * Affine::translate(displacement);
-                        // The glyph's box, in glyph units: its advance, from below its baseline
-                        // to above it, and its outline wherever that goes (a mark of no
-                        // advance drawn over the letter before it).
-                        // Written vertically, the glyph hangs below its origin, centred on it:
-                        // before its displacement (-w/2, -vy), from 0 to w across and from vy
-                        // less its advance down to vy.
-                        let mut glyph = if horizontal {
-                            KurboRect::new(0.0, -DESCENT * UNITS, advance.x, ASCENT * UNITS)
-                        } else {
-                            KurboRect::new(
-                                0.0,
-                                -displacement.y + advance.y,
-                                -2.0 * displacement.x,
-                                -displacement.y,
-                            )
-                        }
-                        .abs();
-                        if let Some(ink) = ink {
-                            glyph = glyph.union(ink);
-                        }
-                        // A glyph of no width still means text: a twentieth of an em around
-                        // its origin, so that an area over it takes it.
-                        if glyph.width() < 1.0 {
-                            glyph = glyph.inflate(UNITS / 20.0, 0.0);
-                        }
-                        let points = [
-                            Point::new(glyph.x0, glyph.y0),
-                            Point::new(glyph.x1, glyph.y0),
-                            Point::new(glyph.x0, glyph.y1),
-                            Point::new(glyph.x1, glyph.y1),
-                        ]
-                        .map(|p| place * p);
-                        let under = if unread {
-                            // Where each glyph lies is not known: the string's start decides.
-                            let origin = place * Point::ZERO;
-                            self.areas.iter().any(|area| area.contains(origin))
-                        } else {
-                            covered(&points, self.areas)
-                        };
-                        if under {
-                            removed.insert(code_index);
-                        }
-                        let along = if horizontal { advance.x } else { advance.y };
-                        let adjustment = (state.size != 0.0)
-                            .then(|| -(along + (state.char_space + word) * UNITS / state.size));
-                        let base = along / UNITS * state.size + state.char_space + word;
-                        state.tm *= if horizontal {
-                            Affine::translate((base * scale, 0.0))
-                        } else {
-                            Affine::translate((0.0, base))
-                        };
-                        codes.push(Code {
-                            bytes: bytes[at..at + length].to_vec(),
-                            adjustment,
-                        });
-                        code_index += 1;
-                        at += length;
-                    }
-                    elements.push(Element::Codes(codes));
-                }
-                _ => {}
-            }
-        }
-        if unread && !removed.is_empty() {
-            removed = (0..code_index).collect();
-        }
-        if !removed.is_empty() {
-            self.lose();
-        }
-        let ops = self.shown.entry(source).or_default();
-        match ops.get_mut(&index) {
-            // A form drawn again: what any drawing puts under an area is taken out.
-            Some((_, existing)) => existing.removed.extend(removed),
-            None => {
-                ops.insert(
-                    index,
-                    (
-                        op.start..op.end,
-                        Shown {
-                            prefix,
-                            elements,
-                            removed,
-                            unread,
-                        },
-                    ),
-                );
-            }
-        }
-    }
 }
 
 /// Blank the pixels of `region` (of the unit square, y up) in `data`: `channels` samples of 8 bits
@@ -1319,101 +1073,6 @@ impl<'a> Device<'a> for Grabber {
             ),
         }
     }
-}
-
-/// The box of the outline of the glyph `code` shows, in glyph units; `None` for a glyph without
-/// one (a space, a Type 3 glyph).
-fn ink(font: &Font<'_>, code: CharCode) -> Option<KurboRect> {
-    match font.glyph(font.map_code(code), code) {
-        hayro_font::FontGlyph::Outline(glyph) => {
-            let outline = glyph.outline();
-            (outline.elements().len() > 1).then(|| outline.bounding_box())
-        }
-        _ => None,
-    }
-}
-
-/// A number as content streams write it.
-fn number_text(value: f64) -> String {
-    let text = format!("{value:.4}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    match text {
-        "" | "-0" => "0".to_owned(),
-        other => other.to_owned(),
-    }
-}
-
-/// The `TJ` that replaces `shown`, the codes taken out turned into adjustments.
-fn rewritten(shown: &Shown) -> Vec<u8> {
-    let mut out = shown.prefix.clone();
-    out.push(b'[');
-    let mut pending: Option<f64> = None;
-    let mut run: Vec<u8> = Vec::new();
-    let flush_run = |out: &mut Vec<u8>, run: &mut Vec<u8>| {
-        if !run.is_empty() {
-            out.push(b'<');
-            for b in run.iter() {
-                out.extend_from_slice(format!("{b:02X}").as_bytes());
-            }
-            out.extend_from_slice(b"> ");
-            run.clear();
-        }
-    };
-    let flush_number = |out: &mut Vec<u8>, pending: &mut Option<f64>| {
-        if let Some(n) = pending.take()
-            && n != 0.0
-        {
-            out.extend_from_slice(number_text(n).as_bytes());
-            out.push(b' ');
-        }
-    };
-    let mut index = 0;
-    for element in &shown.elements {
-        match element {
-            Element::Adjust(n) => {
-                flush_run(&mut out, &mut run);
-                *pending.get_or_insert(0.0) += n;
-            }
-            Element::Codes(codes) => {
-                for code in codes {
-                    if shown.removed.contains(&index) {
-                        flush_run(&mut out, &mut run);
-                        if let Some(adjustment) = code.adjustment {
-                            *pending.get_or_insert(0.0) += adjustment;
-                        }
-                    } else {
-                        flush_number(&mut out, &mut pending);
-                        run.extend_from_slice(&code.bytes);
-                    }
-                    index += 1;
-                }
-            }
-        }
-    }
-    flush_run(&mut out, &mut run);
-    flush_number(&mut out, &mut pending);
-    out.extend_from_slice(b"] TJ");
-    out
-}
-
-/// `content` with the ranges of `replacements` written over, in the order of their starts; a
-/// range overlapping the one before is left out.
-fn replaced(content: &[u8], mut replacements: Vec<(Range<usize>, Vec<u8>)>) -> Vec<u8> {
-    replacements.sort_by_key(|(range, _)| range.start);
-    let mut out = Vec::with_capacity(content.len());
-    let mut copied = 0;
-    for (range, bytes) in replacements {
-        if range.start < copied || range.end > content.len() {
-            continue;
-        }
-        out.extend_from_slice(&content[copied..range.start]);
-        out.push(b' ');
-        out.extend_from_slice(&bytes);
-        out.push(b' ');
-        copied = range.end;
-    }
-    out.extend_from_slice(&content[copied..]);
-    out
 }
 
 /// A stencil of one sample per pixel (128 and over painted) as 1 bit per pixel, rows of whole
@@ -1528,16 +1187,12 @@ fn write(
             Object::Ref(id) => doc.object(id)?,
             other => Some(other),
         };
-        let xobjects = match resources
-            .as_ref()
-            .and_then(|r| r.as_dict())
-            .and_then(|r| r.get(b"XObject"))
-        {
-            Some(Object::Ref(id)) => doc.object(*id)?,
-            other => other.cloned(),
+        let Some(resources) = resources.as_ref().and_then(Object::as_dict) else {
+            continue;
         };
-        if let Some(Object::Dict(xobjects)) = xobjects {
-            used_names.extend(xobjects.iter().map(|(name, _)| name.as_bytes().to_vec()));
+        for kind in [Kind::Object, Kind::State] {
+            let named = dict_of(doc, resources.get(kind.key()))?;
+            used_names.extend(named.iter().map(|(name, _)| name.as_bytes().to_vec()));
         }
     }
     // The drawings met last are written first, each before what draws it.
@@ -1594,70 +1249,6 @@ fn write(
     Ok(report)
 }
 
-/// A name for an image written anew, no other name of the page's.
-fn fresh_image_name(used: &mut HashSet<Vec<u8>>) -> Vec<u8> {
-    (0..)
-        .map(|n| format!("SwImage{n}").into_bytes())
-        .find(|name| used.insert(name.clone()))
-        .unwrap_or_default()
-}
-
-/// The image written anew: RGB or gray, 8 bits per component, its soft mask beside it; a stencil
-/// mask of 1 bit per pixel, 0 painting.
-fn image_object(doc: &mut Document, image: &Blanked) -> sealwax_core::Result<ObjId> {
-    let mut dict = Dict::new();
-    dict.insert("Type", Name::from("XObject"));
-    dict.insert("Subtype", Name::from("Image"));
-    dict.insert("Width", i64::from(image.width));
-    dict.insert("Height", i64::from(image.height));
-    if image.interpolate {
-        dict.insert("Interpolate", Object::Bool(true));
-    }
-    if image.channels == 0 {
-        dict.insert("ImageMask", Object::Bool(true));
-        dict.insert("BitsPerComponent", 1_i64);
-    } else {
-        dict.insert(
-            "ColorSpace",
-            Name::from(if image.channels == 3 {
-                "DeviceRGB"
-            } else {
-                "DeviceGray"
-            }),
-        );
-        dict.insert("BitsPerComponent", 8_i64);
-    }
-    if let Some((width, height, alpha)) = &image.alpha {
-        let mut mask = Dict::new();
-        mask.insert("Type", Name::from("XObject"));
-        mask.insert("Subtype", Name::from("Image"));
-        mask.insert("Width", i64::from(*width));
-        mask.insert("Height", i64::from(*height));
-        mask.insert("ColorSpace", Name::from("DeviceGray"));
-        mask.insert("BitsPerComponent", 8_i64);
-        let mask = doc.add_object(compressed_stream(mask, alpha.clone()))?;
-        dict.insert("SMask", Object::Ref(mask));
-    }
-    doc.add_object(compressed_stream(dict, image.data.clone()))
-}
-
-/// A name for the copy drawing `draw`, no other name of the page's.
-fn fresh_name(used: &mut HashSet<Vec<u8>>, draw: usize) -> Vec<u8> {
-    let mut suffix = 0;
-    loop {
-        let name = if suffix == 0 {
-            format!("SwRedacted{draw}")
-        } else {
-            format!("SwRedacted{draw}_{suffix}")
-        }
-        .into_bytes();
-        if used.insert(name.clone()) {
-            return name;
-        }
-        suffix += 1;
-    }
-}
-
 /// The resources the content of `source` reads, as written: the page's, or a form's own, or
 /// those its parent's content reads.
 fn effective_resources(
@@ -1683,182 +1274,12 @@ fn effective_resources(
     }
 }
 
-/// The content of `source` with its text-showing operators written again and its `Do`s of
-/// copied forms drawing the copies, and its resources naming them.
-fn rewrite_content(
-    doc: &mut Document,
-    plan: &Plan,
-    source: Source,
-    content: &[u8],
-    resources: Option<Object>,
-    drawn: &Drawn,
-    used_names: &mut HashSet<Vec<u8>>,
-) -> sealwax_core::Result<(Vec<u8>, Option<Object>)> {
-    let mut replacements: Vec<(Range<usize>, Vec<u8>)> = plan
-        .shown
-        .get(&source)
-        .map(|ops| {
-            ops.iter()
-                .map(|(range, shown)| (range.clone(), rewritten(shown)))
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(cuts) = plan.cuts.get(&source) {
-        replacements.extend(cuts.iter().cloned());
-    }
-    let mut dict = dict_of(doc, resources.as_ref())?;
-    let mut patterns = dict_of(doc, dict.get(b"Pattern"))?;
-    let patterns_gone = patterns_gone(plan, source, &patterns);
-    // The operators making them the colour then make it black: nothing left paints with it.
-    for (range, name, stroke) in plan.pattern_sets.get(&source).into_iter().flatten() {
-        if patterns_gone.contains(name) {
-            let black: &[u8] = if *stroke { b"0 G" } else { b"0 g" };
-            replacements.push((range.clone(), black.to_vec()));
-        }
-    }
-    let mut added: Vec<(Vec<u8>, ObjId)> = Vec::new();
-    for (range, image) in plan.images.get(&source).into_iter().flatten() {
-        let id = image_object(doc, image)?;
-        let name = fresh_image_name(used_names);
-        let mut call = b"/".to_vec();
-        call.extend_from_slice(&name);
-        call.extend_from_slice(b" Do");
-        replacements.push((range.clone(), call));
-        added.push((name, id));
-    }
-    for draw in drawn.children.get(&source).into_iter().flatten() {
-        if let Some((name, copy)) = drawn.copies.get(draw) {
-            let mut call = b"/".to_vec();
-            call.extend_from_slice(name);
-            call.extend_from_slice(b" Do");
-            replacements.push((plan.draws[*draw].op.clone(), call));
-            added.push((name.clone(), *copy));
-        }
-    }
-    let data = replaced(content, replacements);
-    let mut xobjects = dict_of(doc, dict.get(b"XObject"))?;
-    let gone = drawn.gone(plan, source, &data, &xobjects);
-    if added.is_empty() && gone.is_empty() && patterns_gone.is_empty() {
-        return Ok((data, resources));
-    }
-    for (name, _) in xobjects.iter() {
-        used_names.insert(name.as_bytes().to_vec());
-    }
-    for name in &gone {
-        xobjects.remove(name);
-    }
-    for (name, copy) in added {
-        xobjects.insert(Name::new(name), Object::Ref(copy));
-    }
-    dict.insert("XObject", Object::Dict(xobjects));
-    if !patterns_gone.is_empty() {
-        for name in &patterns_gone {
-            patterns.remove(name);
-        }
-        dict.insert("Pattern", Object::Dict(patterns));
-    }
-    Ok((data, Some(Object::Dict(dict))))
-}
-
 /// The dictionary `object` is or leads to; an empty one otherwise.
 fn dict_of(doc: &Document, object: Option<&Object>) -> sealwax_core::Result<Dict> {
     Ok(match resolved(doc, object)? {
         Some(Object::Dict(dict)) => dict,
         _ => Dict::new(),
     })
-}
-
-/// The names of `patterns`, those `source` reads, that leave the resources: those only what was
-/// taken out painted with, and the other names of the same patterns, which nothing paints with.
-fn patterns_gone(plan: &Plan, source: Source, patterns: &Dict) -> HashSet<Vec<u8>> {
-    let scope = resources_source(plan, source);
-    let empty = HashSet::new();
-    let taken = plan.patterns_taken.get(&scope).unwrap_or(&empty);
-    let kept = plan.patterns_kept.get(&scope).unwrap_or(&empty);
-    let gone: HashSet<Vec<u8>> = taken.difference(kept).cloned().collect();
-    let aliases = aliases(patterns, &gone, |name| kept.contains(name));
-    gone.into_iter().chain(aliases).collect()
-}
-
-/// The names in `named` that lead where one of the names `gone` does, `used` ones apart: the
-/// content taken out would still be reached through them.
-fn aliases(named: &Dict, gone: &HashSet<Vec<u8>>, used: impl Fn(&[u8]) -> bool) -> Vec<Vec<u8>> {
-    let objects: HashSet<ObjId> = gone
-        .iter()
-        .filter_map(|name| named.get(name).and_then(Object::as_ref_id))
-        .collect();
-    named
-        .iter()
-        .filter(|(_, object)| object.as_ref_id().is_some_and(|id| objects.contains(&id)))
-        .map(|(name, _)| name.as_bytes())
-        .filter(|name| !gone.contains(*name) && !used(name))
-        .map(<[u8]>::to_vec)
-        .collect()
-}
-
-/// Who draws what before anything is written anew, read once for all the copies.
-struct Drawn {
-    /// The names each form draws.
-    by_form: HashMap<ObjId, HashSet<Vec<u8>>>,
-    /// The names drawn from the resources of each source, by all that reads them.
-    from: HashMap<Source, HashSet<Vec<u8>>>,
-    /// The drawings each source makes.
-    children: HashMap<Source, Vec<usize>>,
-    /// The copies made so far, by drawing, and the name each is drawn by: a copy has resources
-    /// of its own.
-    copies: HashMap<usize, (Vec<u8>, ObjId)>,
-}
-
-impl Drawn {
-    fn new(plan: &Plan, content: &[u8]) -> Self {
-        let by_form: HashMap<_, _> = plan
-            .forms
-            .iter()
-            .map(|(id, form)| (*id, drawn_names(form)))
-            .collect();
-        let mut from = HashMap::from([(Source::Page, drawn_names(content))]);
-        let mut children: HashMap<Source, Vec<usize>> = HashMap::new();
-        for (draw, entry) in plan.draws.iter().enumerate() {
-            children.entry(entry.parent).or_default().push(draw);
-            let scope = resources_source(plan, Source::Draw(draw));
-            let names = by_form.get(&entry.form).into_iter().flatten().cloned();
-            from.entry(scope).or_default().extend(names);
-        }
-        Self {
-            by_form,
-            from,
-            children,
-            copies: HashMap::new(),
-        }
-    }
-
-    /// The names of `xobjects` that leave the resources of `source`, whose content is now
-    /// `after`: those drawn before (an image blanked or taken out, a form copied) that nothing
-    /// reading them draws any longer, and the other names of the same objects. The page would
-    /// still reach what was taken out. Any other name nothing here drew stays: a Type 3 glyph or
-    /// a soft mask may draw it.
-    fn gone(&self, plan: &Plan, source: Source, after: &[u8], xobjects: &Dict) -> Vec<Vec<u8>> {
-        let mut needed = drawn_names(after);
-        let mut reading: Vec<usize> = self.children.get(&source).cloned().unwrap_or_default();
-        while let Some(draw) = reading.pop() {
-            let entry = &plan.draws[draw];
-            if entry.own_resources || self.copies.contains_key(&draw) {
-                continue;
-            }
-            needed.extend(self.by_form.get(&entry.form).into_iter().flatten().cloned());
-            reading.extend(self.children.get(&Source::Draw(draw)).into_iter().flatten());
-        }
-        let gone: HashSet<Vec<u8>> = self
-            .from
-            .get(&resources_source(plan, source))
-            .into_iter()
-            .flatten()
-            .filter(|name| !needed.contains(*name) && xobjects.get(name).is_some())
-            .cloned()
-            .collect();
-        let aliases = aliases(xobjects, &gone, |name| needed.contains(name));
-        gone.into_iter().chain(aliases).collect()
-    }
 }
 
 /// Take the texts standing for content off the marked-content sequences that lost some, and off
@@ -2117,18 +1538,6 @@ fn number_tree_get(doc: &Document, root: &Dict, key: i64) -> sealwax_core::Resul
         }
     }
     Ok(None)
-}
-
-/// The names content `data` draws (`Do`).
-fn drawn_names(data: &[u8]) -> HashSet<Vec<u8>> {
-    operators(data)
-        .iter()
-        .filter(|op| *operator(data, op) == *b"Do")
-        .filter_map(|op| match operands(data, op).pop() {
-            Some(Operand::Name(name)) => Some(name),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The content whose resources `source` reads: itself, or what draws it when it has none.

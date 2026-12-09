@@ -1,8 +1,9 @@
 //! What a path covers once painted: its points, half its line around them, and what its corners and
 //! its ends add to that.
 
+use hayro_interpret::StrokeProps;
 use hayro_interpret::hayro_syntax::object::Dict;
-use hayro_interpret::kurbo::{Affine, Point, Rect, Vec2};
+use hayro_interpret::kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Vec2};
 
 use crate::area::line_reach;
 
@@ -30,6 +31,21 @@ impl Default for Pen {
 }
 
 impl Pen {
+    /// The one hayro draws with.
+    pub(crate) fn of(line: &StrokeProps) -> Self {
+        Self {
+            width: f64::from(line.line_width),
+            squared: line.line_cap == Cap::Square,
+            mitred: line.line_join == Join::Miter,
+            miter_limit: f64::from(line.miter_limit),
+        }
+    }
+
+    /// How far each side of a line goes from its middle once `matrix` applies.
+    pub(crate) fn reach(&self, matrix: Affine) -> Vec2 {
+        line_reach(self.width, matrix)
+    }
+
     /// Operator `w`, `J`, `j` or `M`.
     pub(crate) fn set(&mut self, operator: &[u8], value: Option<f64>) {
         match (operator, value) {
@@ -94,14 +110,48 @@ pub(crate) struct Outline {
     ends: Vec<End>,
     start: Point,
     current: Point,
+    /// How many operators build it, and whether one is `re`.
+    operators: usize,
+    has_box: bool,
     /// The directions the subpath being built starts and arrives in, once it goes somewhere.
     directions: Option<(Vec2, Vec2)>,
 }
 
 impl Outline {
+    /// That of `path`, before any matrix.
+    pub(crate) fn of(path: &BezPath) -> Self {
+        let mut outline = Self::default();
+        for element in path.elements() {
+            let (operator, points): (&[u8], Vec<Point>) = match *element {
+                PathEl::MoveTo(a) => (b"m", vec![a]),
+                PathEl::LineTo(a) => (b"l", vec![a]),
+                PathEl::QuadTo(a, b) => (b"v", vec![a, b]),
+                PathEl::CurveTo(a, b, c) => (b"c", vec![a, b, c]),
+                PathEl::ClosePath => (b"h", Vec::new()),
+            };
+            let numbers: Vec<f64> = points.iter().flat_map(|point| [point.x, point.y]).collect();
+            outline.add(operator, &numbers, Affine::IDENTITY);
+        }
+        outline.bounds = None;
+        outline
+    }
+
+    /// Whether it is one rectangle.
+    pub(crate) fn is_box(&self) -> bool {
+        self.has_box && self.operators == 1
+    }
+
+    /// The corners that `pen` draws a point around, each with where that ends.
+    pub(crate) fn tips(&self, pen: &Pen) -> impl Iterator<Item = (Point, Point)> {
+        let tip = |corner: &Corner| Some((corner.at, pen.tip(corner)?));
+        self.corners.iter().filter_map(tip)
+    }
+
     /// Operator `m`, `l`, `c`, `v`, `y`, `re` or `h`, while `matrix` is set.
     pub(crate) fn add(&mut self, operator: &[u8], numbers: &[f64], matrix: Affine) {
         self.matrix.get_or_insert(matrix);
+        self.operators += 1;
+        self.has_box |= operator == b"re";
         let pairs = numbers.as_chunks::<2>().0.iter();
         let mut points: Vec<Point> = pairs.map(|[x, y]| Point::new(*x, *y)).collect();
         match (operator, numbers) {
@@ -194,24 +244,26 @@ impl Outline {
     }
 
     /// The box of what painting the path while `matrix` is set covers, with `pen` when it is
-    /// stroked. None without a point.
-    pub(crate) fn painted(mut self, pen: Option<&Pen>, matrix: Affine) -> Option<Rect> {
+    /// stroked; two when that matrix is not the one it was built with, for those who place it with
+    /// the one and with the other. None without a point.
+    pub(crate) fn painted(mut self, pen: Option<&Pen>, matrix: Affine) -> Vec<Rect> {
         self.leave_open();
-        let mut bounds = self.bounds?;
-        if self.matrix != Some(matrix)
-            && let Some(unplaced) = self.unplaced
-        {
-            let placed = matrix.transform_rect_bbox(unplaced);
-            if placed.is_finite() {
-                bounds = bounds.union(placed);
-            }
-        }
-        let Some(pen) = pen else {
-            return Some(bounds);
-        };
-        let reach = line_reach(pen.width, matrix);
+        let moved = self
+            .unplaced
+            .filter(|_| self.matrix != Some(matrix) || self.bounds.is_none());
+        let moved = moved.map(|unplaced| matrix.transform_rect_bbox(unplaced));
+        let placed = self.bounds.into_iter().chain(moved);
+        placed
+            .filter(Rect::is_finite)
+            .map(|bounds| pen.map_or(bounds, |pen| self.stroked(bounds, pen, matrix)))
+            .collect()
+    }
+
+    /// `bounds` with what stroking the path adds.
+    fn stroked(&self, bounds: Rect, pen: &Pen, matrix: Affine) -> Rect {
+        let reach = pen.reach(matrix);
         let mut painted = Some(bounds.inflate(reach.x, reach.y));
-        for tip in self.corners.iter().filter_map(|corner| pen.tip(corner)) {
+        for (_, tip) in self.tips(pen) {
             extend(&mut painted, matrix * tip);
         }
         for end in self.ends.iter().filter(|_| pen.squared) {
@@ -219,7 +271,7 @@ impl Outline {
                 extend(&mut painted, matrix * point);
             }
         }
-        painted
+        painted.unwrap_or(bounds)
     }
 }
 
@@ -248,7 +300,9 @@ mod tests {
         for (operator, numbers) in path {
             outline.add(operator.as_bytes(), numbers, matrix);
         }
-        outline.painted(Some(pen), matrix).unwrap()
+        let painted = outline.painted(Some(pen), matrix);
+        assert_eq!(painted.len(), 1);
+        painted[0]
     }
 
     fn assert_near(found: Rect, expected: [f64; 4], case: &str) {
@@ -344,9 +398,9 @@ mod tests {
     fn a_matrix_set_in_a_path_counts_both_ways() {
         let mut outline = Outline::default();
         outline.add(b"re", &[0.0, 0.0, 5.0, 5.0], Affine::IDENTITY);
-        let found = outline
-            .painted(None, Affine::translate((20.0, 0.0)))
-            .unwrap();
-        assert_near(found, [0.0, 0.0, 25.0, 5.0], "moved");
+        let found = outline.painted(None, Affine::translate((20.0, 0.0)));
+        assert_eq!(found.len(), 2);
+        assert_near(found[0], [0.0, 0.0, 5.0, 5.0], "as built");
+        assert_near(found[1], [20.0, 0.0, 25.0, 5.0], "as painted");
     }
 }
