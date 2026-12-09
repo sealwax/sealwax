@@ -126,8 +126,12 @@ fn what_is_read_again_counts_each_time() {
                          /Shading << /N 8 0 R >> /Pattern << /N 9 0 R >> /XObject << /N 10 0 R >>";
         for operator in ["/N gs", "/N 1 Tf", "/N cs", "/N sh", "/N scn", "/N Do"] {
             let used = cost(&format!("{operator} ").repeat(100), resources, &more);
-            // A font is only compared with those hayro keeps.
-            let bytes = if operator == "/N 1 Tf" { 1024 } else { 64 };
+            // A font is only compared with those hayro keeps, but one too long to keep.
+            let bytes = if operator == "/N 1 Tf" && length < 65_536 {
+                1024
+            } else {
+                64
+            };
             let each = u64::try_from(length).unwrap() / bytes;
             assert!(
                 (95 * each..110 * each).contains(&used),
@@ -381,4 +385,17 @@ fn the_layers_of_the_document_count_where_hayro_starts_anew() {
     }
     let each = (cost("", 20) - cost("", 10)) / 10;
     assert!((900..1200).contains(&each), "annotation: {each}");
+}
+
+/// A font too long to be kept is read again at each `Tf`, which can take seconds for a few of them.
+#[test]
+fn a_long_font_counts_each_time_it_is_set() {
+    let long = "x".repeat(200_000);
+    let fonts = |filler: &str| {
+        let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /X ({filler}) >>");
+        cost(&"/A 1 Tf ".repeat(50), "/Font << /A 5 0 R >>", &[font])
+    };
+    let (short, long) = (fonts("x"), fonts(&long));
+    assert!(long > 45 * 200_000 / 64, "{long}");
+    assert!(short < 1_000, "{short}");
 }

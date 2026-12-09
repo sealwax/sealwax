@@ -77,9 +77,14 @@ impl<'a> Walker<'a> {
             self.need(kind, name);
             return Ok((None, 0));
         };
-        let cost = self.read(written(&object).map_or(0, <[u8]>::len))?;
-        // A font is kept for each content, and only compared.
-        let cost = if kind == Kind::Font { cost / 16 } else { cost };
+        let bytes = written(&object).map_or(0, <[u8]>::len);
+        let cost = self.read(bytes)?;
+        // A font is kept for each content, and only compared; one too long to keep is read again.
+        let cost = if kind == Kind::Font && bytes <= MAX_KNOWN {
+            cost / 16
+        } else {
+            cost
+        };
         Ok((Some(object), cost))
     }
 
