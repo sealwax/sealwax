@@ -176,10 +176,18 @@ impl Document {
     /// what they draw. [`Error::Unsupported`] when that is not known: a content cannot be decoded,
     /// and its resources name what no other content draws, which may be what was redacted.
     pub fn rebuilt_for_redaction(&self) -> Result<Document> {
-        let picks: Vec<PagePick> = (0..self.page_count())
+        // What its pages draw is told by the numbers of the document read again.
+        let reread;
+        let source = if self.is_modified() {
+            reread = self.reopened_keeping_numbers()?;
+            &reread
+        } else {
+            self
+        };
+        let picks: Vec<PagePick> = (0..source.page_count())
             .map(|page| PagePick::new(0, page, 0))
             .collect();
-        Self::compose_with(&[self], &picks, &CopyRules::redacted(self.drawn()?))
+        Self::compose_with(&[source], &picks, &CopyRules::redacted(source.drawn()?))
     }
 
     /// The annotations of page `id`, as written in its `/Annots` (references or dictionaries),

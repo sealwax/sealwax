@@ -108,22 +108,14 @@ impl Document {
         }
     }
 
-    /// What the pages draw and name, their annotations included.
+    /// What the pages draw and name, their annotations included, as the document was opened.
     ///
     /// # Errors
-    /// As [`Document::measure_pages`]; as [`Document::reopened_keeping_numbers`] for a modified
-    /// document, read again; [`Error::Unsupported`] when a content cannot be decoded, and its
-    /// resources name what no other draws.
+    /// As [`Document::measure_pages`]; [`Error::Unsupported`] when a content cannot be decoded, and
+    /// its resources name what no other draws.
     pub(crate) fn drawn(&self) -> Result<Drawn> {
-        let reread;
-        let reader = if self.is_modified() {
-            reread = self.reopened_keeping_numbers()?;
-            &reread
-        } else {
-            self
-        };
-        let mut walker = Walker::recording(self.measuring(), reader.data().len());
-        for page in reader.pdf.pages().iter() {
+        let mut walker = Walker::recording(self.measuring(), self.data().len());
+        for page in self.pdf.pages().iter() {
             walker.page(page)?;
             self.limits.check_time()?;
         }

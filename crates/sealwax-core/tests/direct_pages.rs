@@ -90,11 +90,19 @@ fn pages_written_in_their_tree_are_saved() {
 
 #[test]
 fn pages_written_in_their_tree_keep_what_they_name_in_a_redacted_copy() {
-    let copy = open(document()).rebuilt_for_redaction().unwrap();
-    let saved = open(copy.save(&SaveOptions::default()).unwrap());
+    let mut doc = open(document());
     let shared = page(300.0, 400.0, &["Shared"]);
     let first = page(100.0, 200.0, &["Own"]);
-    assert_eq!(pages(&saved), [first, shared.clone(), shared]);
+    let expected = [first, shared.clone(), shared];
+    let copy = doc.rebuilt_for_redaction().unwrap();
+    let saved = open(copy.save(&SaveOptions::default()).unwrap());
+    assert_eq!(pages(&saved), expected);
+    // Once changed, the document is read again, and its pages share an object it did not have.
+    let whole = Rect::from_corners(0.0, 0.0, 100.0, 200.0);
+    doc.set_crop_box(0, whole).unwrap();
+    let copy = doc.rebuilt_for_redaction().unwrap();
+    let saved = open(copy.save(&SaveOptions::default()).unwrap());
+    assert_eq!(pages(&saved), expected);
 }
 
 #[test]
