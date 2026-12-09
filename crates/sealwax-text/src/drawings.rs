@@ -17,6 +17,7 @@ use sealwax_core::Document;
 use crate::cache::with_cache;
 use crate::drawn::Bounds;
 use crate::scan::{Op, operators};
+use crate::timed::Timed;
 
 /// How far from the axes, in user space units, a turned rectangle's sides may lean and still
 /// count as along them.
@@ -151,7 +152,7 @@ pub fn drawings(
                 TypedIter::new(instrumented.as_deref().unwrap_or(content)),
                 page.resources(),
                 &mut context,
-                &mut collector,
+                &mut Timed::new(&mut collector, doc.limits()),
             );
             if annotations {
                 collector.last_filled = None;
@@ -165,7 +166,8 @@ pub fn drawings(
                         ..InterpreterSettings::default()
                     },
                 );
-                interpret_page(page, &mut context, &mut collector);
+                let mut timed = Timed::new(&mut collector, doc.limits());
+                interpret_page(page, &mut context, &mut timed);
             }
         }));
         collector.found

@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
 use hayro::hayro_interpret::encode::{EncodedShadingType, texture_dimensions};
@@ -24,8 +25,8 @@ use hayro::hayro_interpret::{
     StrokeProps, interpret_page,
 };
 use hayro::kurbo::{Affine, BezPath, PathEl, Point, Rect};
-use sealwax_core::{Error, Limits, Result};
-use sealwax_text::{CodedImage, decoded_pixel};
+use sealwax_core::{Error, Instant, Limits, Result};
+use sealwax_text::{Clock, CodedImage, decoded_pixel, stop_interpreting};
 
 /// A pixel of an image or a pattern.
 const PIXEL: f64 = 4.0;
@@ -61,10 +62,17 @@ pub(crate) fn check<'a>(
         page.xref(),
         InterpreterSettings::default(),
     );
-    interpret_page(page, &mut context, &mut meter);
-    match meter.passed() {
-        Some(what) => Err(Error::LimitExceeded { what }),
-        None => Ok(()),
+    let start = Instant::now();
+    // The meter leaves the interpreter when a bound is passed or the time is up.
+    let read = catch_unwind(AssertUnwindSafe(|| {
+        interpret_page(page, &mut context, &mut meter);
+    }));
+    limits.check_time()?;
+    match (meter.passed(), read) {
+        (Some(what), _) => Err(Error::LimitExceeded { what }),
+        (None, Err(panic)) => resume_unwind(panic),
+        // The renderer interprets the page as long again, and cannot be stopped.
+        (None, Ok(())) => limits.check_time_for(start.elapsed()),
     }
 }
 
@@ -85,6 +93,9 @@ struct Meter {
     /// The bound an image passes by itself.
     refused: Option<&'static str>,
     limits: Limits,
+    clock: Rc<Clock>,
+    /// Whether the image is the page: what passes a bound apart is told to the page first.
+    is_page: bool,
 }
 
 impl Meter {
@@ -98,6 +109,8 @@ impl Meter {
             coded: Rc::default(),
             refused: None,
             limits: *limits,
+            clock: Rc::new(Clock::new(limits)),
+            is_page: true,
         }
     }
 
@@ -105,6 +118,8 @@ impl Meter {
     fn apart(&self, width: f64, height: f64) -> Self {
         Self {
             coded: Rc::clone(&self.coded),
+            clock: Rc::clone(&self.clock),
+            is_page: false,
             ..Self::new(width, height, &self.limits)
         }
     }
@@ -116,11 +131,26 @@ impl Meter {
             self.refused
         } else if self.peak > self.limits.max_render_bytes as f64 {
             Some("max_render_bytes")
-        } else if self.drawn > self.limits.max_page_cost as f64 {
+        } else if self.drawn > self.limits.max_page_cost as f64 || self.reads_too_much() {
             Some("max_page_cost")
         } else {
             None
         }
+    }
+
+    /// Whether the images drawn apart, each in another, were read too many times already.
+    fn reads_too_much(&self) -> bool {
+        self.clock.looks() > self.limits.max_page_cost
+    }
+
+    /// Whether nothing more is to be read. Leaves the interpreter then, if it can be left.
+    fn is_done(&self) -> bool {
+        self.clock.look();
+        let done = self.passed().is_some();
+        if done && (self.is_page || self.reads_too_much()) {
+            stop_interpreting();
+        }
+        done
     }
 
     fn keep(&mut self, bytes: f64) {
@@ -274,7 +304,7 @@ impl Meter {
 
 impl<'a> Device<'a> for Meter {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
-        if self.passed().is_some() {
+        if self.is_done() {
             return;
         }
         self.mask(props.soft_mask.as_ref());
@@ -288,7 +318,7 @@ impl<'a> Device<'a> for Meter {
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        if self.passed().is_none() {
+        if !self.is_done() {
             let length = length(&clip_path.path, Affine::IDENTITY, self.target);
             self.outline(length);
         }
@@ -302,7 +332,7 @@ impl<'a> Device<'a> for Meter {
         _isolated: bool,
         _knockout: bool,
     ) {
-        if self.passed().is_none() {
+        if !self.is_done() {
             self.outline(0.0);
             self.mask(mask.as_ref());
         }
@@ -314,7 +344,7 @@ impl<'a> Device<'a> for Meter {
         props: DrawProps<'a>,
         draw_mode: &DrawMode,
     ) {
-        if self.passed().is_some() {
+        if self.is_done() {
             return;
         }
         self.mask(props.soft_mask.as_ref());
@@ -350,7 +380,7 @@ impl<'a> Device<'a> for Meter {
             f64::from(size.1),
         ));
         // The renderer decodes no image off the page.
-        if self.passed().is_some() || !area.overlaps(self.target) {
+        if self.is_done() || !area.overlaps(self.target) {
             return;
         }
         self.outline(0.0);

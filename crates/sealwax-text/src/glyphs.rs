@@ -33,13 +33,14 @@ use hayro_interpret::{
     BlendMode, CacheKey as _, ClipPath, Context, Device, DrawMode, DrawProps, Image,
     ImageDrawProps, InterpreterCache, InterpreterSettings, SoftMask, interpret,
 };
-use sealwax_core::Document;
+use sealwax_core::{Document, Limits};
 
 use crate::actual::{Key, Replacement, Structure};
 use crate::cache::with_cache;
 use crate::drawn::Bounds;
 use crate::metrics::{self, Metrics};
 use crate::scan::{name_operand, operators};
+use crate::timed::Timed;
 
 /// The units per em of glyph space in hayro's glyph transforms.
 const UNITS_PER_EM: f64 = 1000.0;
@@ -160,6 +161,7 @@ pub(crate) fn visit_glyphs(
             clips: Vec::new(),
             programs: HashMap::new(),
             found_in: HashMap::new(),
+            limits: *doc.limits(),
         };
         // What was read before the interpreter failed, if it did, is kept, as a reader keeps it.
         let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -174,7 +176,7 @@ pub(crate) fn visit_glyphs(
                 TypedIter::new(&instrumented),
                 resources,
                 &mut context,
-                &mut collector,
+                &mut Timed::new(&mut collector, doc.limits()),
             );
             if annotations && let Some(list) = page.raw().get::<Array<'_>>(b"Annots") {
                 collector.annotation = true;
@@ -350,6 +352,7 @@ fn draw_annotation<'a>(
     if !collector.details {
         collector.clips.push(target.abs());
     }
+    let limits = collector.limits;
     let mut context = Context::new(
         fit * matrix,
         EVERYWHERE,
@@ -361,7 +364,7 @@ fn draw_annotation<'a>(
         TypedIter::new(&instrumented),
         resources,
         &mut context,
-        collector,
+        &mut Timed::new(collector, &limits),
     );
 }
 
@@ -428,16 +431,24 @@ fn base_font(font: &Dict<'_>) -> Option<String> {
 }
 
 /// The fonts a form draws with, itself and the forms it draws, as `Tf` names them (None for a
-/// name its resources lack).
+/// name its resources lack). `read` has how deep each form was read, by where it is and where the
+/// resources it looks in are: it gives nothing more read again as deep.
 fn form_fonts<'a>(
     form: &Stream<'a>,
     parent: &Resources<'a>,
     depth: usize,
+    read: &mut HashMap<[usize; 3], usize>,
     found: &mut Vec<Option<Dict<'a>>>,
 ) {
     if depth > MAX_FORM_DEPTH || found.len() > 16 {
         return;
     }
+    let key =
+        [form.dict(), &parent.fonts, &parent.x_objects].map(|dict| dict.data().as_ptr().addr());
+    if read.get(&key).is_some_and(|before| *before <= depth) {
+        return;
+    }
+    read.insert(key, depth);
     let Ok(data) = form.decoded_data() else {
         return;
     };
@@ -467,7 +478,7 @@ fn form_fonts<'a>(
                             == Some(&b"Form"[..])
                     })
                 {
-                    form_fonts(&inner, resources, depth + 1, found);
+                    form_fonts(&inner, resources, depth + 1, read, found);
                 }
             }
             _ => {}
@@ -547,7 +558,7 @@ fn instrument<'a>(
                         structure = format!(" /SE {item}");
                     }
                     let mut found = Vec::new();
-                    form_fonts(&form, resources, 0, &mut found);
+                    form_fonts(&form, resources, 0, &mut HashMap::new(), &mut found);
                     match found.as_slice() {
                         [] => stack.last().copied().flatten(),
                         [Some(only)] => Some(index_of(only, false)),
@@ -622,6 +633,7 @@ struct Collector<'a, 'v> {
     clips: Vec<Rect>,
     /// The font among a form's several each glyph drawn there was found in.
     found_in: HashMap<GlyphIdentifier, Option<usize>>,
+    limits: Limits,
 }
 
 impl<'f> Collector<'f, '_> {

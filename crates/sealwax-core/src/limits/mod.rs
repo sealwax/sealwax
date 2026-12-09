@@ -164,6 +164,20 @@ impl Limits {
             _ => Ok(()),
         }
     }
+
+    /// [`Error::Timeout`] when the deadline comes before `needed` has passed.
+    ///
+    /// # Errors
+    /// [`Error::Timeout`].
+    #[doc(hidden)]
+    pub fn check_time_for(&self, needed: Duration) -> Result<()> {
+        match self.deadline {
+            Some(deadline) if deadline.saturating_duration_since(Instant::now()) < needed => {
+                Err(Error::Timeout)
+            }
+            _ => self.check_time(),
+        }
+    }
 }
 
 /// The most interpreting pages spends on each bound of [`Limits`] but time: what calibrates them.

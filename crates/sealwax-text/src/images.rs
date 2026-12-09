@@ -16,6 +16,7 @@ use sealwax_core::{Document, Limits, ObjId};
 use crate::cache::with_cache;
 use crate::coded::CodedImage;
 use crate::drawn::Bounds;
+use crate::timed::Timed;
 
 /// The most images listed for a page: a page drawing more is cut there.
 const MAX_IMAGES: usize = 100_000;
@@ -155,7 +156,7 @@ fn walk<'d>(
                 TypedIter::new(content),
                 page.resources(),
                 &mut context,
-                device,
+                &mut Timed::new(device, doc.limits()),
             );
         }));
     });

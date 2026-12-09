@@ -756,12 +756,13 @@ fn what_the_page_drew_before_is_no_longer_reached() {
         )
         .unwrap();
         assert_eq!((done.glyphs, done.forms), (4, 1));
-        for saved in [&doc, &doc.rebuilt_for_redaction().unwrap()] {
+        let copy = doc.rebuilt_for_redaction().unwrap();
+        // The stencil, never drawn, stays named in the document, and leaves its copy.
+        for (saved, names_stencil) in [(&doc, true), (&copy, false)] {
             let all = everything(saved);
             assert!(find(&all, b"(VVVV)").is_none(), "{images:?}");
             assert!(find(&all, b"FF0000FF0000").is_none(), "{images:?}");
-            // The stencil, never drawn, stays named.
-            assert!(find(&all, b"/St ").is_some(), "{images:?}");
+            assert_eq!(find(&all, b"/St ").is_some(), names_stencil, "{images:?}");
         }
     }
 }

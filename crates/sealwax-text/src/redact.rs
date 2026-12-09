@@ -47,6 +47,7 @@ use crate::area::{covered, has_surface, line_reach, meets};
 use crate::coded::CodedImage;
 use crate::images::stream_of;
 use crate::scan::{Op, Operand, dict_entries, object_end, operands, operator, operators};
+use crate::timed::Timed;
 
 /// Glyph units per em (hayro-font's).
 const UNITS: f64 = 1000.0;
@@ -548,6 +549,7 @@ fn plan(
         taken: 0,
     };
     walker.walk(Source::Page, content, page.resources(), State::default(), 0)?;
+    walker.limits.check_time()?;
     let mut plan = walker.plan;
     for (source, ops) in walker.shown {
         let mut kept: Vec<(Range<usize>, Shown)> = ops
@@ -1081,7 +1083,7 @@ impl<'a> Walker<'a, '_> {
                 TypedIter::new(drawing),
                 resources,
                 &mut context,
-                &mut grabber,
+                &mut Timed::new(&mut grabber, &self.limits),
             );
         }));
         grabber.found
