@@ -81,6 +81,10 @@ impl<'a> Walker<'a> {
     /// An image: its pixels, then what its data decodes to, up to eight bytes a pixel.
     pub(super) fn image(&mut self, image: &Stream<'_>) -> Result<()> {
         self.record(image);
+        if self.drawn.is_some() {
+            // To know what the pages draw, no image is decoded.
+            return Ok(());
+        }
         let dict = image.dict();
         let width = side(dict, b"W", b"Width").unwrap_or(0);
         let height = side(dict, b"H", b"Height").unwrap_or(0);

@@ -13,6 +13,7 @@ use super::glyphs::ShownGlyphs;
 use super::named::{Kind, written};
 use super::text::Text;
 use super::walker::{CostKey, resource_key, start_of};
+use super::work::as_u64;
 use super::{Limits, Walker};
 use crate::error::{Error, Result};
 use crate::object::ObjId;
@@ -113,10 +114,12 @@ fn number(id: ObjectIdentifier) -> Option<ObjId> {
 }
 
 impl<'a> Walker<'a> {
-    /// As [`Walker::new`], keeping what the pages draw ([`Walker::into_drawn`]).
-    pub(crate) fn recording(limits: Limits) -> Self {
+    /// As [`Walker::new`], keeping what the pages of a file of `bytes` draw
+    /// ([`Walker::into_drawn`]).
+    pub(crate) fn recording(limits: Limits, bytes: usize) -> Self {
         let mut walker = Self::new(limits);
         walker.drawn = Some(Drawn::default());
+        walker.readable = MAX_READ.saturating_add(as_u64(bytes).saturating_mul(READ_PER_BYTE));
         walker
     }
 
@@ -341,6 +344,11 @@ impl<'a> Walker<'a> {
     }
 }
 
+/// The bytes of contents read to record what the pages draw, a content again for each page that
+/// draws it with other resources: some seconds, and more for a large file.
+const MAX_READ: u64 = 1 << 30;
+const READ_PER_BYTE: u64 = 64;
+
 /// What contents name.
 const DRAWN: [Kind; 7] = [
     Kind::XObject,
@@ -389,4 +397,49 @@ fn names(data: &[u8]) -> impl Iterator<Item = Name<'_>> {
             .unwrap_or(rest.len());
         Name::new_escaped(&rest[..end])
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use hayro_syntax::Pdf;
+
+    use super::*;
+
+    /// A form without resources is read again for each page that draws it with others: a small file
+    /// would keep a copy busy for minutes.
+    #[test]
+    fn what_is_read_for_all_the_pages_is_bounded() {
+        let form = "n ".repeat(5_000);
+        let mut data = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Count 2 /Kids [5 0 R 6 0 R] >> endobj\n\
+             3 0 obj << /Length 5 >> stream\n/F Do\nendstream endobj\n\
+             4 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length {} >> stream\n\
+             {form}\nendstream endobj\n",
+            form.len()
+        );
+        for page in [5, 6] {
+            data += &format!(
+                "{page} 0 obj << /Type /Page /Parent 2 0 R /Contents 3 0 R \
+                 /Resources << /XObject << /F 4 0 R >> >> >> endobj\n"
+            );
+        }
+        data += "trailer << /Root 1 0 R >>\n";
+        let pdf = Pdf::new(data.into_bytes()).unwrap();
+        for (readable, is_read) in [(15_000, false), (25_000, true)] {
+            let mut walker = Walker::recording(Limits::default(), 0);
+            walker.readable = readable;
+            let read = pdf
+                .pages()
+                .iter()
+                .try_for_each(|page| walker.page(page).map(|_| ()));
+            match read {
+                Ok(()) => assert!(is_read, "{readable}"),
+                Err(Error::LimitExceeded { what: "contents" }) => assert!(!is_read, "{readable}"),
+                Err(other) => panic!("{readable}: {other:?}"),
+            }
+        }
+    }
 }

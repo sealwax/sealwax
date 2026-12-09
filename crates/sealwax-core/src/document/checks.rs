@@ -122,7 +122,7 @@ impl Document {
         } else {
             self
         };
-        let mut walker = Walker::recording(self.measuring());
+        let mut walker = Walker::recording(self.measuring(), reader.data().len());
         for page in reader.pdf.pages().iter() {
             walker.page(page)?;
             self.limits.check_time()?;

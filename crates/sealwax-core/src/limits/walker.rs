@@ -70,6 +70,8 @@ pub(crate) struct Walker<'a> {
     pub(super) led: HashMap<(bool, usize), u64>,
     /// What looking for the images written in the contents may still cost.
     searchable: u64,
+    /// The bytes of contents that may still be read to record what the pages draw.
+    pub(super) readable: u64,
     pub(super) frame: Frame,
     ticks: u32,
     pub(crate) peaks: Peaks,
@@ -90,6 +92,7 @@ impl<'a> Walker<'a> {
             unread: Unread::default(),
             led: HashMap::new(),
             searchable: MAX_SEARCHED,
+            readable: u64::MAX,
             frame: Frame::default(),
             ticks: 0,
             peaks: Peaks::default(),
@@ -203,12 +206,14 @@ impl<'a> Walker<'a> {
     }
 
     /// What looking for the end of the images written in `data` costs hayro. Nothing else bounds
-    /// it for all the contents of a document whose pages are only recorded.
+    /// it, or what is read, for all the contents of a document whose pages are only recorded.
     fn images_in(&mut self, data: &[u8]) -> Result<u64> {
         let cost = inline_images::check(data, &self.limits)?;
         if self.drawn.is_some() {
             let left = self.searchable.checked_sub(cost);
             self.searchable = left.ok_or(exceeded("inline images"))?;
+            let left = self.readable.checked_sub(as_u64(data.len()));
+            self.readable = left.ok_or(exceeded("contents"))?;
         }
         Ok(cost)
     }
