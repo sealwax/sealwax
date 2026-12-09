@@ -18,11 +18,16 @@ fn segment(number: u32, kind: u8, data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The page of an image, then its segments.
+fn page() -> Vec<u8> {
+    let side = SIDE.to_be_bytes();
+    segment(0, 48, &[&side[..], &side, &[0; 11]].concat())
+}
+
 /// An image with `regions`, each as large as it, of segment type `kind`.
 fn image(kind: u8, regions: u32) -> Vec<u8> {
     let side = SIDE.to_be_bytes();
-    let page = [&side[..], &side, &[0; 11]].concat();
-    let mut data = segment(0, 48, &page);
+    let mut data = page();
     // At 0, 0; arithmetic coding with the usual neighbours, then nothing to decode.
     let usual = [0, 3, 0xff, 0xfd, 0xff, 2, 0xfe, 0xfe, 0xfe];
     let region = [&side[..], &side, &[0; 9], &usual, &[0; 8]].concat();
@@ -87,4 +92,26 @@ fn decoding_stops_at_the_deadline() {
         "{:?}",
         start.elapsed()
     );
+}
+
+/// hayro looks at the cancel handle at each row of a region coded with MMR: a tall scan, with
+/// symbols beside it, was refused. Its rows still count.
+#[test]
+fn rows_coded_with_mmr_count_as_rows() {
+    let side = SIDE.to_be_bytes();
+    // Each row as the one above, blank: a bit.
+    let rows = vec![0xff; usize::try_from(SIDE / 8).unwrap()];
+    let region = [&side[..], &side, &[0; 9], &[1], &rows].concat();
+    // No symbol, coded with Huffman tables.
+    let symbols = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut limits = Limits::default();
+    limits.max_image_pixels = 2_000_000;
+    for (regions, expected) in [(1, Ok(SIDE)), (4, Err("max_image_pixels".to_owned()))] {
+        let mut data = page();
+        for number in 1..=regions {
+            data.extend(segment(number, 38, &region));
+        }
+        data.extend(segment(regions + 1, 0, &symbols));
+        assert_eq!(extracted(&data, limits), expected, "{regions}");
+    }
 }

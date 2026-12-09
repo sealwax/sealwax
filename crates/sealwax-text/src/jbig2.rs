@@ -12,6 +12,10 @@ use sealwax_core::{Error, Limits, Result};
 const BETWEEN_CHECKS: u64 = 1 << 16;
 /// How many times over the image the regions of ordinary data draw, at most.
 const ORDINARY: u64 = 2;
+/// What decoding a row coded with MMR is counted as, at least, in pixels.
+const ROW_AT_LEAST: u64 = 64;
+/// Two ends of line: the end of the rows of a region coded with MMR.
+const END_OF_ROWS: [u8; 3] = [0x00, 0x10, 0x01];
 
 /// The size of JBIG2 image `image`, of data `data`, and the pixels decoding it works on.
 ///
@@ -43,14 +47,20 @@ fn passed() -> Error {
     }
 }
 
-/// The pixels decoding `data` works on, counted as it is decoded.
+/// The pixels decoding `data` works on, counted as it is decoded. hayro-ccitt looks at the cancel
+/// handle at each row of a region coded with MMR, not after so many pixels: those regions are
+/// decoded apart, each row counted as what it is, then the rest without their rows.
 fn measured(image: &Stream<'_>, data: &[u8], limits: &Limits) -> Result<u64> {
+    let (rest, rows) = match without_rows(data) {
+        Some((rest, regions)) => (rest, rows_work(&regions, limits)?),
+        None => (data.to_vec(), 0),
+    };
     let checks = Arc::new(AtomicU64::new(0));
     let (seen, bounds) = (Arc::clone(&checks), *limits);
+    let counted = move |checks: u64| checks.saturating_mul(BETWEEN_CHECKS).saturating_add(rows);
     let cancel = move || {
         let seen = seen.fetch_add(1, Ordering::Relaxed);
-        seen.saturating_mul(BETWEEN_CHECKS) > bounds.max_image_pixels
-            || bounds.check_time().is_err()
+        counted(seen) > bounds.max_image_pixels || bounds.check_time().is_err()
     };
     let settings = DecodeSettings {
         cancel: Some(CancelHandle::new(cancel)),
@@ -60,14 +70,12 @@ fn measured(image: &Stream<'_>, data: &[u8], limits: &Limits) -> Result<u64> {
     // What the decoder cannot read, the renderer cannot either.
     let shared = shared.map(|shared| Globals::new(&shared, &settings));
     if let Ok(shared) = shared.transpose()
-        && let Ok(page) = Page::new_embedded(data, shared.as_ref(), &settings)
+        && let Ok(page) = Page::new_embedded(&rest, shared.as_ref(), &settings)
     {
         let _ = page.decode();
     }
     limits.check_time()?;
-    let work = checks
-        .load(Ordering::Relaxed)
-        .saturating_mul(BETWEEN_CHECKS);
+    let work = counted(checks.load(Ordering::Relaxed));
     if work > limits.max_image_pixels.saturating_add(BETWEEN_CHECKS) {
         return Err(passed());
     }
@@ -95,6 +103,91 @@ fn regions(data: &[u8]) -> Option<u64> {
         }
     }
     Some(pixels)
+}
+
+/// A generic region coded with MMR: its width, its height and its rows.
+struct Coded<'d> {
+    width: u32,
+    height: u32,
+    rows: &'d [u8],
+}
+
+/// `data` with the regions coded with MMR that it draws left without rows, as large and drawn as
+/// they were, and those regions. None when it has none, or a segment it cannot read.
+fn without_rows(data: &[u8]) -> Option<(Vec<u8>, Vec<Coded<'_>>)> {
+    let (mut out, mut regions) = (Vec::with_capacity(data.len()), Vec::new());
+    let mut rest = data;
+    while !rest.is_empty() {
+        let before = rest;
+        let (kind, length) = segment(&mut rest)?;
+        let header = &before[..before.len() - rest.len()];
+        let body = rest.split_off(..length)?;
+        // Their size, where they go and how they are drawn, then how they are coded.
+        let coded =
+            matches!(kind, 36 | 38 | 39) && body.get(17).is_some_and(|flags| flags & 1 == 1);
+        if !coded {
+            out.extend_from_slice(header);
+            out.extend_from_slice(body);
+            continue;
+        }
+        let side = |at: usize| Some(u32::from_be_bytes(body.get(at..at + 4)?.try_into().ok()?));
+        let (width, height) = (side(0)?, side(4)?);
+        regions.push(Coded {
+            width,
+            height,
+            rows: &body[18..],
+        });
+        let kept = [&body[..18], &END_OF_ROWS].concat();
+        out.extend_from_slice(&header[..header.len() - 4]);
+        out.extend_from_slice(&u32::try_from(kept.len()).ok()?.to_be_bytes());
+        out.extend_from_slice(&kept);
+    }
+    (!regions.is_empty()).then_some((out, regions))
+}
+
+/// What decoding the rows of `regions` works on, in pixels.
+///
+/// # Errors
+/// [`Error::LimitExceeded`] for more than [`Limits::max_image_pixels`].
+fn rows_work(regions: &[Coded<'_>], limits: &Limits) -> Result<u64> {
+    let checks = Arc::new(AtomicU64::new(0));
+    let mut work: u64 = 0;
+    for region in regions {
+        checks.store(0, Ordering::Relaxed);
+        let (seen, bounds) = (Arc::clone(&checks), *limits);
+        // A check at each row.
+        let row = u64::from(region.width).max(ROW_AT_LEAST);
+        let before = work;
+        let cancel = move || {
+            let rows = seen.fetch_add(1, Ordering::Relaxed);
+            before.saturating_add(rows.saturating_mul(row)) > bounds.max_image_pixels
+                || bounds.check_time().is_err()
+        };
+        let settings = hayro_ccitt::DecodeSettings {
+            columns: region.width,
+            rows: region.height,
+            end_of_block: true,
+            end_of_line: false,
+            rows_are_byte_aligned: false,
+            encoding: hayro_ccitt::EncodingMode::Group4,
+            strict: false,
+            cancel: Some(hayro_ccitt::CancelHandle::new(cancel)),
+        };
+        let _ = hayro_ccitt::decode(region.rows, &mut Rows, &settings);
+        limits.check_time()?;
+        work = work.saturating_add(checks.load(Ordering::Relaxed).saturating_mul(row));
+        if work > limits.max_image_pixels {
+            return Err(passed());
+        }
+    }
+    Ok(work)
+}
+
+/// Rows decoded, which only their number matters for.
+struct Rows;
+
+impl hayro_ccitt::Decoder for Rows {
+    fn push_row(&mut self, _: &[u32]) {}
 }
 
 /// The type of the segment at the start of `rest` and the bytes of its data, which its header is

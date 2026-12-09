@@ -1218,6 +1218,7 @@ name = "sealwax-text"
 version = "0.14.1"
 dependencies = [
  "flate2",
+ "hayro-ccitt",
  "hayro-font",
  "hayro-interpret",
  "hayro-jbig2",
