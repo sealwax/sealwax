@@ -618,3 +618,21 @@ fn text_that_clipped_clips_nothing_once_taken_out() {
         );
     }
 }
+
+/// A point moved to and left draws nothing: a path is not taken out for one under an area.
+#[test]
+fn a_point_moved_to_and_left_is_not_drawn() {
+    for content in [
+        "1 0 0 rg 10 10 m 50 10 l 50 50 l h 200 200 m f",
+        "1 0 0 RG 5 w 10 10 m 50 10 l 200 200 m S",
+        "1 0 0 rg 200 200 m 10 10 40 40 re f",
+        "1 0 0 rg 200 200 m 210 210 m 10 10 m 50 10 l 50 50 l f",
+    ] {
+        let mut doc = document(content, "", &[]);
+        let options = RedactOptions::default();
+        let found = redacted(&mut doc, 0, [190.0, 190.0, 220.0, 220.0], options);
+        assert_eq!(found.paths, 0, "{content}");
+        let found = redacted(&mut doc, 0, [0.0, 0.0, 60.0, 60.0], options);
+        assert_eq!(found.paths, 1, "{content}");
+    }
+}

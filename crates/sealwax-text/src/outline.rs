@@ -128,6 +128,9 @@ pub(crate) struct Outline {
     current: Point,
     /// The directions the subpath being built starts and arrives in, once it goes somewhere.
     directions: Option<(Vec2, Vec2)>,
+    /// The point moved to, placed and before any matrix, until a segment starts from it: a point
+    /// moved to and left draws nothing.
+    moved: Option<(Point, Point)>,
 }
 
 impl Outline {
@@ -169,9 +172,23 @@ impl Outline {
                 .map(Point::from)
                 .to_vec();
         }
-        for point in &points {
-            extend(&mut self.bounds, matrix * *point);
-            extend(&mut self.unplaced, *point);
+        let moved = self.moved.take();
+        match (operator, points.as_slice()) {
+            (b"m", [.., point]) => self.moved = Some((matrix * *point, *point)),
+            // A rectangle starts where it is.
+            (b"re", _) => {}
+            _ => {
+                if let Some((placed, unplaced)) = moved {
+                    extend(&mut self.bounds, placed);
+                    extend(&mut self.unplaced, unplaced);
+                }
+            }
+        }
+        if operator != b"m" {
+            for point in &points {
+                extend(&mut self.bounds, matrix * *point);
+                extend(&mut self.unplaced, *point);
+            }
         }
         match (operator, points.as_slice()) {
             (b"h", _) => self.close(),
