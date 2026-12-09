@@ -84,9 +84,14 @@ fn with_fonts(
     for (at, body) in extra.iter().enumerate() {
         objects.push((12 + at, (*body).to_owned()));
     }
+    written(&objects)
+}
+
+/// A document of `objects`, by number; 1 is the catalog.
+fn written(objects: &[(usize, String)]) -> Document {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
-    for (number, body) in &objects {
+    for (number, body) in objects {
         offsets.push(out.len());
         out.extend_from_slice(format!("{number} 0 obj\n{body}\nendobj\n").as_bytes());
     }
@@ -572,4 +577,38 @@ fn stroked_text_is_extracted_and_fill_then_stroke_appears_once() {
         "",
     );
     assert_eq!(words(&doc, 0, false).unwrap()[0].text, "ABCD");
+}
+
+/// hayro hands the glyphs of all text over in the same memory: text stroked after text filled was
+/// taken for the line around it, in a form.
+#[test]
+fn text_stroked_after_text_filled_in_a_form_is_there() {
+    let shown = "BT /C 20 Tf 50 700 Td (FILLED) Tj 1 Tr (STROKE) Tj (SECOND) Tj 2 Tr (BOTH) Tj ET";
+    let objects = [
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R \
+             /Resources << /XObject << /X 5 0 R >> >> >>"
+                .to_owned(),
+        ),
+        (4, stream("", "/X Do")),
+        (
+            5,
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /C 6 0 R >> >>",
+                shown,
+            ),
+        ),
+        (
+            6,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_owned(),
+        ),
+    ];
+    let doc = written(&objects);
+    assert_eq!(
+        text(&glyphs(&doc, 0, false).unwrap()),
+        "FILLEDSTROKESECONDBOTH"
+    );
 }

@@ -17,6 +17,7 @@
 //! font it draws a font not embedded with to that font's widths: the em is taken before.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_font::{CharCode, FontCache, FontGlyph, GlyphIdentifier};
@@ -610,6 +611,30 @@ struct Open {
     replacement: Option<Replacement>,
 }
 
+/// What tells a run of glyphs from another: their codes and where they are drawn. hayro passes
+/// the runs of all text in the same memory.
+fn run_key(run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    props
+        .transform
+        .as_coeffs()
+        .map(f64::to_bits)
+        .hash(&mut hasher);
+    for glyph in run.glyphs() {
+        let code = match &**glyph {
+            HayroGlyph::Outline(outline) => outline.char_code(),
+            HayroGlyph::Type3(inner) => inner.char_code(),
+        };
+        code.hash(&mut hasher);
+        glyph
+            .transform()
+            .as_coeffs()
+            .map(f64::to_bits)
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 struct Collector<'a, 'v> {
     /// The fonts the sequences of the content read name.
     fonts: Vec<Font<'a>>,
@@ -618,7 +643,7 @@ struct Collector<'a, 'v> {
     details: bool,
     error: Option<sealwax_core::Error>,
     /// The preceding fill run in this marked sequence, to skip its matching stroke.
-    last_run: Option<usize>,
+    last_run: Option<u64>,
     /// Text and placement of the last glyph not overdrawn.
     shown: Option<(String, Point, f64)>,
     structure: Structure<'a>,
@@ -766,7 +791,7 @@ impl<'a> Device<'a> for Collector<'_, '_> {
             return;
         }
         // A text filled then stroked comes as two runs of the same glyphs.
-        let identity = run.glyphs().as_ptr() as usize;
+        let identity = run_key(run, &props);
         if matches!(mode, DrawMode::Stroke(_)) && self.last_run == Some(identity) {
             return;
         }
