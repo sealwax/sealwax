@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use sealwax_core::{Document, Object, OpenOptions, SaveOptions};
+use sealwax_core::{Document, ObjId, Object, OpenOptions, SaveOptions};
 use sealwax_pdfa::{Level, Options, Report, convert};
 
 /// A PDF made of `objects` (`(number, body)`, object 1 the catalog), with `trailer` added to
@@ -1355,4 +1355,39 @@ fn files_associated_through_af_are_described() {
         let file = get(&doc, key(key(&spec, b"EF"), b"F"));
         assert_eq!(key(&file, b"Subtype").as_name(), Some(mime));
     }
+}
+
+/// A page that names no parent inherits from the node that names it.
+#[test]
+fn the_resources_of_a_page_without_a_parent_are_converted() {
+    let tree = |page: &str| {
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+        let objects = [
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (
+                2,
+                format!(
+                    "<< /Type /Pages /Kids [{page}] /Count 1 /MediaBox [0 0 200 200] \
+                     /Resources << /Font << /F {font} >> >> >>"
+                ),
+            ),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_owned(),
+            ),
+            (4, stream("", "BT /F 12 Tf 20 100 Td (abc) Tj ET")),
+            (5, "<< /Type /Page /Contents 4 0 R >>".to_owned()),
+        ];
+        let (doc, report) = convert_and_reopen(build(&objects, ""), Level::B);
+        let numbers = (1..40).filter_map(|number| doc.object(ObjId::new(number)).unwrap());
+        let embedded = numbers.filter(|object| {
+            let has = |key: &[u8]| object.as_dict().is_some_and(|dict| dict.contains_key(key));
+            has(b"FontFile2") || has(b"FontFile3")
+        });
+        (embedded.count(), format!("{report:?}"))
+    };
+    let expected = tree("3 0 R");
+    assert_eq!(expected.0, 1, "{}", expected.1);
+    assert_eq!(tree("5 0 R"), expected);
+    assert_eq!(tree("<< /Type /Page /Contents 4 0 R >>"), expected);
 }

@@ -253,11 +253,13 @@ impl<'a> Scanner<'a> {
                         handed = known.clone();
                         break;
                     }
-                    match self.pdf.xref().get::<Dict<'a>>(id) {
-                        Some(node) => node,
-                        None => break,
-                    }
+                    let Some(node) = self.pdf.xref().get::<Dict<'a>>(id) else {
+                        break;
+                    };
+                    unknown.push(id);
+                    node
                 }
+                // Written in another, whose number it has.
                 Some(MaybeRef::NotRef(node)) => node,
                 None => break,
             };
@@ -265,23 +267,18 @@ impl<'a> Scanner<'a> {
                 Some(MaybeRef::Ref(reference)) => {
                     let resources = self.pdf.xref().get::<Dict<'a>>(reference.into());
                     handed = Handed::Shared(resources, obj_id(reference));
-                    unknown.push(node);
                     break;
                 }
                 Some(MaybeRef::NotRef(resources)) => {
                     handed = Handed::Direct(resources);
-                    unknown.push(node);
                     break;
                 }
                 None => {}
             }
             parent = self.doc.node_above(&node);
-            unknown.push(node);
         }
-        for node in unknown {
-            if let Some(id) = node.obj_id() {
-                self.handed_down.insert(id, handed.clone());
-            }
+        for id in unknown {
+            self.handed_down.insert(id, handed.clone());
         }
         match handed {
             Handed::Nothing => (None, own),
