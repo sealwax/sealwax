@@ -6,16 +6,15 @@
 //! into codes and each code placed with the font's own reading and advance (hayro-font), the
 //! glyph boxed from its advance and from 0.2 em below its baseline to 0.8 em above it, with all its
 //! outline, the line drawn around it, or what its procedure draws (Type 3). A glyph whose box
-//! overlaps an area by any surface is taken out. Its operator is written again as a
-//! `TJ` whose kept codes are where they were: each run of codes taken out becomes the adjustment
-//! that moves as far as they did, so that nothing after them moves.
+//! overlaps an area by any surface is taken out. Its operator is written again as a `TJ` whose kept
+//! codes are where they were: each run of codes taken out becomes the adjustment that moves as far
+//! as they did, so that nothing after them moves.
 //!
 //! Text in a hidden optional content group is read like any other: hidden is not gone. So is the
 //! group of a soft mask, where a graphics state sets it: what it shows, all that is painted through
-//! it shows. A form
-//! XObject that loses text is written anew for this page, the page's resources pointing to the
-//! copy, so that the other pages drawing the form keep it whole; what the page no longer draws
-//! (the form, an image written anew or taken out) leaves its resources.
+//! it shows. A form XObject that loses text is written anew for this page, the page's resources
+//! pointing to the copy, so that the other pages drawing the form keep it whole; what the page no
+//! longer draws (the form, an image written anew or taken out) leaves its resources.
 //!
 //! What stands for content taken out goes with it: the `/ActualText`, `/Alt` and `/E` of the
 //! marked-content sequences it was in (readers read them in its place), and of the structure

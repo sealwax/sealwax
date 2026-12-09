@@ -23,8 +23,8 @@ All notable changes to sealwax are recorded here. The format follows
 - A page that names no `/Parent`, or one that does not exist, kept its size and lost the resources it
   inherits once saved, copied or converted to PDF/A: they come from the node that names it.
 - Resources written in the page tree, and inherited by several pages, are written once when the
-  document is saved or its pages are copied. Each page had its own: 100 KB of pages sharing a long
-  list of fonts could become 70 MB.
+  document is saved or its pages are copied. Each page had its own: a file of 233 KB became one of
+  8.9 MB, and is now one of 32 KB.
 - The pages written in the page tree itself, and not as objects of their own, can be modified and
   saved: each took the place of the object around it, and the document could not be saved. An
   incremental save of such a document, once modified, is refused (`Unsupported`).
