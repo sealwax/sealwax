@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use sealwax_core::{Document, Error, ObjId, OpenOptions};
+use sealwax_core::{Document, Error, Limits, ObjId, OpenOptions, SaveOptions};
 use sealwax_text::{ImageFormat, extract_image, images};
 
 const JPEG: &[u8] = include_bytes!("data/scan-16x16.jpg");
@@ -197,4 +197,45 @@ fn an_image_larger_than_declared_is_refused_before_it_is_decoded() {
             })
         ));
     }
+}
+
+/// A pixel may have 32 colorants: 1 KB took 8 GB, its data being made up.
+#[test]
+fn an_image_that_takes_too_much_to_decode_is_refused() {
+    let colorants: String = (0..32).map(|colorant| format!("/C{colorant} ")).collect();
+    let space = format!("[/DeviceN [{colorants}] /DeviceGray 6 0 R]");
+    let drawn = |space: &str| {
+        let image = format!(
+            "/Type /XObject /Subtype /Image /Width 500 /Height 500 /BitsPerComponent 8 \
+             /ColorSpace {space}"
+        );
+        let doc = build(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R \
+              /Resources << /XObject << /I 5 0 R >> >> >>"
+                .to_vec(),
+            stream("", b"q 100 0 0 100 0 0 cm /I Do Q"),
+            stream(&image, b"x"),
+            stream(
+                &format!(
+                    "/FunctionType 4 /Domain [{}] /Range [0 1]",
+                    "0 1 ".repeat(32)
+                ),
+                format!("{{ {}}}", "pop ".repeat(31)).as_bytes(),
+            ),
+        ]);
+        let mut limits = Limits::default();
+        limits.max_render_bytes = 4_000_000;
+        let data = doc.save(&SaveOptions::default()).unwrap();
+        let doc = Document::open(data, &OpenOptions::default().limits(limits)).unwrap();
+        extract_image(&doc, 0, 0)
+    };
+    assert!(drawn("/DeviceRGB").is_ok());
+    assert!(matches!(
+        drawn(&space),
+        Err(Error::LimitExceeded {
+            what: "max_render_bytes"
+        })
+    ));
 }

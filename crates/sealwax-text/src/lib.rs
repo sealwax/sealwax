@@ -31,7 +31,7 @@ mod scan;
 
 pub use cache::release_cache;
 #[doc(hidden)]
-pub use coded::CodedImage;
+pub use coded::{CodedImage, decoded_pixel};
 pub use drawings::{Drawings, Painted, drawings};
 pub use drawn::{Bounds, Drawn, DrawnGlyph, drawn};
 pub use glyphs::{TextGlyph, glyphs};

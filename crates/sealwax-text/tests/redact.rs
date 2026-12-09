@@ -1148,3 +1148,59 @@ fn a_form_drawn_many_times_loses_its_text_in_each() {
     assert_eq!((done.forms, done.glyphs), (2_000, 12_000));
     assert!(find(&everything(&doc), b"SECRET").is_none());
 }
+
+/// Another name of what was redacted, which nothing draws, led to it as it was before.
+#[test]
+fn another_name_of_what_was_redacted_goes_too() {
+    let extra = [
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >>",
+            "BT /F1 12 Tf 300 400 Td (SECRET) Tj ET",
+        ),
+    ];
+    let area = [Rect::from_corners(290.0, 390.0, 600.0, 440.0)];
+    let resources = "/XObject << /X 6 0 R /Also 6 0 R >>";
+    let mut doc = page("/X Do", resources, &extra);
+    redact(&mut doc, 0, &area, &RedactOptions::default()).unwrap();
+    assert!(find(&everything(&doc), b"SECRET").is_none());
+
+    // Drawn away from the area by that name, it stays for that drawing.
+    let mut doc = page("/X Do q 1 0 0 1 -200 0 cm /Also Do Q", resources, &extra);
+    redact(&mut doc, 0, &area, &RedactOptions::default()).unwrap();
+    assert_eq!(text(&glyphs(&reopened(&doc), 0, false).unwrap()), "SECRET");
+}
+
+#[test]
+fn another_name_of_a_pattern_taken_out_goes_too() {
+    let content = "/Pattern cs /P0 scn 100 100 200 200 re f";
+    let resources = "/Pattern << /P0 5 0 R /P1 5 0 R >>";
+    let mut doc = page(content, resources, &pattern_objects());
+    let area = Rect::from_corners(90.0, 90.0, 200.0, 320.0);
+    redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+    assert!(find(&everything(&doc), b"LEAK-").is_none());
+}
+
+/// Pages often share their resources: the other page still names what was redacted on this one.
+#[test]
+fn a_rebuilt_copy_leaves_behind_what_only_shared_resources_name() {
+    let mut doc = document("/Fm Do", "BT /F1 12 Tf 72 700 Td (Other) Tj ET");
+    let area = Rect::from_corners(90.0, 490.0, 400.0, 520.0);
+    redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+    let rebuilt = doc.rebuilt_for_redaction().unwrap();
+    assert!(find(&everything(&rebuilt), b"private").is_none());
+    assert_eq!(
+        text(&glyphs(&reopened(&rebuilt), 1, false).unwrap()),
+        "Other"
+    );
+
+    // Drawn by the other page, it stays for that page.
+    let mut doc = document("/Fm Do", "/Fm Do");
+    redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+    let rebuilt = reopened(&doc.rebuilt_for_redaction().unwrap());
+    assert_eq!(text(&glyphs(&rebuilt, 0, false).unwrap()), "");
+    assert_eq!(
+        text(&glyphs(&rebuilt, 1, false).unwrap()),
+        "inside form private"
+    );
+}

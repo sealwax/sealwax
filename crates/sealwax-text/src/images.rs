@@ -99,8 +99,9 @@ pub fn images(doc: &Document, page_index: usize) -> sealwax_core::Result<Vec<Pag
 /// # Errors
 /// [`sealwax_core::Error::InvalidArgument`] for a page the document does not have, or an image
 /// it does not draw; [`sealwax_core::Error::LimitExceeded`] for an image of more pixels than
-/// [`sealwax_core::Limits::max_image_pixels`]; [`sealwax_core::Error::Malformed`] for one that
-/// cannot be decoded; as [`images`].
+/// [`sealwax_core::Limits::max_image_pixels`], or that takes more than
+/// [`sealwax_core::Limits::max_render_bytes`] to decode; [`sealwax_core::Error::Malformed`] for
+/// one that cannot be decoded; as [`images`].
 pub fn extract_image(
     doc: &Document,
     page_index: usize,

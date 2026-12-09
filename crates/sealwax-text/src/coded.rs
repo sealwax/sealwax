@@ -1,8 +1,8 @@
 //! What an image's own data say of it: a JPEG 2000 or JBIG2 image is decoded to the size they
-//! give it, whatever its dictionary declares.
+//! give it, and a fax to the one its parameters do, whatever its dictionary declares.
 
 use hayro_interpret::hayro_syntax::Filter;
-use hayro_interpret::hayro_syntax::object::Stream;
+use hayro_interpret::hayro_syntax::object::{Object, Stream};
 use sealwax_core::{Error, Limits, Result};
 
 /// What opens a JPEG 2000 codestream: its first two markers.
@@ -33,6 +33,12 @@ impl CodedImage {
         let coded = match image.filters().last() {
             Some(Filter::JpxDecode) => jpeg2000(&limits.image_data(image)?),
             Some(Filter::Jbig2Decode) => jbig2(&limits.image_data(image)?),
+            Some(Filter::CcittFaxDecode) => limits.fax(image)?.map(|(width, height)| Self {
+                width,
+                height,
+                components: 1,
+                halvings: 0,
+            }),
             _ => None,
         };
         match coded {
@@ -43,17 +49,37 @@ impl CodedImage {
         }
     }
 
-    /// Check that `image` and its masks are decoded to no more pixels than
-    /// [`Limits::max_image_pixels`].
+    /// Check that `image`, and each of its masks, are decoded to no more pixels than
+    /// [`Limits::max_image_pixels`] and take no more than [`Limits::max_render_bytes`] to decode.
     ///
     /// # Errors
-    /// As [`CodedImage::read`].
+    /// [`Error::LimitExceeded`] naming `max_render_bytes`; as [`CodedImage::read`].
     pub(crate) fn check(image: &Stream<'_>, limits: &Limits) -> Result<()> {
-        Self::read(image, limits)?;
+        Self::check_one(image, limits)?;
         for key in [&b"SMask"[..], b"Mask"] {
             if let Some(mask) = image.dict().get::<Stream<'_>>(key) {
-                Self::read(&mask, limits)?;
+                Self::check_one(&mask, limits)?;
             }
+        }
+        Ok(())
+    }
+
+    fn check_one(image: &Stream<'_>, limits: &Limits) -> Result<()> {
+        let coded = Self::read(image, limits)?;
+        let dict = image.dict();
+        let side = |short: &[u8], long: &[u8]| {
+            let side = dict.get::<u32>(short).or_else(|| dict.get(long));
+            f64::from(side.unwrap_or(0))
+        };
+        let pixels = match coded {
+            Some(coded) => f64::from(coded.width) * f64::from(coded.height),
+            None => side(b"W", b"Width") * side(b"H", b"Height"),
+        };
+        #[allow(clippy::cast_precision_loss)]
+        if pixels * decoded_pixel(image, coded) > limits.max_render_bytes as f64 {
+            return Err(Error::LimitExceeded {
+                what: "max_render_bytes",
+            });
         }
         Ok(())
     }
@@ -111,4 +137,71 @@ fn jbig2(data: &[u8]) -> Option<CodedImage> {
         components: 1,
         halvings: 0,
     })
+}
+
+/// What decoding `image` takes for each pixel, until what asked for it has its own copy. hayro reads the
+/// short name of an entry first, in the content or not.
+#[doc(hidden)]
+#[must_use]
+pub fn decoded_pixel(image: &Stream<'_>, coded: Option<CodedImage>) -> f64 {
+    let dict = image.dict();
+    let stencil = dict
+        .get::<bool>(b"IM")
+        .or_else(|| dict.get::<bool>(b"ImageMask"))
+        .unwrap_or(false);
+    let (components, gray) = if stencil {
+        (1.0, true)
+    } else {
+        components(image)
+    };
+    let bits = dict
+        .get::<u8>(b"BPC")
+        .or_else(|| dict.get::<u8>(b"BitsPerComponent"))
+        .unwrap_or(if stencil { 1 } else { 8 });
+    let colours = if gray { 1.0 } else { 3.0 };
+    match image.filters().last() {
+        // Several buffers of 4 bytes for each component.
+        Some(Filter::JpxDecode) => {
+            let components = coded.map_or(components, |coded| f64::from(coded.components));
+            4.0 * (2.0 * components + 4.0)
+        }
+        Some(Filter::DctDecode) => components + colours,
+        // The samples, in a buffer that grew to hold them.
+        _ => 2.25 * components * f64::from(bits) / 8.0 + colours,
+    }
+}
+
+/// The components of an image's colour space, 4 when it does not say, and whether it is gray.
+fn components(image: &Stream<'_>) -> (f64, bool) {
+    let dict = image.dict();
+    let named = |name: &[u8]| match name {
+        b"DeviceGray" | b"G" | b"CalGray" => (1.0, true),
+        b"Indexed" | b"I" | b"Separation" => (1.0, false),
+        b"DeviceRGB" | b"RGB" | b"CalRGB" | b"Lab" => (3.0, false),
+        _ => (4.0, false),
+    };
+    let space = dict
+        .get::<Object<'_>>(b"CS")
+        .or_else(|| dict.get::<Object<'_>>(b"ColorSpace"));
+    match space {
+        Some(Object::Name(name)) => named(&name),
+        Some(Object::Array(space)) => {
+            let mut parts = space.iter::<Object<'_>>();
+            let Some(Object::Name(family)) = parts.next() else {
+                return (4.0, false);
+            };
+            match (family.as_ref(), parts.next()) {
+                (b"ICCBased", Some(Object::Stream(profile))) => {
+                    let components = profile.dict().get::<u8>(b"N").unwrap_or(4);
+                    (f64::from(components), components == 1)
+                }
+                (b"DeviceN", Some(Object::Array(colorants))) => {
+                    let components = u32::try_from(colorants.raw_iter().count());
+                    (f64::from(components.unwrap_or(u32::MAX)), false)
+                }
+                (family, _) => named(family),
+            }
+        }
+        _ => (4.0, false),
+    }
 }

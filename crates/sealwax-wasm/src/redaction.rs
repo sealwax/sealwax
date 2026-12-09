@@ -144,7 +144,8 @@ impl Document {
     /// `/Resources`, `/Contents`, `/Annots` and `/Group`; the widgets and hidden annotations are
     /// taken out; the optional content is kept, so that a layer turned off stays off; the form,
     /// the document information, the XMP metadata, the outline and the embedded files stay
-    /// behind.
+    /// behind, as do the forms, images and tiling patterns no page draws, even when its resources
+    /// name them, and the private data, the metadata and the attached files of those drawn.
     ///
     /// # Errors
     /// A `PdfError`.

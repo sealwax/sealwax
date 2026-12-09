@@ -197,7 +197,7 @@ impl Document {
         };
         doc.limits().check_stream(&stream)?;
         stream
-            .decoded()
+            .decoded_data()
             .map(|data| data.into_owned())
             .map_err(|_| Error::Malformed)
     }

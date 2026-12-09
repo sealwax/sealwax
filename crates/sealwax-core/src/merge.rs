@@ -1,10 +1,11 @@
 //! Documents made of the pages of others: an empty document, and pages appended from another,
 //! with everything they reach copied and renumbered.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use crate::copy_rules::{CopyRules, kept_of_page};
 use crate::document::{Document, OpenOptions};
 use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
@@ -95,10 +96,7 @@ impl Document {
     /// [`Error::InvalidArgument`] when `picks` is empty, or names a source or a page that does
     /// not exist, or a page twice; as [`Document::append_pages`].
     pub fn compose(sources: &[&Document], picks: &[PagePick], keep_form: bool) -> Result<Document> {
-        let rules = CopyRules {
-            keep_form,
-            redacted: false,
-        };
+        let rules = CopyRules::merging(keep_form);
         Self::compose_with(sources, picks, &rules)
     }
 
@@ -110,7 +108,7 @@ impl Document {
     ) -> Result<Document> {
         let keep_form = rules.keep_form;
         let invalid = Error::InvalidArgument { what: "page list" };
-        let mut named = std::collections::HashSet::new();
+        let mut named = HashSet::new();
         for pick in picks {
             let Some(source) = sources.get(pick.source) else {
                 return Err(invalid);
@@ -124,7 +122,7 @@ impl Document {
         out.limits = sources[first.source].limits;
         let mut placed: Vec<Option<(ObjId, PageGeometry)>> = vec![None; picks.len()];
         let mut fields: Vec<ObjId> = Vec::new();
-        let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut names: HashSet<String> = HashSet::new();
         let mut defaults = Dict::new();
         let mut optional_content = None;
         for (index, source) in sources.iter().enumerate() {
@@ -232,9 +230,10 @@ impl Document {
         let ids = other.page_ids();
         let geometry = other.geometry();
         let inherited = other.inherited_resources()?;
-        let kept: std::collections::HashSet<usize> = wanted.iter().map(|(page, _)| *page).collect();
+        let kept: HashSet<usize> = wanted.iter().map(|(page, _)| *page).collect();
         let mut copies: HashMap<ObjId, ObjId> = HashMap::new();
         let mut pending: Vec<ObjId> = Vec::new();
+        let mut names: HashSet<ObjId> = HashSet::new();
         let mut left_out = None;
         let mut null = |doc: &mut Document| -> Result<ObjId> {
             if let Some(null) = left_out {
@@ -244,7 +243,7 @@ impl Document {
             left_out = Some(id);
             Ok(id)
         };
-        let mut kept_annotations = std::collections::HashSet::new();
+        let mut kept_annotations = HashSet::new();
         let mut other_annotations = Vec::new();
         for (index, id) in ids.iter().enumerate() {
             let id = id.ok_or(Error::Unsupported {
@@ -265,7 +264,7 @@ impl Document {
                 slot.insert(copy);
             }
         }
-        let mut dropped: std::collections::HashSet<ObjId> = std::collections::HashSet::new();
+        let mut dropped: HashSet<ObjId> = HashSet::new();
         if rules.redacted {
             for annotation in &kept_annotations {
                 if let Some(Object::Dict(dict)) = other.object(*annotation)?
@@ -302,13 +301,7 @@ impl Document {
                 page.remove(key);
             }
             if rules.redacted {
-                let mut kept = Dict::new();
-                for (key, value) in page.iter() {
-                    if REDACTED_PAGE_KEYS.contains(&key.as_bytes()) {
-                        kept.insert(key.clone(), value.clone());
-                    }
-                }
-                page = kept;
+                page = kept_of_page(&page);
                 if let Some((annotations, _)) = other.page_annotations(*id)? {
                     let mut shown = Vec::with_capacity(annotations.len());
                     for annotation in annotations {
@@ -341,7 +334,9 @@ impl Document {
             {
                 page.insert("Resources", resources.clone());
             }
-            let copied = copy(self, Object::Dict(page), &mut copies, &mut pending, 0)?;
+            let mut page = Object::Dict(page);
+            rules.take_private(other, &mut page, false, &mut names)?;
+            let copied = copy(self, page, &mut copies, &mut pending, 0)?;
             self.set_object(copies[id], copied);
             pages.push((
                 copies[id],
@@ -380,7 +375,11 @@ impl Document {
                 other.check_time()?;
                 self.check_time()?;
             }
-            let object = other.object(id)?.unwrap_or(Object::Null);
+            let mut object = match other.object(id)? {
+                Some(object) if !rules.leaves_behind(other, id, &object)? => object,
+                _ => Object::Null,
+            };
+            rules.take_private(other, &mut object, names.contains(&id), &mut names)?;
             let copied = copy(self, object, &mut copies, &mut pending, 0)?;
             self.set_object(copies[&id], copied);
         }
@@ -411,11 +410,11 @@ impl Document {
         &mut self,
         widgets: &[ObjId],
         fields: &mut Vec<ObjId>,
-        names: &mut std::collections::HashSet<String>,
+        names: &mut HashSet<String>,
     ) -> Result<()> {
-        let kept: std::collections::HashSet<ObjId> = widgets.iter().copied().collect();
+        let kept: HashSet<ObjId> = widgets.iter().copied().collect();
         let mut tops = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for widget in widgets {
             let mut node = *widget;
             for _ in 0..MAX_NESTING {
@@ -435,7 +434,7 @@ impl Document {
             }
         }
         let earlier = names.clone();
-        let mut visited = std::collections::HashSet::new();
+        let mut visited = HashSet::new();
         for top in tops {
             if !self.prune(top, &kept, &mut visited, 0)? {
                 continue;
@@ -465,8 +464,8 @@ impl Document {
     fn prune(
         &mut self,
         id: ObjId,
-        kept: &std::collections::HashSet<ObjId>,
-        visited: &mut std::collections::HashSet<ObjId>,
+        kept: &HashSet<ObjId>,
+        visited: &mut HashSet<ObjId>,
         depth: usize,
     ) -> Result<bool> {
         if depth > MAX_NESTING || !visited.insert(id) {
@@ -546,43 +545,6 @@ struct Copied {
     /// The source's optional content (`/OCProperties`), copied, for a redacted copy.
     optional_content: Option<Object>,
 }
-
-/// How pages are copied.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct CopyRules {
-    /// The form comes along ([`Document::compose`]).
-    pub(crate) keep_form: bool,
-    /// A copy whose redactions another engine applied
-    /// ([`Document::rebuilt_for_redaction`]): pages keep [`REDACTED_PAGE_KEYS`] alone, lose
-    /// their widgets and hidden annotations, and the optional content comes along.
-    pub(crate) redacted: bool,
-}
-
-impl CopyRules {
-    pub(crate) fn redacted() -> Self {
-        Self {
-            keep_form: false,
-            redacted: true,
-        }
-    }
-}
-
-/// The keys a page of a redacted copy keeps: what draws it, and nothing that may hold what was
-/// redacted (`/PieceInfo`, `/Thumb`, `/Metadata`...).
-const REDACTED_PAGE_KEYS: [&[u8]; 12] = [
-    b"Type",
-    b"MediaBox",
-    b"CropBox",
-    b"BleedBox",
-    b"TrimBox",
-    b"ArtBox",
-    b"Rotate",
-    b"UserUnit",
-    b"Resources",
-    b"Contents",
-    b"Annots",
-    b"Group",
-];
 
 /// The annotations of page `page` of `doc`, by object.
 fn annotation_ids(doc: &Document, page: ObjId) -> Result<Vec<ObjId>> {

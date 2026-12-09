@@ -610,3 +610,150 @@ fn what_follows_a_stray_entry_is_counted() {
         );
     }
 }
+
+fn refused_for(data: Vec<u8>) -> Option<&'static str> {
+    let doc = Document::open(data, &OpenOptions::default()).unwrap();
+    match doc.check_page(0) {
+        Ok(()) => None,
+        Err(Error::LimitExceeded { what }) => Some(what),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// hayro takes the operands next to the operator: those before them hid these from the walk. A
+/// graphics state sets a font and dashes too.
+#[test]
+fn what_an_operator_takes_counts_wherever_it_is() {
+    let stream = |dict: &str, data: &str| {
+        format!(
+            "<< {dict} /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        )
+    };
+    let glyph = stream("", &"n ".repeat(1_000));
+    let tiling = stream(
+        "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 \
+         /Resources << >>",
+        &"n ".repeat(1_000),
+    );
+    let more = [
+        (
+            5,
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+             /CharProcs << /a 6 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 \
+             /LastChar 97 /Widths [1] >>",
+        ),
+        (6, glyph.as_str()),
+        (7, tiling.as_str()),
+    ];
+    let resources = "/Font << /F 5 0 R >> /Pattern << /P 7 0 R >> \
+                     /ExtGState << /Font << /Font [5 0 R 9] >> /Dashes << /D [[0.00001] 0] >> >>";
+    let shown = format!("({}) Tj", "a".repeat(30_000));
+    for (content, refused) in [
+        (format!("/F 9 Tf {shown}"), Some("max_page_cost")),
+        (format!("0 /F 9 Tf {shown}"), Some("max_page_cost")),
+        (format!("/Font gs {shown}"), Some("max_page_cost")),
+        (shown.clone(), None),
+        ("/P 0.5 scn ".repeat(30_000), Some("max_page_cost")),
+        ("[0.00001] 0 d".to_owned(), Some("min_dash_period")),
+        ("1 [0.00001] 0 d".to_owned(), Some("min_dash_period")),
+        ("/Dashes gs".to_owned(), Some("min_dash_period")),
+    ] {
+        let start: String = content.chars().take(40).collect();
+        assert_eq!(
+            refused_for(page(&content, resources, &more)),
+            refused,
+            "{start}"
+        );
+    }
+}
+
+/// It aborted the process, the stack overflowing.
+#[test]
+fn what_nests_too_deep_is_refused() {
+    let nested = |depth: u32| {
+        let forms: Vec<String> = (0..depth)
+            .map(|at| form("/X Do", &format!("/XObject << /X {} 0 R >>", at + 6)))
+            .collect();
+        let last = form("n", "");
+        let forms = forms.iter().chain([&last]).map(String::as_str);
+        let more: Vec<(u32, &str)> = (5..).zip(forms).collect();
+        refused_for(page("/X Do", "/XObject << /X 5 0 R >>", &more))
+    };
+    assert_eq!(nested(99), None);
+    assert_eq!(nested(100), Some("forms in forms"));
+    assert_eq!(nested(20_000), Some("forms in forms"));
+}
+
+/// hayro looks for the end of an image written in the content in what follows, again and again:
+/// seconds for a few hundred bytes. A dictionary it cannot read costs it as much as another.
+#[test]
+fn images_whose_end_takes_long_to_find_are_refused() {
+    let refused = Some("inline images");
+    let images = "BI /W 1 /H 1 ID a EI EI ".repeat(40);
+    assert_eq!(refused_for(page(&images, "", &[])), refused);
+    let open = format!("BI /W 1 /H 1 ID x EI {}", "BI /A (".repeat(40_000));
+    assert_eq!(refused_for(page(&open, "", &[])), refused);
+
+    // A form is read again each time it is drawn.
+    let form = form(&"BI /W 1 /H 1 ID a EI EI ".repeat(16), "");
+    let drawn = |times| {
+        let content = "/X Do ".repeat(times);
+        refused_for(page(&content, "/XObject << /X 10 0 R >>", &[(10, &form)]))
+    };
+    assert_eq!(drawn(1), None);
+    assert_eq!(drawn(5_000), Some("max_page_cost"));
+}
+
+/// A photo may be written in the content in ASCII85: each of these letters may start an
+/// operator, and two of them end the image.
+#[test]
+fn a_photo_written_in_the_content_is_read() {
+    let mut state: u32 = 1;
+    let mut letter = || {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        char::from(b'!' + u8::try_from((state >> 16) % 85).unwrap())
+    };
+    let mut lines = String::new();
+    for _ in 0..140_000 {
+        lines.extend((0..60).map(|_| letter()));
+        lines.push('\n');
+    }
+    let content = format!("BI /W 2000 /H 1500 /BPC 8 /CS /RGB /F [/A85 /Fl] ID\n{lines}~>\nEI\n");
+    assert_eq!(refused_for(page(&content, "", &[])), None);
+}
+
+/// 50 KB of a form that is nearly empty took minutes.
+#[test]
+fn reading_a_form_counts_each_time_it_is_drawn() {
+    let form = form(&" ".repeat(1 << 20), "");
+    for (times, refused) in [(10, None), (2_000, Some("max_page_cost"))] {
+        let content = "/X Do ".repeat(times);
+        let data = page(&content, "/XObject << /X 10 0 R >>", &[(10, &form)]);
+        assert_eq!(refused_for(data), refused, "{times}");
+    }
+}
+
+/// A fax is decoded to the columns its parameters give, a byte a pixel, whatever its dictionary
+/// declares: 4 GB at once for this one, which aborted the process.
+#[test]
+fn a_fax_counts_at_the_size_its_parameters_give_it() {
+    let fax = |image: &str, parameters: &str| {
+        let image = format!(
+            "<< /Type /XObject /Subtype /Image {image} /BitsPerComponent 1 \
+             /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms {parameters} \
+             /Length 4 >>\nstream\n\0\0\0\0\nendstream"
+        );
+        refused_for(page("/Im Do", "/XObject << /Im 5 0 R >>", &[(5, &image)]))
+    };
+    let refused = Some("max_image_pixels");
+    let sized = "/Width 1 /Height 1000";
+    assert_eq!(fax(sized, "<< /K -1 /Columns 4000000 >>"), refused);
+    assert_eq!(fax(sized, "<< /K -1 /Columns 1728 >>"), None);
+    // Its short names come first, in an image that is not in the content too.
+    let both = "/W 100000 /H 100000 /Width 1 /Height 1";
+    assert_eq!(fax(both, "<< /K -1 /Columns 1 >>"), refused);
+    let tall = "/Width 1 /Height 0";
+    assert_eq!(fax(tall, "<< /Columns 100000 /Rows 100000 >>"), refused);
+    assert_eq!(fax(tall, "<< /Columns 100000000 >>"), refused);
+}

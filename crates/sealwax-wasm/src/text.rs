@@ -121,7 +121,7 @@ impl Document {
     ///
     /// # Errors
     /// A `RangeError` for a page or an image the page does not have; a `PdfError` (a
-    /// `PdfLimitError` past `maxImagePixels`).
+    /// `PdfLimitError` past `maxImagePixels` or `maxRenderBytes`).
     #[wasm_bindgen(js_name = extractImage, unchecked_return_type = "ExtractedImage")]
     pub fn extract_image(&self, page_index: usize, index: usize) -> Result<Object, JsValue> {
         let image = sealwax_text::extract_image(&self.inner, page_index, index)

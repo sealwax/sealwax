@@ -270,6 +270,419 @@ fn a_redacted_copy_keeps_its_pages_and_nothing_that_may_hide_what_was_redacted()
     assert_eq!(page.get(b"Annots").unwrap().as_array().unwrap().len(), 1);
 }
 
+/// Everything the pages draw comes along, whatever draws it; what only their resources name does
+/// not.
+#[test]
+fn a_redacted_copy_keeps_the_streams_the_pages_draw_and_no_other() {
+    let image = |marker: &str| {
+        stream(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            marker,
+        )
+    };
+    let form = |content: &str| stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", content);
+    // Past 33 operands hayro reads no further: another reader may.
+    let content = format!(
+        "/Draws Do /Glyphs gs BT (a) Tj ET /Masked gs /Pattern cs /Tile scn 0 0 9 9 re f {} n \
+         /Unread Do",
+        "0 ".repeat(40)
+    );
+    let pattern = "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources 5 0 R >>"
+            .to_owned(),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [7 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R >>".to_owned(),
+        "<< /XObject << /Draws 8 0 R /InForm 9 0 R /InGlyph 10 0 R /InMask 11 0 R /InTile 12 0 R \
+         /Unread 13 0 R /Gone 14 0 R /GoneForm 15 0 R >> /Pattern << /Tile 16 0 R /GoneTile 17 0 R >> \
+         /ExtGState << /Glyphs << /Font [18 0 R 9] >> /Masked << /SMask << /S /Alpha /G 19 0 R >> >> \
+         >> >>"
+            .to_owned(),
+        stream("", &content),
+        "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /AP << /N 20 0 R /D 21 0 R >> >>"
+            .to_owned(),
+        form("/InForm Do /Draws Do"),
+        image("KEPT-FORM"),
+        image("KEPT-GLYPH"),
+        image("KEPT-MASK"),
+        image("KEPT-TILE"),
+        image("KEPT-UNREAD"),
+        image("GONE-IMAGE"),
+        form("(GONE-FORM) Tj"),
+        stream(pattern, "/InTile Do"),
+        stream(pattern, "(GONE-TILE) Tj"),
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+         /CharProcs << /a 22 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 \
+         /LastChar 97 /Widths [1] >>"
+            .to_owned(),
+        form("/InMask Do"),
+        form("(KEPT-NORMAL) Tj"),
+        form("(KEPT-DOWN) Tj"),
+        stream("", "1 0 d0 /InGlyph Do"),
+    ];
+    let numbered: Vec<(u32, &str)> = (1..).zip(objects.iter().map(String::as_str)).collect();
+    let doc = open(common::pdf(&numbered, false));
+    let bytes = saved(&doc.rebuilt_for_redaction().unwrap());
+    for kept in ["FORM", "GLYPH", "MASK", "TILE", "UNREAD", "NORMAL", "DOWN"] {
+        assert!(contains(&bytes, &format!("KEPT-{kept}")), "{kept} lost");
+    }
+    assert!(!contains(&bytes, "GONE-"));
+}
+
+/// The copy of a page with `content` and `resources`, object 5 and on being `more`, in the clear.
+fn rebuilt(content: &str, resources: &str, more: &[String]) -> Vec<u8> {
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R \
+         /Resources << {resources} >> >>"
+    );
+    let content = stream("", content);
+    let mut objects = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (3, page.as_str()),
+        (4, content.as_str()),
+    ];
+    objects.extend((5..).zip(more.iter().map(String::as_str)));
+    saved(
+        &open(common::pdf(&objects, false))
+            .rebuilt_for_redaction()
+            .unwrap(),
+    )
+}
+
+/// The fonts are written in the resources: both have the number of the page. What follows 33
+/// operands, hayro does not read: the glyphs and the soft mask another reader may draw stay too.
+#[test]
+fn a_redacted_copy_keeps_what_each_font_and_state_draws() {
+    let image = |marker: &str| {
+        stream(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            marker,
+        )
+    };
+    let font = |glyph: u32, image: u32| {
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+             /CharProcs << /a {glyph} 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 \
+             /LastChar 97 /Widths [1] /Resources << /XObject << /Im {image} 0 R >> >> >>"
+        )
+    };
+    let resources = format!(
+        "/Font << /One {} /Two {} >> /ExtGState << /Masked << /SMask << /S /Alpha /G 9 0 R >> >> >>",
+        font(5, 6),
+        font(7, 8)
+    );
+    let objects = [
+        stream("", "1 0 d0 /Im Do"),
+        image("KEPT-ONE"),
+        stream("", "1 0 d0 /Im Do"),
+        image("KEPT-TWO"),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9]",
+            "(KEPT-MASK) Tj",
+        ),
+    ];
+    let drawn = "BT /One 9 Tf (a) Tj /Two 9 Tf (a) Tj ET /Masked gs 0 0 9 9 re f";
+    let unread = format!("{} n {drawn}", "0 ".repeat(40));
+    for content in [drawn, &unread] {
+        let bytes = rebuilt(content, &resources, &objects);
+        for kept in ["KEPT-ONE", "KEPT-TWO", "KEPT-MASK"] {
+            assert!(contains(&bytes, kept), "{kept} lost: {content}");
+        }
+    }
+}
+
+/// A form hayro draws, and another reader may, is told from what it has when its type is in
+/// another object, is given twice or is missing.
+#[test]
+fn a_redacted_copy_leaves_undrawn_forms_behind_whatever_their_type_says() {
+    for subtype in [
+        "/Subtype /Form",
+        "/Subtype 6 0 R",
+        "/Subtype /Form /Subtype /Other",
+        "/Subtype /Other /Subtype /Form",
+        "",
+    ] {
+        let form = stream(&format!("{subtype} /BBox [0 0 9 9]"), "(GONE) Tj");
+        let objects = [form, "/Form".to_owned()];
+        let bytes = rebuilt("n", "/XObject << /X 5 0 R >>", &objects);
+        assert!(!contains(&bytes, "GONE"), "{subtype}");
+    }
+}
+
+const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 9 9]";
+
+/// An image a copy has if it has `DRAWN`.
+fn drawn_image(subtype: &str) -> String {
+    let sized = "/Type /XObject /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    stream(&format!("{sized} {subtype}"), "DRAWN")
+}
+
+/// Other readers look in the resources around it for what a content does not find in its own. A
+/// form starts with the font of what draws it.
+#[test]
+fn a_redacted_copy_keeps_what_is_found_in_the_resources_around() {
+    let procset = "/Resources << /ProcSet [/PDF] >>";
+    let font = |resources: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+             /CharProcs << /a 7 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 \
+             /LastChar 97 /Widths [1] {resources} >>"
+        )
+    };
+    let glyph = stream("", "1 0 d0 /Im Do");
+    let nested = format!("{FORM} /Resources << /XObject << /In 7 0 R >> >>");
+    let tiling = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] \
+                  /XStep 9 /YStep 9";
+    let (x, f, p) = (
+        "/XObject << /X 5 0 R /Im 6 0 R >>",
+        "/Font << /T 5 0 R >>",
+        "/Pattern << /P 5 0 R >>",
+    );
+    let im = "/XObject << /Im 6 0 R >>";
+    for (content, resources, first, third) in [
+        (
+            "/X Do",
+            x.to_owned(),
+            stream(&format!("{FORM} {procset}"), "/Im Do"),
+            None,
+        ),
+        (
+            "/X Do",
+            x.to_owned(),
+            stream(&format!("{FORM} {procset}"), "/Im Do] n"),
+            None,
+        ),
+        (
+            "/X Do /X Do",
+            x.to_owned(),
+            stream(&nested, "/In Do"),
+            Some(stream(FORM, "/Im Do")),
+        ),
+        (
+            "/T 1 Tf (a) Tj",
+            format!("{f} {im}"),
+            font(procset),
+            Some(glyph.clone()),
+        ),
+        (
+            "/T 1 Tf /Y Do",
+            format!("{f} /XObject << /Y 8 0 R >>"),
+            font(""),
+            Some(glyph),
+        ),
+        (
+            "/Pattern cs /P scn",
+            format!("{p} {im}"),
+            stream(&format!("{tiling} {procset}"), "/Im Do"),
+            None,
+        ),
+    ] {
+        let shows = stream(&format!("{FORM} /Resources << {im} >>"), "(a) Tj");
+        let more = [
+            first,
+            drawn_image("/Subtype /Image"),
+            third.unwrap_or_default(),
+            shows,
+        ];
+        assert!(
+            contains(&rebuilt(content, &resources, &more), "DRAWN"),
+            "{content}"
+        );
+    }
+}
+
+/// What a form does not find is looked for once, however many times it is drawn.
+#[test]
+fn a_redacted_copy_of_a_form_drawn_many_times_takes_no_time() {
+    let missing: String = (0..1_000).map(|name| format!("/N{name} Do ")).collect();
+    let form = stream(&format!("{FORM} /Resources << >>"), &missing);
+    let start = std::time::Instant::now();
+    rebuilt(
+        &"/X Do ".repeat(100_000),
+        "/XObject << /X 5 0 R >>",
+        &[form],
+    );
+    assert!(start.elapsed().as_secs() < 5);
+}
+
+/// An appearance without resources has those of its page.
+#[test]
+fn a_redacted_copy_keeps_what_an_appearance_draws() {
+    let im = "/XObject << /Im 6 0 R >>";
+    let annotation = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /N 5 0 R >> >>";
+    let resources = format!("{im} >> /Annots [{annotation}] /Group <<");
+    let more = [stream(FORM, "/Im Do"), drawn_image("/Subtype /Image")];
+    assert!(contains(&rebuilt("", &resources, &more), "DRAWN"));
+}
+
+/// Another reader may draw what does not say what it is.
+#[test]
+fn a_redacted_copy_keeps_what_is_drawn_without_a_type() {
+    let copy = rebuilt("/Im Do", "/XObject << /Im 5 0 R >>", &[drawn_image("")]);
+    assert!(contains(&copy, "DRAWN"));
+}
+
+/// A halftone has the sides of an image, and is none.
+#[test]
+fn a_redacted_copy_keeps_halftones() {
+    let halftone = stream("/Type /Halftone /HalftoneType 6 /Width 1 /Height 1", "DOTS");
+    let resources = "/ExtGState << /G << /HT 5 0 R >> >>";
+    assert!(contains(&rebuilt("/G gs", resources, &[halftone]), "DOTS"));
+}
+
+/// What applications keep next to what is drawn may be the text as it was: a form of a public
+/// document held it in its `/PieceInfo`.
+#[test]
+fn a_redacted_copy_leaves_private_data_behind_wherever_it_is() {
+    let private = || stream("", "SECRET");
+    for entries in [
+        "/PieceInfo << /App << /Private 6 0 R >> >>",
+        "/PieceInfo 7 0 R",
+        "/Metadata 6 0 R",
+        "/OPI << /2.0 << /Type /OPI /MainImage (SECRET) >> >>",
+        "/Ref << /F (SECRET) /Page 0 >>",
+        "/AF [<< /Type /Filespec /F (a) /EF << /F 6 0 R >> >>]",
+        "/AF 8 0 R",
+        "/AF 9 0 R",
+        "/Group << /S /Transparency /PieceInfo << /Private 6 0 R >> >>",
+    ] {
+        let more = [
+            stream(&format!("{FORM} {entries}"), "n"),
+            private(),
+            "<< /App << /Private 6 0 R >> >>".to_owned(),
+            "<< /Type /Filespec /F (a) /EF << /F 6 0 R >> >>".to_owned(),
+            "[8 0 R]".to_owned(),
+        ];
+        let copy = rebuilt("/X Do", "/XObject << /X 5 0 R >>", &more);
+        assert!(!contains(&copy, "SECRET"), "{entries}");
+    }
+    for (tag, list) in [
+        ("Artwork", "/Metadata 5 0 R"),
+        ("AF", "/MCAF [6 0 R]"),
+        ("AF", "/AF 6 0 R"),
+    ] {
+        let more = [
+            private(),
+            "<< /Type /Filespec /F (a) /EF << /F 5 0 R >> >>".to_owned(),
+        ];
+        for resources in [
+            format!("/Properties << /MC0 << {list} >> >>"),
+            "/Properties << /MC0 7 0 R >>".to_owned(),
+            "/Properties 8 0 R".to_owned(),
+        ] {
+            let more = [
+                &more[..],
+                &[format!("<< {list} >>"), "<< /MC0 7 0 R >>".to_owned()],
+            ]
+            .concat();
+            let copy = rebuilt(&format!("/{tag} /MC0 BDC EMC"), &resources, &more);
+            assert!(!contains(&copy, "SECRET"), "{list}: {resources}");
+        }
+    }
+    // A pattern has its shading under the name of those of resources.
+    let pattern = "/Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /PieceInfo 5 0 R >> \
+                   >> >>";
+    let copy = rebuilt("/Pattern cs /P scn", pattern, &[private()]);
+    assert!(!contains(&copy, "SECRET"));
+}
+
+/// What is drawn may have the names of private data.
+#[test]
+fn a_redacted_copy_keeps_resources_named_as_private_data() {
+    for name in ["PieceInfo", "Metadata", "OPI", "AF"] {
+        let resources = format!(
+            "/XObject << /{name} 5 0 R >> /Font << /{name} << /Type /Font /Subtype /Type1 \
+             /BaseFont /NAMED >> >>"
+        );
+        let copy = rebuilt(
+            &format!("/{name} Do /{name} 1 Tf"),
+            &resources,
+            &[stream(FORM, "n% DRAWN")],
+        );
+        assert!(
+            contains(&copy, "DRAWN") && contains(&copy, "NAMED"),
+            "{name}"
+        );
+        // Without a type, in the resources or elsewhere.
+        for (resources, kind) in [
+            ("/ExtGState << /NAME << /CA 0.123 >> >>", "0.123"),
+            ("/ExtGState 9 0 R", "0.123"),
+            ("/ExtGState 10 0 R", "0.123"),
+            (
+                "/Font << /NAME << /Subtype /Type1 /BaseFont /NAMED >> >>",
+                "NAMED",
+            ),
+            ("/Font 5 0 R", "NAMED"),
+            ("/ColorSpace 6 0 R", "NAMED"),
+            ("/Shading 7 0 R", "NAMED"),
+        ] {
+            let more = [
+                "<< /NAME << /Subtype /Type1 /BaseFont /NAMED >> >>",
+                "<< /NAME [/Separation /NAMED /DeviceGray 8 0 R] >>",
+                "<< /NAME << /ShadingType 2 /ColorSpace /NAMED >> >>",
+                "<< /FunctionType 2 /Domain [0 1] /N 1 >>",
+                "<< /NAME << /CA 0.123 >> >>",
+                "<< /NAME 11 0 R >>",
+                "<< /CA 0.123 >>",
+            ];
+            let more = more.map(|object| object.replace("/NAME ", &format!("/{name} ")));
+            let copy = rebuilt(
+                "n",
+                &resources.replace("/NAME ", &format!("/{name} ")),
+                &more,
+            );
+            assert!(contains(&copy, kind), "{name}: {resources}");
+        }
+    }
+}
+
+/// Contents that cannot be decoded and name one another draw at most once each, not one in
+/// another: the copy of a damaged document with many forms was refused.
+#[test]
+fn a_redacted_copy_is_made_of_many_unreadable_forms() {
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Filter /JPXDecode",
+        "KEPT",
+    );
+    let forms = vec![form; 300];
+    let named: String = (5..305).map(|n| format!("/X{n} {n} 0 R ")).collect();
+    let bytes = rebuilt("/X5 Do", &format!("/XObject << {named} >>"), &forms);
+    let kept = bytes.windows(4).filter(|window| window == b"KEPT").count();
+    assert_eq!(kept, 300);
+}
+
+/// What a content that cannot be decoded draws is not known: all its resources name stays.
+#[test]
+fn a_redacted_copy_keeps_what_unreadable_content_may_draw() {
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8",
+        "KEPT-IMAGE",
+    );
+    let doc = open(common::pdf(
+        &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+                 /Resources << /XObject << /Im 5 0 R >> >> >>",
+            ),
+            (4, &stream("/Filter /JPXDecode", "not an image")),
+            (5, &image),
+        ],
+        false,
+    ));
+    assert!(contains(
+        &saved(&doc.rebuilt_for_redaction().unwrap()),
+        "KEPT-IMAGE"
+    ));
+}
+
 /// A form another engine flattened: its signature field 4, painted and taken out of the page,
 /// still holds the signature 5, which `/Perms` names; `/DSS` (6) holds a certificate when
 /// `signed`. Without `signed`, the field 4 is a text field and the catalog has neither.

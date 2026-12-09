@@ -2,9 +2,10 @@
 //! applies the redactions): the page boxes it needs on each page beforehand, the form it leaves
 //! behind afterwards, and, when it redacted, a document rebuilt of its pages alone.
 
+use crate::copy_rules::CopyRules;
 use crate::document::Document;
 use crate::error::{Error, Result};
-use crate::merge::{CopyRules, PagePick};
+use crate::merge::PagePick;
 use crate::object::{Dict, ObjId, Object};
 
 /// How deep the page tree is looked into for what a page inherits.
@@ -160,15 +161,25 @@ impl Document {
     /// - The optional content (`/OCProperties`) is kept, so that a layer turned off stays off.
     /// - The rest stays behind: the form, the document information, the XMP metadata, the
     ///   outline, the embedded files, the structure tree (a tagged document is no longer
-    ///   tagged), and the streams the pages no longer draw.
+    ///   tagged), and the forms, images and tiling patterns no page draws, even when the
+    ///   resources of a page still name them (several pages often share theirs). So do the
+    ///   private data, the metadata, the attached files and the originals (`/PieceInfo`,
+    ///   `/Metadata`, `/AF`, `/MCAF`, `/OPI`, `/Ref`) of what the pages draw.
+    ///
+    /// What was redacted may still be in what comes along whole: all that the resources of a
+    /// content name when it cannot be decoded, the images of the glyphs of a Type 3 font the pages
+    /// still use, the files attached to annotations left visible, the rest of the property lists of
+    /// the resources, used or not (their `/ActualText` and `/Alt` are text), and entries of the
+    /// resources no standard defines.
     ///
     /// # Errors
-    /// As [`Document::compose`].
+    /// As [`Document::compose`], and as [`Document::measure_pages`]: the pages are read to know
+    /// what they draw.
     pub fn rebuilt_for_redaction(&self) -> Result<Document> {
         let picks: Vec<PagePick> = (0..self.page_count())
             .map(|page| PagePick::new(0, page, 0))
             .collect();
-        Self::compose_with(&[self], &picks, &CopyRules::redacted())
+        Self::compose_with(&[self], &picks, &CopyRules::redacted(self.drawn_streams()?))
     }
 
     /// The annotations of page `id`, as written in its `/Annots` (references or dictionaries),
