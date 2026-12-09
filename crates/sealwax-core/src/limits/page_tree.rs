@@ -12,13 +12,15 @@ use super::{Limits, exceeded};
 use crate::error::Result;
 
 /// The most the page tree may take: the bytes read, and a thousand for each page, which hayro
-/// keeps.
+/// keeps. The resources of the pages count apart, and those of a large file may take more: its
+/// pages may all share some that name the images of each.
 const MAX_READ: u64 = 1 << 29;
+const READ_PER_BYTE: u64 = 1 << 9;
 const PER_PAGE: u64 = 1 << 10;
 /// The bytes read between two looks at the clock.
 const CLOCK_EVERY: u64 = 1 << 20;
-/// What each node may have or inherit, the resources last.
-const INHERITED: [&[u8]; 4] = [b"MediaBox", b"CropBox", b"Rotate", b"Resources"];
+/// What each node may have or inherit besides resources.
+const INHERITED: [&[u8]; 3] = [b"MediaBox", b"CropBox", b"Rotate"];
 /// What resources hold.
 const RESOURCES: [&[u8]; 7] = [
     b"ExtGState",
@@ -32,7 +34,9 @@ const RESOURCES: [&[u8]; 7] = [
 
 /// Check what the page tree of `pdf` takes, whichever of `catalogs` hayro starts from.
 pub(super) fn check(pdf: &Pdf, catalogs: &[ObjectIdentifier], limits: &Limits) -> Result<()> {
-    check_within(pdf, catalogs, limits, MAX_READ)
+    let bytes = as_u64(pdf.data().as_ref().len());
+    let more = bytes.saturating_mul(READ_PER_BYTE);
+    check_within(pdf, catalogs, limits, MAX_READ, more)
 }
 
 fn check_within(
@@ -40,6 +44,7 @@ fn check_within(
     catalogs: &[ObjectIdentifier],
     limits: &Limits,
     most: u64,
+    more: u64,
 ) -> Result<()> {
     let mut trees = HashSet::new();
     for catalog in catalogs {
@@ -54,7 +59,9 @@ fn check_within(
             pdf,
             limits,
             most,
+            more,
             read: 0,
+            resources_read: 0,
             next_look: CLOCK_EVERY,
             resources: HashMap::new(),
         };
@@ -71,7 +78,10 @@ struct Tree<'a> {
     pdf: &'a Pdf,
     limits: &'a Limits,
     most: u64,
+    /// What the resources may take past `most`.
+    more: u64,
     read: u64,
+    resources_read: u64,
     next_look: u64,
     /// What reading each dictionary of resources takes, by where it is.
     resources: HashMap<usize, u64>,
@@ -80,11 +90,21 @@ struct Tree<'a> {
 impl<'a> Tree<'a> {
     fn read(&mut self, bytes: u64) -> Result<()> {
         self.read = self.read.saturating_add(bytes);
-        if self.read > self.most {
+        self.look()
+    }
+
+    fn read_resources(&mut self, bytes: u64) -> Result<()> {
+        self.resources_read = self.resources_read.saturating_add(bytes);
+        self.look()
+    }
+
+    fn look(&mut self) -> Result<()> {
+        if self.read > self.most || self.resources_read > self.most.saturating_add(self.more) {
             return Err(exceeded("page tree"));
         }
-        if self.read >= self.next_look {
-            self.next_look = self.read.saturating_add(CLOCK_EVERY);
+        let read = self.read.saturating_add(self.resources_read);
+        if read >= self.next_look {
+            self.next_look = read.saturating_add(CLOCK_EVERY);
             self.limits.check_time()?;
         }
         Ok(())
@@ -136,18 +156,20 @@ impl<'a> Tree<'a> {
     /// Count what hayro reads of `node`, and give its resources, or those it inherits.
     fn node(&mut self, node: &Dict<'a>, inherited: Option<Dict<'a>>) -> Result<Option<Dict<'a>>> {
         self.read(as_u64(node.data().len()))?;
-        let mut last = None;
         for key in INHERITED {
-            last = node.get::<Object<'a>>(key);
-            self.read(last.as_ref().map_or(0, size))?;
+            let value = node.get::<Object<'a>>(key);
+            self.read(value.as_ref().map_or(0, size))?;
         }
-        Ok(last.and_then(Object::into_dict).or(inherited))
+        let resources = node.get::<Object<'a>>(b"Resources");
+        self.read_resources(resources.as_ref().map_or(0, size))?;
+        Ok(resources.and_then(Object::into_dict).or(inherited))
     }
 
     /// Count what a page with `resources` takes past its dictionary.
     fn page(&mut self, resources: Option<Dict<'a>>) -> Result<()> {
+        self.read(PER_PAGE)?;
         let Some(resources) = resources else {
-            return self.read(PER_PAGE);
+            return Ok(());
         };
         let place = resources.data().as_ptr().addr();
         let bytes = match self.resources.get(&place) {
@@ -160,7 +182,7 @@ impl<'a> Tree<'a> {
                 bytes
             }
         };
-        self.read(PER_PAGE.saturating_add(bytes))
+        self.read_resources(bytes)
     }
 }
 
@@ -186,19 +208,24 @@ mod tests {
     use super::*;
     use crate::error::Error;
 
-    /// Whether the tree `tree` of a document, object 3 and on being `more`, takes more than 4 MB.
-    fn is_refused(tree: &str, more: &[String]) -> bool {
+    fn is_refused(tree: &str, objects: &[String]) -> bool {
+        is_refused_with(tree, objects, 0)
+    }
+
+    /// Whether the tree `tree` of a document, object 3 and on being `objects`, takes more than 4 MB,
+    /// and its resources than that and `more`.
+    fn is_refused_with(tree: &str, objects: &[String], more: u64) -> bool {
         let mut data = format!(
             "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
              2 0 obj << /Type /Pages {tree} >> endobj\n"
         );
-        for (number, object) in (3..).zip(more) {
+        for (number, object) in (3..).zip(objects) {
             data += &format!("{number} 0 obj {object} endobj\n");
         }
         data += "trailer << /Root 1 0 R >>\n";
         let pdf = Pdf::new(data.into_bytes()).unwrap();
         let catalogs = [ObjectIdentifier::new(1, 0)];
-        match check_within(&pdf, &catalogs, &Limits::default(), 4 << 20) {
+        match check_within(&pdf, &catalogs, &Limits::default(), 4 << 20, more) {
             Ok(()) => false,
             Err(Error::LimitExceeded { what: "page tree" }) => true,
             Err(other) => panic!("{other:?}"),
@@ -226,6 +253,22 @@ mod tests {
         assert!(!is_refused("", &objects));
         objects.resize(101, own);
         assert!(is_refused("", &objects));
+    }
+
+    /// The pages of a large document may all share resources that name the images of each.
+    #[test]
+    fn only_the_resources_of_a_large_file_may_take_more() {
+        let names = [format!("<< {} >>", "/A 1 ".repeat(10_000))];
+        let tree = |pages| {
+            format!(
+                "/Resources << /XObject 3 0 R >> /Kids [{}]",
+                "<<>>".repeat(pages)
+            )
+        };
+        assert!(is_refused_with(&tree(100), &names, 0));
+        assert!(!is_refused_with(&tree(100), &names, 1 << 20));
+        assert!(!is_refused_with(&tree(4_000), &[], 1 << 20));
+        assert!(is_refused_with(&tree(4_200), &[], 1 << 20));
     }
 
     /// hayro follows a reference once.

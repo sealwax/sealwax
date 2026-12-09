@@ -30,6 +30,7 @@ mod painted;
 mod reached;
 mod repair;
 mod sound;
+mod spaces;
 mod streams;
 mod structure;
 mod text;

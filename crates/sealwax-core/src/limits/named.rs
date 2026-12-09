@@ -109,6 +109,7 @@ impl<'a> Walker<'a> {
     /// Look at the clock as often as reading an object of `bytes` asks, and tell what it costs past
     /// the operator that names it.
     pub(super) fn read(&mut self, bytes: usize) -> Result<u64> {
+        self.take_readable(bytes)?;
         self.ticks(u32::try_from(bytes / 256).unwrap_or(u32::MAX))?;
         Ok(reading(as_u64(bytes.saturating_sub(SHORT))))
     }

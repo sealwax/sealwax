@@ -165,7 +165,13 @@ impl<'a> Walker<'a> {
     }
 
     /// What making the colour spaces entries `keys` of `dict` are costs each time.
-    pub(super) fn spaces(&mut self, dict: &Dict<'a>, keys: &[&[u8]]) -> Result<u64> {
+    pub(super) fn spaces(
+        &mut self,
+        dict: &Dict<'a>,
+        keys: &[&[u8]],
+        resources: &Resources<'a>,
+    ) -> Result<u64> {
+        self.record_spaces_under(dict, keys, resources)?;
         let again = self.streams_under(dict, keys)?.again;
         self.read(usize::try_from(again).unwrap_or(usize::MAX))
     }
@@ -180,6 +186,7 @@ impl<'a> Walker<'a> {
         let (Some(space), _) = self.named(Kind::Space, name, resources)? else {
             return Ok(0);
         };
+        self.record_spaces_in(&space, resources)?;
         let again = self.streams_in(space)?.again;
         self.read(usize::try_from(again).unwrap_or(usize::MAX))
     }

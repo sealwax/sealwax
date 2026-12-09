@@ -79,10 +79,32 @@ impl CopyRules {
         holders: &[ObjId],
         roles: &mut Roles,
     ) -> Result<()> {
+        let role = holders.first().map_or(Role::Other, |id| roles.of(*id));
+        self.take_private_as(doc, object, role, holders, roles)
+    }
+
+    /// As [`CopyRules::take_private`], for the resources of a page.
+    pub(crate) fn take_private_of_resources(
+        &self,
+        doc: &Document,
+        resources: &mut Object,
+        holders: &[ObjId],
+        roles: &mut Roles,
+    ) -> Result<()> {
+        self.take_private_as(doc, resources, Role::Resources, holders, roles)
+    }
+
+    fn take_private_as(
+        &self,
+        doc: &Document,
+        object: &mut Object,
+        role: Role,
+        holders: &[ObjId],
+        roles: &mut Roles,
+    ) -> Result<()> {
         if !self.redacted {
             return Ok(());
         }
-        let role = holders.first().map_or(Role::Other, |id| roles.of(*id));
         let mut pending = vec![(object, role)];
         while let Some((object, role)) = pending.pop() {
             let (dict, role) = match object {
@@ -103,25 +125,38 @@ impl CopyRules {
             };
             match role {
                 Role::Other => {
-                    for key in PRIVATE {
-                        if self.is_private(doc, key, dict.get(key))? {
-                            dict.remove(key);
-                        }
+                    let mut failed = None;
+                    dict.retain(|key, value| {
+                        let key = key.as_bytes();
+                        let is_private = PRIVATE.contains(&key)
+                            && self
+                                .is_private(doc, key, Some(value))
+                                .unwrap_or_else(|error| {
+                                    failed = Some(error);
+                                    true
+                                });
+                        !is_private
+                    });
+                    if let Some(error) = failed {
+                        return Err(error);
                     }
                 }
                 Role::Resources => {
-                    retain(dict, |key| key == b"ProcSet" || entry(key).is_some());
+                    dict.retain(|key, _| {
+                        key.as_bytes() == b"ProcSet" || entry(key.as_bytes()).is_some()
+                    });
                 }
-                Role::Names(entry) => retain(dict, |name| {
+                Role::Names(entry) => dict.retain(|name, _| {
+                    let name = name.as_bytes();
                     (entry == b"ColorSpace" && name.starts_with(b"Default"))
                         || holders.iter().any(|id| self.drawn.uses(*id, entry, name))
                 }),
             }
-            let is_type3 = dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Type3");
             for (key, value) in dict.iter_mut() {
                 let role = match (role, key.as_bytes()) {
                     (Role::Other, b"Resources") => Role::Resources,
-                    (Role::Other, GLYPHS) if is_type3 => Role::Names(GLYPHS),
+                    // Only a Type 3 font has any use for them, however it says it is one.
+                    (Role::Other, GLYPHS) => Role::Names(GLYPHS),
                     (Role::Resources, key) => entry(key).map_or(Role::Other, Role::Names),
                     _ => Role::Other,
                 };
@@ -219,17 +254,6 @@ impl Roles {
 
     pub(crate) fn take_changed(&mut self) -> Vec<ObjId> {
         std::mem::take(&mut self.changed)
-    }
-}
-
-/// Keep the entries of `dict` whose key is `kept`.
-fn retain(dict: &mut Dict, kept: impl Fn(&[u8]) -> bool) {
-    let keys: Vec<Vec<u8>> = dict
-        .iter()
-        .map(|(key, _)| key.as_bytes().to_vec())
-        .collect();
-    for key in keys.iter().filter(|key| !kept(key)) {
-        dict.remove(key);
     }
 }
 

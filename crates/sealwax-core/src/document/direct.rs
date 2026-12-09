@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use hayro_syntax::Pdf;
-use hayro_syntax::object::{Dict, MaybeRef, ObjRef, Object as HayroObject, ObjectIdentifier};
+use hayro_syntax::object::{Object as HayroObject, ObjectIdentifier};
 
 use super::Document;
 use crate::error::Result;
@@ -51,7 +51,11 @@ fn direct_pages(pdf: &Pdf) -> Vec<(usize, ObjId)> {
         let around = places.entry(id).or_insert_with(|| {
             let object = pdf.xref().get::<HayroObject<'_>>(id);
             object.map_or(0..0, |object| match &object {
-                HayroObject::Array(array) => place(array.data()),
+                // Without its bracket, it may start where its first item does.
+                HayroObject::Array(array) => {
+                    let within = place(array.data());
+                    within.start.saturating_sub(1)..within.end
+                }
                 HayroObject::Dict(dict) => place(dict.data()),
                 _ => 0..0,
             })
@@ -71,11 +75,4 @@ fn direct_pages(pdf: &Pdf) -> Vec<(usize, ObjId)> {
 fn place(data: &[u8]) -> Range<usize> {
     let start = data.as_ptr().addr();
     start..start.saturating_add(data.len())
-}
-
-/// The parent of `page`: the node it is written in, when it names none. A page that is an object of
-/// its own is then its own parent, which hands down what it has.
-pub(super) fn parent_of<'a>(page: &Dict<'a>) -> Option<MaybeRef<Dict<'a>>> {
-    page.get_raw::<Dict<'a>>(b"Parent")
-        .or_else(|| Some(MaybeRef::Ref(ObjRef::from(page.obj_id()?))))
 }

@@ -2,6 +2,7 @@
 //! crop box, its user unit).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use hayro_syntax::object::{
     Dict, MaybeRef, Object as HayroObject, ObjectIdentifier, Rect as HayroRect,
@@ -9,8 +10,7 @@ use hayro_syntax::object::{
 use hayro_syntax::page::{Page, Rotation as HayroRotation};
 use hayro_syntax::xref::XRef;
 
-use crate::document::Document;
-use crate::document::direct::parent_of;
+use crate::document::{Document, Strays};
 use crate::error::{Error, Result};
 use crate::geometry::{PageGeometry, Rect, Rotation};
 use crate::object::{Converter, ObjId, Object, StreamData};
@@ -37,13 +37,14 @@ pub(crate) fn page_geometry(
     page_number: usize,
     page: &Page<'_>,
     xref: &XRef,
+    strays: &Strays,
     inherited: &mut HashMap<ObjectIdentifier, Boxes>,
 ) -> PageGeometry {
     let raw = page.raw();
     // Both boxes from the same walk up the page tree, never mixed with hayro's own page boxes:
     // in a damaged file the two can resolve the parent differently, and hayro then falls back
     // on A4 where the walk found a box.
-    let (media_box, crop_box) = page_boxes(raw, xref, inherited);
+    let (media_box, crop_box) = page_boxes(raw, xref, strays, inherited);
     let media_box = media_box.map_or(LETTER, rect);
     let crop_box = crop_box.map_or(media_box, rect);
     let mut crop_box = crop_box.intersect(&media_box);
@@ -76,19 +77,20 @@ pub(crate) fn page_geometry(
 pub(crate) fn page_boxes(
     page: &Dict<'_>,
     xref: &XRef,
+    strays: &Strays,
     inherited: &mut HashMap<ObjectIdentifier, Boxes>,
 ) -> Boxes {
     // The ancestors whose boxes are not known yet, nearest first, and what the first known one
     // hands down.
     let mut unknown = Vec::new();
     let mut handed: Boxes = (None, None);
-    let mut parent = parent_of(page);
+    let mut parent = strays.parent_of(page);
     for _ in 1..MAX_TREE_DEPTH {
         let Some(node) = parent_node(parent, xref, |id| inherited.get(&id).copied(), &mut handed)
         else {
             break;
         };
-        parent = node.get_raw::<Dict<'_>>(b"Parent");
+        parent = strays.parent_of(&node);
         unknown.push(node);
     }
     for node in unknown.iter().rev() {
@@ -133,15 +135,16 @@ fn rect(r: HayroRect) -> Rect {
 }
 
 impl Document {
-    /// For each page without its own `/Resources`, those of its nearest ancestor that has some.
-    pub(crate) fn inherited_resources(&self) -> Result<Vec<Option<Object>>> {
+    /// For each page without its own `/Resources`, those of its nearest ancestor that has some:
+    /// the same ones for all the pages that inherit them from it.
+    pub(crate) fn inherited_resources(&self) -> Result<Vec<Option<Rc<Object>>>> {
         let converter = Converter {
             decrypted: self.trailer.encrypted(),
             stream_data: StreamData::Skip,
         };
         // What each node of the page tree hands down, resolved once: a node with many kids is a
         // large dictionary, read again for each kid otherwise.
-        let mut handed_down: HashMap<ObjectIdentifier, Option<Object>> = HashMap::new();
+        let mut handed_down: HashMap<ObjectIdentifier, Option<Rc<Object>>> = HashMap::new();
         self.pdf
             .pages()
             .iter()
@@ -152,7 +155,7 @@ impl Document {
                 }
                 let mut unknown = Vec::new();
                 let mut handed = None;
-                let mut parent = parent_of(raw);
+                let mut parent = self.strays.parent_of(raw);
                 for _ in 0..MAX_TREE_DEPTH {
                     let Some(node) = parent_node(
                         parent,
@@ -163,11 +166,11 @@ impl Document {
                         break;
                     };
                     if let Some(value) = node.get_raw::<HayroObject<'_>>(b"Resources") {
-                        handed = Some(converter.value(value)?);
+                        handed = Some(Rc::new(converter.value(value)?));
                         unknown.push(node);
                         break;
                     }
-                    parent = node.get_raw::<Dict<'_>>(b"Parent");
+                    parent = self.strays.parent_of(&node);
                     unknown.push(node);
                 }
                 for node in unknown {
@@ -379,7 +382,13 @@ impl Document {
                 .iter()
                 .enumerate()
                 .map(|(index, page)| {
-                    page_geometry(index + 1, page, self.pdf.xref(), &mut inherited)
+                    page_geometry(
+                        index + 1,
+                        page,
+                        self.pdf.xref(),
+                        &self.strays,
+                        &mut inherited,
+                    )
                 })
                 .collect()
         })

@@ -73,7 +73,8 @@ pub(crate) struct Walker<'a> {
     pub(super) start: Option<u64>,
     /// What looking for the images written in the contents may still cost.
     searchable: u64,
-    /// The bytes of contents that may still be read to record what the pages draw.
+    /// The bytes of contents, and of what they name, that may still be read to record what the
+    /// pages draw.
     pub(super) readable: u64,
     pub(super) frame: Frame,
     ticks: u32,
@@ -96,6 +97,7 @@ impl<'a> Walker<'a> {
             led: HashMap::new(),
             start: None,
             searchable: MAX_SEARCHED,
+            // Without recording, what is read counts for the cost of a page.
             readable: u64::MAX,
             frame: Frame::default(),
             ticks: 0,
@@ -219,8 +221,7 @@ impl<'a> Walker<'a> {
         if self.drawn.is_some() {
             let left = self.searchable.checked_sub(cost);
             self.searchable = left.ok_or(exceeded("inline images"))?;
-            let left = self.readable.checked_sub(as_u64(data.len()));
-            self.readable = left.ok_or(exceeded("contents"))?;
+            self.take_readable(data.len())?;
         }
         Ok(cost)
     }
@@ -285,9 +286,10 @@ impl<'a> Walker<'a> {
             (Kind::XObject, Some(Object::Stream(xobject))) => {
                 self.xobject(&xobject, resources, &states.current)?
             }
-            (Kind::Shading, Some(shading)) => self.shading(&shading)?,
+            (Kind::Shading, Some(shading)) => self.shading(&shading, resources)?,
             (Kind::Pattern, Some(pattern)) => self.pattern(&pattern, resources)?,
             (Kind::Space, Some(space)) => {
+                self.record_spaces_in(&space, resources)?;
                 // hayro keeps what it makes of it.
                 self.streams_in(space)?;
                 0

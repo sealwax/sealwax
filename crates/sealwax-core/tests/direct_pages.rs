@@ -136,3 +136,103 @@ fn many_pages_written_in_one_node_are_saved() {
         start.elapsed()
     );
 }
+
+/// Right after the bracket of an array that is an object of its own.
+#[test]
+fn a_page_that_starts_the_array_it_is_in_is_not_taken_for_it() {
+    for kids in ["[<<", "[ <<"] {
+        let kids = format!("{kids} /Type /Page /Contents 4 0 R >>]");
+        let mut doc = open(common::pdf(
+            &[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                (
+                    2,
+                    "<< /Type /Pages /Count 1 /MediaBox [0 0 300 400] /Kids 3 0 R \
+                     /Resources << /Font << /F 5 0 R >> >> >>",
+                ),
+                (3, &kids),
+                (4, "<< /Length 1 >>\nstream\nn\nendstream"),
+                (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            ],
+            false,
+        ));
+        doc.set_crop_box(0, Rect::from_corners(0.0, 0.0, 50.0, 80.0))
+            .unwrap();
+        let update = doc.save_incremental();
+        assert!(matches!(update, Err(Error::Unsupported { .. })), "{kids}");
+        let saved = open(doc.save(&SaveOptions::default()).unwrap());
+        assert_eq!(pages(&saved), [page(50.0, 80.0, &["F"])], "{kids}");
+    }
+}
+
+/// What a page or a node inherits comes from the node that names it, when it names none.
+#[test]
+fn a_page_that_names_no_parent_inherits_from_the_node_that_names_it() {
+    for (node, leaf) in [
+        ("/Parent 2 0 R", "/Parent 3 0 R"),
+        ("/Parent 2 0 R", ""),
+        ("", "/Parent 3 0 R"),
+        ("", ""),
+        ("/Parent 9 0 R", "/Parent 9 0 R"),
+    ] {
+        let node = format!("<< /Type /Pages /Count 1 /Kids [4 0 R] {node} >>");
+        let leaf = format!("<< /Type /Page /Contents 5 0 R {leaf} >>");
+        let doc = open(common::pdf(
+            &[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                (
+                    2,
+                    "<< /Type /Pages /Count 1 /MediaBox [0 0 300 400] /Kids [3 0 R] \
+                     /Resources << /Font << /F 6 0 R >> >> >>",
+                ),
+                (3, &node),
+                (4, &leaf),
+                (5, "<< /Length 7 >>\nstream\n/F 9 Tf\nendstream"),
+                (6, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            ],
+            false,
+        ));
+        let expected = [page(300.0, 400.0, &["F"])];
+        let copy = doc.rebuilt_for_redaction().unwrap();
+        for doc in [&doc, &copy] {
+            let saved = open(doc.save(&SaveOptions::default()).unwrap());
+            assert_eq!(pages(&saved), expected, "{node} {leaf}");
+        }
+    }
+}
+
+/// Resources written in a node are written once, and not in each of its pages.
+#[test]
+fn pages_share_the_resources_they_inherit() {
+    let mut names = String::new();
+    for name in 0..500 {
+        names += &format!("/F{name} 4 0 R ");
+    }
+    let kids = "<< /Type /Page /Contents 3 0 R >> ".repeat(500);
+    let tree = format!(
+        "<< /Type /Pages /Count 500 /MediaBox [0 0 9 9] /Resources << /Font << {names} >> >> \
+         /Kids [{kids}] >>"
+    );
+    let content = "<< /Length 10 >>\nstream\n/F499 9 Tf\nendstream";
+    let objects = [
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, tree.as_str()),
+        (3, content),
+        (4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+    ];
+    let doc = open(common::pdf(&objects, false));
+    let copy = doc.rebuilt_for_redaction().unwrap();
+    for (doc, fonts) in [(&doc, 500), (&copy, 1)] {
+        let saved = doc
+            .save(&SaveOptions::default().xref(XrefFormat::Table))
+            .unwrap();
+        assert!(saved.len() < 200_000, "{}", saved.len());
+        let pages = pages(&open(saved));
+        assert_eq!(pages.len(), 500);
+        assert!(
+            pages
+                .iter()
+                .all(|page| page.2.len() == fonts && page.2.contains(&"F499".to_owned()))
+        );
+    }
+}

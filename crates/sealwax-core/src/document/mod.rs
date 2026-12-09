@@ -2,6 +2,8 @@ mod checks;
 mod direct;
 mod objects;
 mod pages;
+mod shared;
+mod strays;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -22,6 +24,8 @@ use crate::trailer::BaseTrailer;
 use self::direct::Direct;
 
 pub(crate) use pages::{page_boxes, page_geometry};
+pub(crate) use shared::SharedResources;
+pub(crate) use strays::Strays;
 
 /// The highest object number sealwax gives a new object: the number of indirect objects PDF
 /// readers commonly accept (ISO 32000-1, annex C). A file may define higher ones.
@@ -106,6 +110,7 @@ pub struct Document {
     /// Each page object, and its index in hayro's page tree.
     page_index: HashMap<ObjId, usize>,
     direct: Direct,
+    strays: Strays,
     /// The catalog as the pages were found from it, read when the document opened.
     catalog: Option<Object>,
     /// Pages added after those of the input ([`Document::append_pages`]), with their geometry.
@@ -177,6 +182,7 @@ impl Document {
             overlay: BTreeMap::new(),
             page_index: HashMap::new(),
             direct: Direct::new(),
+            strays: Strays::of(&pdf),
             catalog: None,
             appended: Vec::new(),
             rotations: HashMap::new(),

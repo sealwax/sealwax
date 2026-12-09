@@ -40,7 +40,7 @@ impl<'a> Walker<'a> {
                 self.image(xobject)?;
                 let spaces: [&[u8]; 2] = [b"CS", b"ColorSpace"];
                 let mut cost = self.shown_in(xobject.dict())?.saturating_add(1);
-                cost = cost.saturating_add(self.spaces(xobject.dict(), &spaces)?);
+                cost = cost.saturating_add(self.spaces(xobject.dict(), &spaces, resources)?);
                 for key in spaces {
                     let space = xobject.dict().get::<Name<'a>>(key);
                     cost = cost.saturating_add(self.named_space(space.as_ref(), resources)?);
@@ -48,7 +48,7 @@ impl<'a> Walker<'a> {
                 for key in [&b"SMask"[..], b"Mask"] {
                     if let Some(mask) = xobject.dict().get::<Stream<'a>>(key) {
                         self.image(&mask)?;
-                        cost = cost.saturating_add(self.spaces(mask.dict(), &spaces)?);
+                        cost = cost.saturating_add(self.spaces(mask.dict(), &spaces, resources)?);
                     }
                 }
                 Ok(cost)
@@ -75,6 +75,7 @@ impl<'a> Walker<'a> {
                 let space = image.dict().get::<Name<'_>>(b"CS");
                 let space = space.or_else(|| image.dict().get(b"ColorSpace"));
                 cost = self.named_space(space.as_ref(), resources)?.max(cost);
+                self.record_spaces_under(image.dict(), &[b"CS", b"ColorSpace"], resources)?;
             }
         }
         Ok(cost)
@@ -101,12 +102,17 @@ impl<'a> Walker<'a> {
         )
     }
 
-    pub(super) fn shading(&mut self, shading: &Object<'a>) -> Result<u64> {
+    pub(super) fn shading(
+        &mut self,
+        shading: &Object<'a>,
+        resources: &Resources<'a>,
+    ) -> Result<u64> {
         let dict = match shading {
             Object::Dict(dict) => dict,
             Object::Stream(mesh) => mesh.dict(),
             _ => return Ok(1),
         };
+        self.record_spaces_of_shading(shading, resources)?;
         // hayro keeps what it makes of these.
         self.streams_under(dict, &[b"ColorSpace", b"CS", b"Function"])?;
         let Object::Stream(mesh) = shading else {
@@ -134,7 +140,7 @@ impl<'a> Walker<'a> {
         match pattern {
             Object::Stream(tiling) => self.started(tiling, resources),
             Object::Dict(shading_pattern) => match shading_pattern.get::<Object<'a>>(b"Shading") {
-                Some(shading) => self.shading(&shading),
+                Some(shading) => self.shading(&shading, resources),
                 None => Ok(0),
             },
             _ => Ok(0),

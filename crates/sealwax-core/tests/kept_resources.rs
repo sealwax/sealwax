@@ -166,7 +166,7 @@ fn glyphs_no_text_shows_stay_behind_with_what_they_draw() {
     let (kept, gone) = (image("KEPT"), image("GONE"));
     let (a, b) = (stream("", "1 0 d0 /I Do"), stream("", "1 0 d0 /J Do"));
     let with = |font: &str, page: &str, content: &str| {
-        let more = [font, &a, &b, &kept, &gone, direct];
+        let more = [font, &a, &b, &kept, &gone, direct, "/Type3"];
         copies("", page, content, &more)
     };
     let fonts = "/Font << /T 5 0 R >>";
@@ -176,6 +176,10 @@ fn glyphs_no_text_shows_stay_behind_with_what_they_draw() {
         (font(direct, names, own), &page),
         (font("10 0 R", names, own), &page),
         (font(direct, names, ""), &around),
+        (
+            font(direct, names, own).replace("/Subtype /Type3", "/Subtype 11 0 R"),
+            &page,
+        ),
     ] {
         for shown in ["(a) Tj", "[(a) 1 (a)] TJ", "q Q (a) '", "0 0 (a) \""] {
             for copy in with(&font, page, &format!("/T 1 Tf {shown}")) {
@@ -247,4 +251,108 @@ fn a_form_that_leads_back_to_another_keeps_its_name() {
     ) {
         assert!(contains(&copy, "/XObject << /First ") && contains(&copy, "/XObject << /Second "));
     }
+}
+
+/// Colour spaces, shadings and images should not name those of the resources, and some readers look
+/// for them there.
+#[test]
+fn a_colour_space_another_names_is_kept() {
+    let kept = "[/Separation /KEPT /DeviceGray 7 0 R]";
+    let gone = "[/Separation /GONE /DeviceGray 7 0 R]";
+    let function = "<< /FunctionType 2 /Domain [0 1] /N 1 >>";
+    let spaces = |more: &str| format!("/ColorSpace << /A 5 0 R /B 6 0 R {more} >>");
+    let image = |space: &str| {
+        let dict = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8";
+        stream(&format!("{dict} /ColorSpace {space}"), "a")
+    };
+    let shading = "<< /ShadingType 2 /Coords [0 0 9 9] /ColorSpace /A /Function 7 0 R >>";
+    for (content, resources, drawn) in [
+        ("/C cs", spaces("/C [/Indexed /A 0 <00>]"), String::new()),
+        ("/C cs", spaces("/C [/Pattern /A]"), String::new()),
+        (
+            "/C cs",
+            spaces("/C /D /D [/Pattern [/Pattern /A]]"),
+            String::new(),
+        ),
+        (
+            "/S sh",
+            format!("{} /Shading << /S 8 0 R >>", spaces("")),
+            shading.to_owned(),
+        ),
+        (
+            "/P scn",
+            format!(
+                "{} /Pattern << /P << /PatternType 2 /Shading 8 0 R >> >>",
+                spaces("")
+            ),
+            shading.to_owned(),
+        ),
+        (
+            "/X Do",
+            format!("{} /XObject << /X 8 0 R >>", spaces("")),
+            image("[/Indexed /A 0 <00>]"),
+        ),
+        (
+            "/X Do",
+            format!("{} /XObject << /X 8 0 R >>", spaces("")),
+            image("/A"),
+        ),
+        (
+            "BI /W 1 /H 1 /BPC 8 /CS [/I /A 0 <00>] ID a EI",
+            spaces(""),
+            String::new(),
+        ),
+        // In a form that has no resources of its own, or others.
+        (
+            "/X Do",
+            format!("{} /XObject << /X 8 0 R >>", spaces("/C [/Pattern /A]")),
+            stream(FORM, "/C cs"),
+        ),
+        (
+            "/X Do",
+            format!("{} /XObject << /X 8 0 R >>", spaces("")),
+            stream(
+                &format!("{FORM} /Resources << /ColorSpace << /C [/Pattern /A] >> >>"),
+                "/C cs",
+            ),
+        ),
+    ] {
+        let drawn = if drawn.is_empty() {
+            "null"
+        } else {
+            drawn.as_str()
+        };
+        let resources = format!("/Resources << {resources} >>");
+        check("", &resources, content, &[kept, gone, function, drawn]);
+    }
+}
+
+/// An entry given twice is taken out twice.
+#[test]
+fn private_data_given_twice_stay_behind() {
+    let form = format!("{FORM} /PieceInfo << /A (GONE) >> /PieceInfo << /B (GONE) >>");
+    let form = stream(&form, "/KEPT gs");
+    check(
+        "",
+        "/Resources << /XObject << /X 5 0 R >> >>",
+        "/X Do",
+        &[&form],
+    );
+}
+
+/// Each name taken out made the others be sorted again.
+#[test]
+fn many_resources_no_content_names_are_taken_out_at_once() {
+    let mut names = String::new();
+    for name in 0..20_000 {
+        names += &format!("/G{name} << /Name /GONE >> ");
+    }
+    let resources = format!("/Resources << /ExtGState << /G << /Name /KEPT >> {names} >> >>");
+    let start = std::time::Instant::now();
+    check("", &resources, "/G gs", &[]);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(60),
+        "{:?}",
+        start.elapsed()
+    );
 }

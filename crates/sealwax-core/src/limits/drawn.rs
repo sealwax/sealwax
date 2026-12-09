@@ -14,7 +14,7 @@ use super::named::{Kind, written};
 use super::text::Text;
 use super::walker::{CostKey, resource_key, start_of};
 use super::work::as_u64;
-use super::{Limits, Walker};
+use super::{Limits, Walker, exceeded};
 use crate::error::{Error, Result};
 use crate::object::ObjId;
 
@@ -121,6 +121,13 @@ impl<'a> Walker<'a> {
         walker.drawn = Some(Drawn::default());
         walker.readable = MAX_READ.saturating_add(as_u64(bytes).saturating_mul(READ_PER_BYTE));
         walker
+    }
+
+    /// Count `bytes` read of a content, or of what it names.
+    pub(super) fn take_readable(&mut self, bytes: usize) -> Result<()> {
+        let left = self.readable.checked_sub(as_u64(bytes));
+        self.readable = left.ok_or(exceeded("contents"))?;
+        Ok(())
     }
 
     /// What the pages walked draw.
@@ -293,7 +300,7 @@ impl<'a> Walker<'a> {
 
     /// Keep what `name` is in `resources`, if it is there, to walk it once what names it is walked:
     /// what is unread may name all there is, which would nest as deep.
-    fn record_name(
+    pub(super) fn record_name(
         &mut self,
         kind: Kind,
         name: &Name<'_>,
@@ -337,6 +344,8 @@ impl<'a> Walker<'a> {
                     self.font(&font, &resources)?;
                     self.record_font(&font, &resources)?;
                 }
+                (Kind::Space, space) => self.record_spaces_in(&space, &resources)?,
+                (Kind::Shading, shading) => self.record_spaces_of_shading(&shading, &resources)?,
                 _ => {}
             }
         }
@@ -344,8 +353,8 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// The bytes of contents read to record what the pages draw, a content again for each page that
-/// draws it with other resources: some seconds, and more for a large file.
+/// The bytes read to record what the pages draw, a content again for each page that draws it with
+/// other resources, and what it names each time it does: some seconds, and more for a large file.
 const MAX_READ: u64 = 1 << 30;
 const READ_PER_BYTE: u64 = 64;
 
@@ -407,6 +416,24 @@ mod tests {
 
     use super::*;
 
+    fn walk(data: String, readable: u64) -> Result<()> {
+        let pdf = Pdf::new(data.into_bytes()).unwrap();
+        let mut walker = Walker::recording(Limits::default(), 0);
+        walker.readable = readable;
+        let mut pages = pdf.pages().iter();
+        pages.try_for_each(|page| walker.page(page).map(|_| ()))
+    }
+
+    fn assert_needs(data: &str, bytes: std::ops::Range<u64>) {
+        walk(data.to_owned(), bytes.end).unwrap();
+        let refused = walk(data.to_owned(), bytes.start);
+        let what = "contents";
+        assert!(
+            matches!(refused, Err(Error::LimitExceeded { what: found }) if found == what),
+            "{refused:?}"
+        );
+    }
+
     /// A form without resources is read again for each page that draws it with others: a small file
     /// would keep a copy busy for minutes.
     #[test]
@@ -427,19 +454,24 @@ mod tests {
             );
         }
         data += "trailer << /Root 1 0 R >>\n";
-        let pdf = Pdf::new(data.into_bytes()).unwrap();
-        for (readable, is_read) in [(15_000, false), (25_000, true)] {
-            let mut walker = Walker::recording(Limits::default(), 0);
-            walker.readable = readable;
-            let read = pdf
-                .pages()
-                .iter()
-                .try_for_each(|page| walker.page(page).map(|_| ()));
-            match read {
-                Ok(()) => assert!(is_read, "{readable}"),
-                Err(Error::LimitExceeded { what: "contents" }) => assert!(!is_read, "{readable}"),
-                Err(other) => panic!("{readable}: {other:?}"),
-            }
-        }
+        assert_needs(&data, 15_000..25_000);
+    }
+
+    /// A graphics state too long to be kept is read each time a content sets it.
+    #[test]
+    fn what_contents_name_is_bounded_too() {
+        let content = "/G gs ".repeat(10);
+        let data = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Count 1 /Kids [5 0 R] >> endobj\n\
+             3 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+             4 0 obj << /Long ({}) >> endobj\n\
+             5 0 obj << /Type /Page /Parent 2 0 R /Contents 3 0 R \
+             /Resources << /ExtGState << /G 4 0 R >> >> >> endobj\n\
+             trailer << /Root 1 0 R >>\n",
+            content.len(),
+            "a".repeat(100_000),
+        );
+        assert_needs(&data, 900_000..1_100_000);
     }
 }

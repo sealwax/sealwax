@@ -154,7 +154,7 @@ impl<'a> Walker<'a> {
     ) -> Result<u64> {
         let mut aside = self.shown_in(stream.dict())?;
         if let Some(group) = stream.dict().get::<Dict<'a>>(b"Group") {
-            aside = aside.saturating_add(self.spaces(&group, &[b"CS"])?);
+            aside = aside.saturating_add(self.spaces(&group, &[b"CS"], resources)?);
         }
         self.stream(stream, self.limits.max_stream_bytes)?;
         // What does not decode, the interpreter does not draw either.
