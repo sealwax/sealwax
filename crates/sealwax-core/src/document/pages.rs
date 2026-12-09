@@ -84,13 +84,13 @@ pub(crate) fn page_boxes(
     // hands down.
     let mut unknown = Vec::new();
     let mut handed: Boxes = (None, None);
-    let mut parent = strays.parent_of(page);
+    let mut parent = strays.parent_of(page, xref);
     for _ in 1..MAX_TREE_DEPTH {
         let Some(node) = parent_node(parent, xref, |id| inherited.get(&id).copied(), &mut handed)
         else {
             break;
         };
-        parent = strays.parent_of(&node);
+        parent = strays.parent_of(&node, xref);
         unknown.push(node);
     }
     for node in unknown.iter().rev() {
@@ -155,7 +155,7 @@ impl Document {
                 }
                 let mut unknown = Vec::new();
                 let mut handed = None;
-                let mut parent = self.strays.parent_of(raw);
+                let mut parent = self.strays.parent_of(raw, self.pdf.xref());
                 for _ in 0..MAX_TREE_DEPTH {
                     let Some(node) = parent_node(
                         parent,
@@ -170,7 +170,7 @@ impl Document {
                         unknown.push(node);
                         break;
                     }
-                    parent = self.strays.parent_of(&node);
+                    parent = self.strays.parent_of(&node, self.pdf.xref());
                     unknown.push(node);
                 }
                 for node in unknown {

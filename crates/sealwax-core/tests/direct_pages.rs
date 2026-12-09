@@ -173,15 +173,19 @@ fn a_page_that_starts_the_array_it_is_in_is_not_taken_for_it() {
     }
 }
 
-/// What a page or a node inherits comes from the node that names it, when it names none.
+/// What a page or a node inherits comes from the node that names it in its `/Kids`, whatever
+/// parent it names: none, one outside the tree, or an object that is no node.
 #[test]
-fn a_page_that_names_no_parent_inherits_from_the_node_that_names_it() {
+fn a_page_inherits_from_the_node_that_names_it_whatever_parent_it_names() {
     for (node, leaf) in [
         ("/Parent 2 0 R", "/Parent 3 0 R"),
         ("/Parent 2 0 R", ""),
         ("", "/Parent 3 0 R"),
         ("", ""),
         ("/Parent 9 0 R", "/Parent 9 0 R"),
+        ("/Parent 2 0 R", "/Parent 7 0 R"),
+        ("/Parent 7 0 R", "/Parent 3 0 R"),
+        ("/Parent 2 0 R", "/Parent 6 0 R"),
     ] {
         let node = format!("<< /Type /Pages /Count 1 /Kids [4 0 R] {node} >>");
         let leaf = format!("<< /Type /Page /Contents 5 0 R {leaf} >>");
@@ -197,6 +201,11 @@ fn a_page_that_names_no_parent_inherits_from_the_node_that_names_it() {
                 (4, &leaf),
                 (5, "<< /Length 7 >>\nstream\n/F 9 Tf\nendstream"),
                 (6, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+                (
+                    7,
+                    "<< /Type /Pages /Count 1 /MediaBox [0 0 500 200] /Kids [4 0 R] \
+                     /Resources << >> >>",
+                ),
             ],
             false,
         ));
@@ -242,5 +251,32 @@ fn pages_share_the_resources_they_inherit() {
                 .iter()
                 .all(|page| page.2.len() == fonts && page.2.contains(&"F499".to_owned()))
         );
+    }
+}
+
+/// A node written in the `/Kids` of another, which no `/Parent` can name, hands down what it has.
+#[test]
+fn a_node_written_in_its_tree_hands_down_what_it_has() {
+    for leaf in ["", "/Parent 2 0 R"] {
+        let tree = "<< /Type /Pages /Count 1 /MediaBox [0 0 300 400] /Kids [<< /Type /Pages \
+                    /Count 1 /MediaBox [0 0 100 200] /Resources << /Font << /F 6 0 R >> >> \
+                    /Kids [4 0 R] >>] >>";
+        let leaf = format!("<< /Type /Page /Contents 5 0 R {leaf} >>");
+        let doc = open(common::pdf(
+            &[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                (2, tree),
+                (4, &leaf),
+                (5, "<< /Length 7 >>\nstream\n/F 9 Tf\nendstream"),
+                (6, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            ],
+            false,
+        ));
+        let expected = [page(100.0, 200.0, &["F"])];
+        let copy = doc.rebuilt_for_redaction().unwrap();
+        for doc in [&doc, &copy] {
+            let saved = open(doc.save(&SaveOptions::default()).unwrap());
+            assert_eq!(pages(&saved), expected, "{leaf}");
+        }
     }
 }
