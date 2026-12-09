@@ -3,9 +3,11 @@
 
 use hayro_interpret::StrokeProps;
 use hayro_interpret::hayro_syntax::object::Dict;
-use hayro_interpret::kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Vec2};
+use hayro_interpret::kurbo::{
+    Affine, BezPath, Cap, CubicBez, Join, ParamCurve as _, PathEl, Point, Rect, Vec2,
+};
 
-use crate::area::line_reach;
+use crate::area::{covered, line_reach, meets};
 
 /// How lines are drawn.
 #[derive(Debug, Clone, Copy)]
@@ -97,6 +99,43 @@ struct End {
     to: Vec2,
 }
 
+/// How many times a curve is cut in two to tell where it goes.
+const CUTS: u32 = 6;
+
+/// A side of what a path fills.
+enum Edge {
+    Line(Point, Point),
+    Curve(CubicBez),
+    /// Of a malformed operator.
+    Unknown,
+}
+
+impl Edge {
+    fn enters(&self, area: Rect, matrix: Affine) -> bool {
+        match *self {
+            Self::Line(start, end) => {
+                let (start, end) = (matrix * start, matrix * end);
+                covered(&[start, start, end, end], &[area])
+            }
+            Self::Curve(curve) => curve_enters(matrix * curve, area, CUTS),
+            Self::Unknown => true,
+        }
+    }
+}
+
+/// Whether the box of the points of `curve`, which it is in, meets `area`; cut `cuts` times, so that
+/// the boxes of its parts are close to it.
+fn curve_enters(curve: CubicBez, area: Rect, cuts: u32) -> bool {
+    let hull = Rect::from_points(curve.p0, curve.p1)
+        .union_pt(curve.p2)
+        .union_pt(curve.p3);
+    if hull.is_finite() && !meets(hull, area) {
+        return false;
+    }
+    let (first, second) = curve.subdivide();
+    cuts == 0 || curve_enters(first, area, cuts - 1) || curve_enters(second, area, cuts - 1)
+}
+
 /// A path being built.
 #[derive(Default)]
 pub(crate) struct Outline {
@@ -110,9 +149,8 @@ pub(crate) struct Outline {
     ends: Vec<End>,
     start: Point,
     current: Point,
-    /// How many operators build it, and whether one is `re`.
-    operators: usize,
-    has_box: bool,
+    /// What bounds it once filled, before any matrix, when that is asked for.
+    edges: Option<Vec<Edge>>,
     /// The directions the subpath being built starts and arrives in, once it goes somewhere.
     directions: Option<(Vec2, Vec2)>,
 }
@@ -136,9 +174,25 @@ impl Outline {
         outline
     }
 
-    /// Whether it is one rectangle.
-    pub(crate) fn is_box(&self) -> bool {
-        self.has_box && self.operators == 1
+    /// One that tells whether its edges enter an area.
+    pub(crate) fn with_edges() -> Self {
+        Self {
+            edges: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+
+    /// Whether filling the path while `matrix` is set leaves `area` of one colour: none of its edges
+    /// enters it.
+    pub(crate) fn is_even_over(&self, area: Rect, matrix: Affine) -> bool {
+        let Some(edges) = &self.edges else {
+            return false;
+        };
+        // Filled, it is closed.
+        let last = Edge::Line(self.current, self.start);
+        let last = (self.current != self.start).then_some(&last);
+        let mut edges = edges.iter().chain(last);
+        self.matrix == Some(matrix) && edges.all(|edge| !edge.enters(area, matrix))
     }
 
     /// The corners that `pen` draws a point around, each with where that ends.
@@ -150,30 +204,29 @@ impl Outline {
     /// Operator `m`, `l`, `c`, `v`, `y`, `re` or `h`, while `matrix` is set.
     pub(crate) fn add(&mut self, operator: &[u8], numbers: &[f64], matrix: Affine) {
         self.matrix.get_or_insert(matrix);
-        self.operators += 1;
-        self.has_box |= operator == b"re";
         let pairs = numbers.as_chunks::<2>().0.iter();
         let mut points: Vec<Point> = pairs.map(|[x, y]| Point::new(*x, *y)).collect();
-        match (operator, numbers) {
-            (b"h", _) => return self.close(),
-            (b"re", [x, y, width, height, ..]) => {
-                let (right, top) = (x + width, y + height);
-                points = [(*x, *y), (right, *y), (right, top), (*x, top)]
-                    .map(Point::from)
-                    .to_vec();
-                self.rectangle(&points);
-            }
-            (b"re", _) => return,
-            (b"m", _) => {
-                if let Some(point) = points.last() {
-                    self.start_at(*point);
-                }
-            }
-            _ => self.go_through(&points),
+        if operator == b"re" {
+            let &[x, y, width, height, ..] = numbers else {
+                return;
+            };
+            let (right, top) = (x + width, y + height);
+            points = [(x, y), (right, y), (right, top), (x, top)]
+                .map(Point::from)
+                .to_vec();
         }
-        for point in points {
-            extend(&mut self.bounds, matrix * point);
-            extend(&mut self.unplaced, point);
+        for point in &points {
+            extend(&mut self.bounds, matrix * *point);
+            extend(&mut self.unplaced, *point);
+        }
+        match (operator, points.as_slice()) {
+            (b"h", _) => self.close(),
+            (b"re", _) => self.rectangle(&points),
+            (b"m", [.., point]) => self.start_at(*point),
+            // The first point of the curve is where the path is, or its second where it ends.
+            (b"v", &[second, end]) => self.go_through(&[self.current, second, end]),
+            (b"y", &[first, end]) => self.go_through(&[first, end, end]),
+            _ => self.go_through(&points),
         }
     }
 
@@ -188,6 +241,9 @@ impl Outline {
     }
 
     fn start_at(&mut self, point: Point) {
+        if self.current != self.start {
+            self.add_edge(&[self.start]);
+        }
         self.leave_open();
         self.start = point;
         self.current = point;
@@ -199,6 +255,7 @@ impl Outline {
         let Some(&end) = points.last() else {
             return;
         };
+        self.add_edge(points);
         let at = self.current;
         let leaves = points.iter().find_map(|point| direction(at, *point));
         let before = points.iter().rev().skip(1).chain([&at]);
@@ -216,6 +273,18 @@ impl Outline {
             None => leaves,
         };
         self.directions = Some((first, arrives));
+    }
+
+    /// The edge from where the path is by `points`.
+    fn add_edge(&mut self, points: &[Point]) {
+        let Some(edges) = &mut self.edges else {
+            return;
+        };
+        edges.push(match *points {
+            [end] => Edge::Line(self.current, end),
+            [first, second, end] => Edge::Curve(CubicBez::new(self.current, first, second, end)),
+            _ => Edge::Unknown,
+        });
     }
 
     /// Operator `h`, and what `s`, `b` and `b*` do first.

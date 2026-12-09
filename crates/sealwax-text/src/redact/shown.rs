@@ -9,7 +9,7 @@ use hayro_interpret::hayro_syntax::page::Resources;
 use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect as KurboRect, Shape as _, Vec2};
 
 use super::{Source, State, Walker};
-use crate::area::covered;
+use crate::area::{corners, covered};
 use crate::outline::Outline;
 use crate::scan::{Op, Operand, object_end};
 
@@ -315,16 +315,16 @@ impl<'a> Walker<'a, '_> {
                 Some(glyph.outline()).filter(|outline| outline.elements().len() > 1)
             }
             hayro_font::FontGlyph::Type3(glyph) => {
-                let ink = self.ink_of(source, &glyph, resources);
+                let ink = self.ink_of(source, &glyph, resources, state.font_box);
                 return covered(
-                    &corners(box_of(setting, font, code, ink), place),
+                    &corners(box_of(setting, font, code, ink)).map(|corner| place * corner),
                     self.areas,
                 );
             }
         };
         let ink = outline.as_ref().map(|outline| outline.bounding_box());
         covered(
-            &corners(box_of(setting, font, code, ink), place),
+            &corners(box_of(setting, font, code, ink)).map(|corner| place * corner),
             self.areas,
         ) || outline
             .filter(|_| state.strokes_text)
@@ -333,7 +333,7 @@ impl<'a> Walker<'a, '_> {
 
     /// Whether the line drawn around a glyph is under an area.
     fn line_is_under(&self, outline: &BezPath, place: Affine, state: &State<'a>) -> bool {
-        let ink = corners(outline.bounding_box(), state.ctm * place);
+        let ink = corners(outline.bounding_box()).map(|corner| state.ctm * place * corner);
         let reach = state.pen.reach(state.ctm);
         let around: Vec<KurboRect> = self
             .areas
@@ -401,16 +401,6 @@ fn box_of(
         glyph = glyph.inflate(UNITS / 20.0, 0.0);
     }
     glyph
-}
-
-fn corners(rect: KurboRect, place: Affine) -> [Point; 4] {
-    [
-        (rect.x0, rect.y0),
-        (rect.x1, rect.y0),
-        (rect.x0, rect.y1),
-        (rect.x1, rect.y1),
-    ]
-    .map(|corner| place * Point::from(corner))
 }
 
 /// What sets the font of `showing` at a size of 1 and back, when its size asks for it and this

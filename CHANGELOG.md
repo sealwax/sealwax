@@ -8,12 +8,23 @@ All notable changes to sealwax are recorded here. The format follows
 
 ### Fixed
 
+- Redaction left text under an area when it was in the group of a soft mask (`/SMask` of a graphics
+  state), which shows through all that is painted with it, and Type 3 glyphs higher than the size of
+  their font, as scanners and Ghostscript write them: those are now where their procedure draws.
+  Pages with such content are worth redacting again.
 - Redaction left in the page what an area covers when it has no surface, such as text or an image a
   matrix flattens, or a path of no height. Lines are now measured as they are drawn: a width set by
   a graphics state (`/LW`) was ignored, and so were a matrix that stretches the line one way, the
-  point two lines make and square ends.
+  point two lines make, square ends, and the line drawn around text (`Tr`).
+- Redaction left a shape painted with a tiling pattern when its colour space was set again after the
+  pattern.
 - `rebuilt_for_redaction` keeps the fonts, colour spaces, graphics states, property lists, forms and
   images that contents name, and no other. Copies made before are worth making again.
+- A page that names no `/Parent`, or one that does not exist, kept its size and lost the resources it
+  inherits once saved, copied or converted to PDF/A: they come from the node that names it.
+- Resources written in the page tree, and inherited by several pages, are written once when the
+  document is saved or its pages are copied. Each page had its own: 100 KB of pages sharing a long
+  list of fonts could become 70 MB.
 - The pages written in the page tree itself, and not as objects of their own, can be modified and
   saved: each took the place of the object around it, and the document could not be saved. An
   incremental save of such a document, once modified, is refused (`Unsupported`).

@@ -4,12 +4,15 @@
 //! The page's content, and the content of every form XObject it draws, is read operator by
 //! operator, its text state followed as hayro follows it (ISO 32000-1, 9.4): each string is split
 //! into codes and each code placed with the font's own reading and advance (hayro-font), the
-//! glyph boxed from its advance and from 0.2 em below its baseline to 0.8 em above it. A glyph
-//! whose box overlaps an area by any surface is taken out. Its operator is written again as a
+//! glyph boxed from its advance and from 0.2 em below its baseline to 0.8 em above it, with all its
+//! outline, the line drawn around it, or what its procedure draws (Type 3). A glyph whose box
+//! overlaps an area by any surface is taken out. Its operator is written again as a
 //! `TJ` whose kept codes are where they were: each run of codes taken out becomes the adjustment
 //! that moves as far as they did, so that nothing after them moves.
 //!
-//! Text in a hidden optional content group is read like any other: hidden is not gone. A form
+//! Text in a hidden optional content group is read like any other: hidden is not gone. So is the
+//! group of a soft mask, where a graphics state sets it: what it shows, all that is painted through
+//! it shows. A form
 //! XObject that loses text is written anew for this page, the page's resources pointing to the
 //! copy, so that the other pages drawing the form keep it whole; what the page no longer draws
 //! (the form, an image written anew or taken out) leaves its resources.
@@ -46,7 +49,7 @@ use sealwax_core::{Dict, Document, Limits, Name, ObjId, Object, Rect, Stream};
 use crate::area::{covered, has_surface};
 use crate::coded::CodedImage;
 use crate::images::stream_of;
-use crate::outline::Pen;
+use crate::outline::{Outline, Pen};
 use crate::scan::{Op, Operand, dict_entries, object_end, operands, operator, operators};
 use crate::timed::Timed;
 use forms::{Draw, Mask, MaskKey};
@@ -87,7 +90,7 @@ pub struct Redacted {
     pub glyphs: usize,
     /// Text-showing operators written again.
     pub operators: usize,
-    /// Form XObjects written anew for the page.
+    /// Form XObjects written anew for the page, groups of soft masks included.
     pub forms: usize,
     /// Strings taken out whole because their font could not be read: where each glyph lies is
     /// not known, only where the string starts.
@@ -158,7 +161,9 @@ impl RedactOptions {
 /// Take out of page `page_index` (from 0) what it draws under `areas`, rectangles in the page's
 /// default user space (unrotated, y up), its form XObjects' included (see the module): the
 /// glyphs, the images' pixels (or whole images, as `options` asks), the paths painted over an
-/// area, and the texts standing for them. Annotations are left as they are: flatten them first
+/// area, and the texts standing for them. The soft masks it sets are redacted the same way, but for
+/// a shape filled around a whole area, which stays: without it, nothing painted through the mask
+/// would show anywhere. Annotations are left as they are: flatten them first
 /// to redact what they show.
 ///
 /// A shape painted with a tiling pattern that an area touches goes whole, whatever
@@ -408,6 +413,8 @@ struct State<'a> {
     ctm: Affine,
     pen: Pen,
     font: Option<Font<'a>>,
+    /// The box of a Type 3 font, in its glyph space.
+    font_box: Option<[f64; 4]>,
     /// The `Tf` that set it, in the content being read; `None` when anything else did.
     font_set: Option<Range<usize>>,
     size: f64,
@@ -445,6 +452,7 @@ impl Default for State<'_> {
             ctm: Affine::IDENTITY,
             pen: Pen::default(),
             font: None,
+            font_box: None,
             font_set: None,
             // hayro's, when no font size is set.
             size: 1.0,
@@ -553,6 +561,11 @@ impl<'a> Walker<'a, '_> {
         )
     }
 
+    fn set_font(&self, dict: Option<&HayroDict<'a>>, state: &mut State<'a>) {
+        state.font = dict.and_then(|dict| self.font(dict));
+        state.font_box = dict.and_then(|dict| dict.get::<[f64; 4]>(b"FontBBox"));
+    }
+
     /// The font graphics state `graphics` sets, if it sets one.
     fn set_font_from(&self, graphics: &HayroDict<'a>, state: &mut State<'a>) {
         let Some(font) = graphics.get::<Array<'a>>(b"Font") else {
@@ -563,7 +576,7 @@ impl<'a> Walker<'a, '_> {
         let size = items.next().and_then(|o| o.into_f32()).map(f64::from);
         if let (Some(dict), Some(size)) = (dict, size) {
             state.size = size;
-            state.font = self.font(&dict);
+            self.set_font(Some(&dict), state);
             state.font_set = None;
         }
     }
@@ -603,7 +616,13 @@ impl<'a> Walker<'a, '_> {
             if matches!(operator, b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h") {
                 path.ops.push(op.start..op.end);
                 let numbers: Vec<f64> = (0..args.len()).filter_map(number).collect();
-                let outline = path.outline.get_or_insert_default();
+                let outline = path.outline.get_or_insert_with(|| {
+                    if state.in_mask {
+                        Outline::with_edges()
+                    } else {
+                        Outline::default()
+                    }
+                });
                 outline.add(operator, &numbers, state.ctm);
                 continue;
             }
@@ -747,10 +766,8 @@ impl<'a> Walker<'a, '_> {
                     if let (Some(Operand::Name(name)), Some(size)) = (args.first(), number(1)) {
                         state.size = size;
                         state.font_set = Some(op.start..op.end);
-                        state.font = resources
-                            .fonts
-                            .get::<HayroDict<'a>>(name.as_slice())
-                            .and_then(|dict| self.font(&dict));
+                        let font = resources.fonts.get::<HayroDict<'a>>(name.as_slice());
+                        self.set_font(font.as_ref(), &mut state);
                     }
                 }
                 // A graphics state may set the font (`/Font [font size]`).

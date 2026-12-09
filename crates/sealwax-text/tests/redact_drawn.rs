@@ -206,25 +206,65 @@ fn a_mask_is_redacted_for_one_page_at_a_time() {
     }
 }
 
-/// A box around the whole area says nothing of what is there; without it, nothing painted through
+/// A shape around the whole area says nothing of what is there; without it, nothing painted through
 /// the mask would show, there or elsewhere.
 #[test]
 fn the_ground_of_a_soft_mask_stays() {
     let state = "/ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >>";
     for (mask, stays) in [
-        ("1 g 0 0 300 300 re f", true),
-        ("1 g 0 0 100 300 re f", false),
-        ("1 g 0 0 300 300 re S", false),
-        ("1 g 0 0 300 300 re 60 100 9 9 re f", false),
-        ("1 g 0 0 m 300 0 l 150 300 l f", false),
+        ("0 0 300 300 re f", true),
+        ("0 300 m 300 300 l 300 0 l 0 0 l 0 300 l h f", true),
+        ("-9 -9 m 400 -9 l 400 400 l -9 400 l f", true),
+        ("1 0 0 1 5 5 cm 0 0 295 295 re f", true),
+        (
+            "150 -50 m 350 -50 350 350 150 350 c -50 350 -50 -50 150 -50 c f",
+            true,
+        ),
+        ("9 99 m 9 400 400 400 y 400 -99 9 -99 v f", true),
+        ("99 99 m 99 400 400 400 y 400 -99 99 -99 v f", false),
+        // Around a hole that is elsewhere.
+        ("0 0 300 300 re 60 200 9 9 re f*", true),
+        ("0 0 300 300 re 60 100 9 9 re f*", false),
+        ("60 100 9 9 re 0 0 300 300 re f*", false),
+        ("0 0 100 300 re f", false),
+        ("0 0 300 300 re S", false),
+        ("0 0 300 300 re B", false),
+        ("0 0 m 300 0 l 40 300 l f", false),
+        ("q 1 0 0 1 5 5 cm 0 0 295 295 re Q f", false),
     ] {
         let mut doc = document("/M gs", state, &[group("", mask)]);
         let found = redacted(&mut doc, 0, FIRST_LINE, RedactOptions::default());
         assert_eq!(found.paths, usize::from(!stays), "{mask}");
+        // The same on the page is under the area.
+        let mut doc = document(mask, "", &[]);
+        let found = redacted(&mut doc, 0, FIRST_LINE, RedactOptions::default());
+        assert_eq!(found.paths, 1, "{mask}");
     }
-    let mut doc = document("1 g 0 0 300 300 re f", "", &[]);
-    let found = redacted(&mut doc, 0, FIRST_LINE, RedactOptions::default());
-    assert_eq!(found.paths, 1);
+}
+
+/// Nothing bounds a shading but the box of the font.
+#[test]
+fn a_type_3_glyph_that_paints_everywhere_is_in_the_box_of_its_font() {
+    let shading = "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 0] /Function \
+                   << /FunctionType 2 /Domain [0 1] /N 1 >> >>";
+    for (font_box, above, taken) in [
+        ("0 0 30 40", 138.0, 1),
+        ("0 0 30 40", 142.0, 0),
+        ("30 40 0 0", 142.0, 0),
+        ("0 0 0 0", 142.0, 1),
+    ] {
+        let font = format!(
+            "<< /Type /Font /Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /FontBBox [{font_box}] \
+             /FirstChar 65 /LastChar 65 /Widths [30] /Encoding << /Differences [65 /a] >> \
+             /CharProcs << /a 5 0 R >> /Resources << /Shading << /S {shading} >> >> >>"
+        );
+        let content = "BT /T 1 Tf 50 100 Td (A) Tj ET";
+        let fonts = format!("/Font << /T {font} >>");
+        let mut doc = document(content, &fonts, &[stream("", "30 0 d0 /S sh")]);
+        let area = [55.0, above, 70.0, above + 1.0];
+        let found = redacted(&mut doc, 0, area, RedactOptions::default());
+        assert_eq!(found.glyphs, taken, "{font_box} {above}");
+    }
 }
 
 /// Three glyphs side by side from 50, each 30 wide, drawn by `procedure` in a font of `matrix`.

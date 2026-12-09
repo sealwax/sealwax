@@ -40,6 +40,17 @@ pub(crate) fn covered(points: &[Point; 4], areas: &[Rect]) -> bool {
     })
 }
 
+/// The corners of `rect`, as [`covered`] takes them.
+pub(crate) fn corners(rect: Rect) -> [Point; 4] {
+    [
+        (rect.x0, rect.y0),
+        (rect.x1, rect.y0),
+        (rect.x0, rect.y1),
+        (rect.x1, rect.y1),
+    ]
+    .map(Point::from)
+}
+
 /// Whether what is painted within `painted` may be under `area`.
 pub(crate) fn meets(painted: Rect, area: Rect) -> bool {
     share((painted.x0, painted.x1), (area.x0, area.x1), SLACK)

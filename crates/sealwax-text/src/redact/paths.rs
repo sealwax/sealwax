@@ -48,33 +48,38 @@ impl<'a> Walker<'a, '_> {
         // whatever `paths` asks, so that none of it shows there.
         let tiled = used.iter().any(|colour| colour.tiled);
         if let Some(mut outline) = path.outline {
-            let plain = state.in_mask && !stroked && !tiled && outline.is_box();
             if matches!(operator, b"s" | b"b" | b"b*") {
                 outline.close();
             }
+            let areas = self.areas.iter().copied();
+            // In a soft mask, what fills a whole area says nothing of what is there, and all that is
+            // painted through the mask would go with it.
+            let areas: Vec<KurboRect> = if state.in_mask && !stroked && !tiled {
+                areas
+                    .filter(|area| !outline.is_even_over(*area, state.ctm))
+                    .collect()
+            } else {
+                areas.collect()
+            };
             let painted = outline.painted(stroked.then_some(&state.pen), state.ctm);
-            if self.takes(&painted, tiled, plain) {
+            if self.takes(&painted, &areas, tiled) {
                 self.cut_path(source, op, path.ops, path.clips);
             }
         }
         self.used_patterns(used, self.taken != before);
     }
 
-    /// Whether a path that may be painted in each of the boxes `painted` goes. In a soft mask, a
-    /// `plain` one around a whole area stays: it says nothing of what is there, and all that is
-    /// painted through the mask would go with it.
-    fn takes(&self, painted: &[KurboRect], tiled: bool, plain: bool) -> bool {
+    /// Whether a path that may be painted in each of the boxes `painted` goes, for `areas`.
+    fn takes(&self, painted: &[KurboRect], areas: &[KurboRect], tiled: bool) -> bool {
         painted.iter().any(|painted| {
-            self.areas.iter().any(|area| {
+            areas.iter().any(|area| {
                 if tiled {
                     return meets(*painted, *area);
                 }
                 match self.options.paths {
                     PathRedaction::Keep => false,
                     PathRedaction::Covered => area.contains_rect(*painted),
-                    PathRedaction::Touched => {
-                        meets(*painted, *area) && !(plain && painted.contains_rect(*area))
-                    }
+                    PathRedaction::Touched => meets(*painted, *area),
                 }
             })
         })

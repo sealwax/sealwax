@@ -19,16 +19,21 @@ use super::{Source, Walker, resources_source};
 use crate::outline::{Outline, Pen};
 use crate::timed::Timed;
 
+/// How far from the origin drawing goes, each way.
+const EVERYWHERE: f64 = 1e9;
+
 /// A glyph, with the content around it when it draws with the resources of that.
 pub(super) type InkKey = (u128, Option<Source>);
 
 impl<'a> Walker<'a, '_> {
-    /// The box of what `glyph` draws, in glyph units; `None` when it draws nothing.
+    /// The box of what `glyph` draws, in glyph units; `None` when it draws nothing. What has no
+    /// bounds, as a shading, is within `font_box` when the font has one.
     pub(super) fn ink_of(
         &mut self,
         source: Source,
         glyph: &Type3Glyph<'a>,
         around: &Resources<'a>,
+        font_box: Option<[f64; 4]>,
     ) -> Option<Rect> {
         let own = glyph
             .program()?
@@ -41,23 +46,33 @@ impl<'a> Walker<'a, '_> {
         if let Some(known) = self.inks.get(&key) {
             return *known;
         }
-        let found = self.drawn_by(glyph, own.as_ref().unwrap_or(around));
+        let bounds = font_box
+            .map(|[x0, y0, x1, y1]| Rect::new(x0, y0, x1, y1).abs())
+            .filter(|bounds| bounds.area() > 0.0);
+        let found = self.drawn_by(glyph, own.as_ref().unwrap_or(around), bounds);
         self.inks.insert(key, found);
         found
     }
 
-    fn drawn_by(&self, glyph: &Type3Glyph<'a>, resources: &Resources<'a>) -> Option<Rect> {
+    fn drawn_by(
+        &self,
+        glyph: &Type3Glyph<'a>,
+        resources: &Resources<'a>,
+        bounds: Option<Rect>,
+    ) -> Option<Rect> {
         let content = glyph.program()?.decoded_data().ok()?;
         let matrix = glyph.font().matrix();
-        let everywhere = Rect::new(-1e9, -1e9, 1e9, 1e9);
+        let place = Affine::scale(UNITS) * matrix;
+        let everywhere = Rect::new(-EVERYWHERE, -EVERYWHERE, EVERYWHERE, EVERYWHERE);
         let mut context = Context::new(
-            Affine::scale(UNITS) * matrix,
+            place,
             everywhere,
             &self.cache,
             self.pdf.xref(),
             InterpreterSettings::default(),
         );
         let mut inked = Inked {
+            bounds: bounds.map(|bounds| place.transform_rect_bbox(bounds)),
             clips: vec![everywhere],
             found: None,
         };
@@ -81,6 +96,8 @@ impl<'a> Walker<'a, '_> {
 
 /// A device that keeps the box of all that is drawn.
 struct Inked {
+    /// The box of what has none of its own.
+    bounds: Option<Rect>,
     /// The box of each clip and of those around it.
     clips: Vec<Rect>,
     found: Option<Rect>,
@@ -89,7 +106,13 @@ struct Inked {
 impl Inked {
     fn add(&mut self, drawn: Rect) {
         let clip = self.clips.last().copied().unwrap_or(drawn);
-        let drawn = drawn.intersect(clip);
+        let mut drawn = drawn.intersect(clip);
+        if let Some(bounds) = self
+            .bounds
+            .filter(|_| drawn.width().max(drawn.height()) > EVERYWHERE)
+        {
+            drawn = drawn.intersect(bounds);
+        }
         if !drawn.is_finite() || drawn.width() < 0.0 || drawn.height() < 0.0 {
             return;
         }
