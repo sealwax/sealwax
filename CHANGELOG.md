@@ -6,6 +6,8 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-09
+
 ### Fixed
 
 - Redaction left text under an area when it was in the group of a soft mask (`/SMask` of a graphics
@@ -897,7 +899,8 @@ The first release.
   for hostile inputs and output validation, with comparisons against PyMuPDF's text, drawings
   and speed, and PDFium's rendering.
 
-[Unreleased]: https://github.com/sealwax/sealwax/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/sealwax/sealwax/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/sealwax/sealwax/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/sealwax/sealwax/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/sealwax/sealwax/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/sealwax/sealwax/compare/v0.12.0...v0.13.0
