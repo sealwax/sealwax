@@ -148,6 +148,9 @@ fn a_word_redacted_is_gone_and_what_follows_does_not_move() {
         "BT /F1 12 Tf 14 TL 72 714 Td (x) Tj 4 1.5 (Hello secret world) \" ET",
         // Turned a quarter, scaled twice, stretched by a fifth.
         "q 2 0 0 2 0 0 cm BT /F1 6 Tf 0 1 -1 0 150 50 Tm 120 Tz (Hello secret world) Tj ET Q",
+        // Spacing too small to write with four decimals, which a large matrix makes count.
+        "BT /F1 0.012 Tf 0.014 TL 1000 0 0 1000 72 714 Tm (x) Tj \
+         0.000030517578125 0.000030517578125 (Hello secret world) \" ET",
     ];
     for content in shows {
         let mut doc = document(content, "");

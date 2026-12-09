@@ -155,14 +155,15 @@ fn write_array(out: &mut Vec<u8>, pieces: &[Piece]) {
     out.extend_from_slice(b"] TJ");
 }
 
-/// A number as content streams write it.
+/// A number as content streams write it, as precise as hayro reads it, in an `f32`: a large matrix
+/// makes the smallest spacing count.
 pub(super) fn number_text(value: f64) -> String {
-    let text = format!("{value:.4}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    match text {
-        "" | "-0" => "0".to_owned(),
-        other => other.to_owned(),
+    #[allow(clippy::cast_possible_truncation)]
+    let read = value as f32;
+    if read == 0.0 || !read.is_finite() {
+        return "0".to_owned();
     }
+    format!("{read}")
 }
 
 /// How the glyphs of one operator are placed.
