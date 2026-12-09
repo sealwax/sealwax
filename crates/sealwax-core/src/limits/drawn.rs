@@ -4,32 +4,133 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use hayro_syntax::content::Instruction;
 use hayro_syntax::object::{Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::{Page, Resources};
 
 use super::fonts::state_font;
+use super::glyphs::ShownGlyphs;
 use super::named::{Kind, written};
 use super::text::Text;
 use super::walker::{CostKey, resource_key, start_of};
 use super::{Limits, Walker};
 use crate::error::Result;
+use crate::object::ObjId;
+
+/// What the pages draw, and what their contents name.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Drawn {
+    /// The forms, images and tiling patterns drawing the pages reads, masks included.
+    streams: HashSet<ObjId>,
+    /// The names used, with the entry of the resources that holds each (`/CharProcs` for the
+    /// glyphs of a Type 3 font) and the object it is written in.
+    names: HashSet<(ObjId, &'static [u8], Vec<u8>)>,
+    /// The entries used whole.
+    whole: HashSet<(ObjId, &'static [u8])>,
+    /// Whether a name was used in what has no number, or a glyph of a font not known.
+    unsure: Unsure,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Unsure {
+    names: bool,
+    glyphs: bool,
+}
+
+impl Drawn {
+    pub(crate) fn has(&self, stream: ObjId) -> bool {
+        self.streams.contains(&stream)
+    }
+
+    /// Whether a content uses `name`, in `entry` of resources written in `holder`.
+    pub(crate) fn uses(&self, holder: ObjId, entry: &'static [u8], name: &[u8]) -> bool {
+        self.unsure.names
+            || (self.unsure.glyphs && entry == GLYPHS)
+            || self.whole.contains(&(holder, entry))
+            || self.names.contains(&(holder, entry, name.to_vec()))
+    }
+
+    fn insert(&mut self, holder: Option<ObjectIdentifier>, entry: &'static [u8], name: &[u8]) {
+        match holder.and_then(number) {
+            Some(holder) => {
+                self.names.insert((holder, entry, name.to_vec()));
+            }
+            None => self.unsure.names = true,
+        }
+    }
+
+    pub(super) fn insert_glyph(&mut self, procedures: &Dict<'_>, name: &[u8]) {
+        self.insert(procedures.obj_id(), GLYPHS, name);
+    }
+
+    pub(super) fn insert_all_glyphs(&mut self, procedures: &Dict<'_>) {
+        match procedures.obj_id().and_then(number) {
+            Some(holder) => {
+                self.whole.insert((holder, GLYPHS));
+            }
+            None => self.unsure.names = true,
+        }
+    }
+
+    /// Text is shown in a font not known: it may be any.
+    pub(super) fn insert_any_glyph(&mut self) {
+        self.unsure.glyphs = true;
+    }
+}
+
+/// The entry of a Type 3 font that holds its glyphs.
+pub(crate) const GLYPHS: &[u8] = b"CharProcs";
+
+fn number(id: ObjectIdentifier) -> Option<ObjId> {
+    Some(ObjId {
+        number: id.obj_number,
+        generation: u16::try_from(id.gen_number).ok()?,
+    })
+}
 
 impl<'a> Walker<'a> {
     /// As [`Walker::new`], keeping what the pages draw ([`Walker::into_drawn`]).
     pub(crate) fn recording(limits: Limits) -> Self {
         let mut walker = Self::new(limits);
-        walker.drawn = Some(HashSet::new());
+        walker.drawn = Some(Drawn::default());
         walker
     }
 
-    /// The forms, images and tiling patterns drawing the pages walked reads, masks included.
-    pub(crate) fn into_drawn(self) -> HashSet<ObjectIdentifier> {
+    /// What the pages walked draw.
+    pub(crate) fn into_drawn(self) -> Drawn {
         self.drawn.unwrap_or_default()
     }
 
     pub(super) fn record(&mut self, stream: &Stream<'_>) {
         if let (Some(drawn), Some(id)) = (&mut self.drawn, stream.dict().obj_id()) {
-            drawn.insert(id);
+            drawn.streams.extend(number(id));
+        }
+    }
+
+    /// Record that a content uses `name`, if `resources` have it: hayro does not find there what
+    /// leads back to it, and another reader may draw it.
+    pub(super) fn record_used(&mut self, kind: Kind, name: &Name<'_>, resources: &Resources<'a>) {
+        if let Some(drawn) = &mut self.drawn
+            && kind.of(resources).contains_key(name)
+        {
+            drawn.insert(kind.of(resources).obj_id(), kind.entry(), name);
+        }
+    }
+
+    /// Record all the names `instruction` has: another reader may take another than hayro does.
+    pub(super) fn record_operands(
+        &mut self,
+        kind: Kind,
+        instruction: &Instruction<'_, '_>,
+        resources: &Resources<'a>,
+    ) {
+        if self.drawn.is_none() || instruction.operands().count() < 2 {
+            return;
+        }
+        for operand in instruction.operands() {
+            if let Object::Name(name) = operand {
+                self.record_used(kind, name, resources);
+            }
         }
     }
 
@@ -155,6 +256,7 @@ impl<'a> Walker<'a> {
         resources: &Resources<'a>,
     ) -> Result<bool> {
         self.tick()?;
+        self.record_used(kind, name, resources);
         let Some(object) = kind.of(resources).get::<Object<'a>>(name) else {
             return Ok(false);
         };
@@ -183,11 +285,13 @@ impl<'a> Walker<'a> {
                 (Kind::State, Object::Dict(state)) => {
                     if let Some(font) = state_font(&state) {
                         self.font(&font, &resources)?;
+                        self.record_font(&font, &resources)?;
                     }
                     self.graphics_state(&state, &resources)?;
                 }
                 (Kind::Font, Object::Dict(font)) => {
                     self.font(&font, &resources)?;
+                    self.record_font(&font, &resources)?;
                 }
                 _ => {}
             }
@@ -196,8 +300,16 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// What leads to a form, an image or a tiling pattern.
-const DRAWN: [Kind; 4] = [Kind::XObject, Kind::Pattern, Kind::State, Kind::Font];
+/// What contents name.
+const DRAWN: [Kind; 7] = [
+    Kind::XObject,
+    Kind::Pattern,
+    Kind::State,
+    Kind::Font,
+    Kind::Space,
+    Kind::Shading,
+    Kind::Properties,
+];
 /// The most names a form or a font is known to need.
 const MAX_NEEDS: usize = 1024;
 
@@ -220,6 +332,7 @@ pub(super) struct Unread<'a> {
     needs: HashMap<CostKey, Rc<Needs>>,
     /// What was looked for already, in which walk and in which resources.
     passed_on: HashSet<(u64, CostKey, [usize; 7])>,
+    pub(super) glyphs: ShownGlyphs<'a>,
 }
 
 /// The names written in `data`, whatever they are there for.

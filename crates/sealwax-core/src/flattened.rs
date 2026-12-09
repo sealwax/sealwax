@@ -179,7 +179,7 @@ impl Document {
         let picks: Vec<PagePick> = (0..self.page_count())
             .map(|page| PagePick::new(0, page, 0))
             .collect();
-        Self::compose_with(&[self], &picks, &CopyRules::redacted(self.drawn_streams()?))
+        Self::compose_with(&[self], &picks, &CopyRules::redacted(self.drawn()?))
     }
 
     /// The annotations of page `id`, as written in its `/Annots` (references or dictionaries),

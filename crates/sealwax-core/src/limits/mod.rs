@@ -18,6 +18,7 @@ mod cross_reference;
 mod drawn;
 mod fonts;
 mod forms;
+mod glyphs;
 mod inline_images;
 mod members;
 mod named;
@@ -33,6 +34,7 @@ mod trailers;
 mod walker;
 mod work;
 
+pub(crate) use drawn::{Drawn, GLYPHS};
 pub(crate) use structure::check_structure_streams;
 pub(crate) use walker::Walker;
 

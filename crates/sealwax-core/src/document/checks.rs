@@ -1,12 +1,9 @@
 //! A document checked against its limits: the deadline, and what interpreting its pages would
 //! cost, without interpreting them.
 
-use std::collections::HashSet;
-
 use crate::document::Document;
 use crate::error::{Error, Result};
-use crate::limits::{Limits, Peaks, Walker};
-use crate::object::ObjId;
+use crate::limits::{Drawn, Limits, Peaks, Walker};
 
 impl Document {
     pub fn check_time(&self) -> Result<()> {
@@ -111,12 +108,12 @@ impl Document {
         }
     }
 
-    /// The forms, images and tiling patterns the pages draw, their annotations' included.
+    /// What the pages draw and name, their annotations included.
     ///
     /// # Errors
     /// As [`Document::measure_pages`]; as [`Document::reopened_keeping_numbers`] for a modified
     /// document, read again.
-    pub(crate) fn drawn_streams(&self) -> Result<HashSet<ObjId>> {
+    pub(crate) fn drawn(&self) -> Result<Drawn> {
         let reread;
         let reader = if self.is_modified() {
             reread = self.reopened_keeping_numbers()?;
@@ -129,15 +126,7 @@ impl Document {
             walker.page(page)?;
             self.limits.check_time()?;
         }
-        let drawn = walker.into_drawn().into_iter();
-        Ok(drawn
-            .filter_map(|id| {
-                Some(ObjId {
-                    number: id.obj_number,
-                    generation: u16::try_from(id.gen_number).ok()?,
-                })
-            })
-            .collect())
+        Ok(walker.into_drawn())
     }
 
     /// Exclude time spent in a caller-supplied external service from the document deadline.

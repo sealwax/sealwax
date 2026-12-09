@@ -631,7 +631,7 @@ fn a_redacted_copy_keeps_resources_named_as_private_data() {
             ];
             let more = more.map(|object| object.replace("/NAME ", &format!("/{name} ")));
             let copy = rebuilt(
-                "n",
+                &format!("/{name} gs /{name} 1 Tf /{name} cs /{name} sh"),
                 &resources.replace("/NAME ", &format!("/{name} ")),
                 &more,
             );

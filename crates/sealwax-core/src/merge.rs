@@ -5,7 +5,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::copy_rules::{CopyRules, kept_of_page};
+use crate::copy_rules::{CopyRules, Roles, kept_of_page};
 use crate::document::{Document, OpenOptions};
 use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
@@ -233,7 +233,8 @@ impl Document {
         let kept: HashSet<usize> = wanted.iter().map(|(page, _)| *page).collect();
         let mut copies: HashMap<ObjId, ObjId> = HashMap::new();
         let mut pending: Vec<ObjId> = Vec::new();
-        let mut names: HashSet<ObjId> = HashSet::new();
+        let mut roles = Roles::default();
+        let mut done: HashSet<ObjId> = HashSet::new();
         let mut left_out = None;
         let mut null = |doc: &mut Document| -> Result<ObjId> {
             if let Some(null) = left_out {
@@ -297,6 +298,11 @@ impl Document {
             let rect = |r: crate::geometry::Rect| -> Object {
                 vec![r.x1.into(), r.y1.into(), r.x2.into(), r.y2.into()].into()
             };
+            let holders = if rules.redacted {
+                roles.holders(other, *id, &page)?
+            } else {
+                Vec::new()
+            };
             for key in PAGE_LEFT_BEHIND {
                 page.remove(key);
             }
@@ -335,7 +341,7 @@ impl Document {
                 page.insert("Resources", resources.clone());
             }
             let mut page = Object::Dict(page);
-            rules.take_private(other, &mut page, false, &mut names)?;
+            rules.take_private(other, &mut page, &holders, &mut roles)?;
             let copied = copy(self, page, &mut copies, &mut pending, 0)?;
             self.set_object(copies[id], copied);
             pages.push((
@@ -379,9 +385,12 @@ impl Document {
                 Some(object) if !rules.leaves_behind(other, id, &object)? => object,
                 _ => Object::Null,
             };
-            rules.take_private(other, &mut object, names.contains(&id), &mut names)?;
+            rules.take_private(other, &mut object, &[id], &mut roles)?;
             let copied = copy(self, object, &mut copies, &mut pending, 0)?;
             self.set_object(copies[&id], copied);
+            done.insert(id);
+            let changed = roles.take_changed().into_iter();
+            pending.extend(changed.filter(|id| done.contains(id)));
         }
         let mut widgets = Vec::new();
         if keep_form {

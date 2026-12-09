@@ -38,23 +38,25 @@ pub(super) fn font_name<'a>(instruction: &Instruction<'_, 'a>) -> Option<Name<'a
 /// The bytes the strings of a text-showing operator hold.
 pub(super) fn shown_bytes(instruction: &Instruction<'_, '_>) -> u64 {
     let mut shown: u64 = 0;
+    shown_strings(instruction, |text| {
+        shown = shown.saturating_add(u64::try_from(text.len()).unwrap_or(u64::MAX));
+    });
+    shown
+}
+
+/// Give each string a text-showing operator has to `each`.
+pub(super) fn shown_strings(instruction: &Instruction<'_, '_>, mut each: impl FnMut(&[u8])) {
     for operand in instruction.operands() {
         match operand {
-            Object::String(text) => {
-                shown =
-                    shown.saturating_add(u64::try_from(text.as_bytes().len()).unwrap_or(u64::MAX));
-            }
+            Object::String(text) => each(text.as_bytes()),
             Object::Array(items) => {
                 for item in items.iter::<Object<'_>>() {
                     if let Object::String(text) = item {
-                        shown = shown.saturating_add(
-                            u64::try_from(text.as_bytes().len()).unwrap_or(u64::MAX),
-                        );
+                        each(text.as_bytes());
                     }
                 }
             }
             _ => {}
         }
     }
-    shown
 }

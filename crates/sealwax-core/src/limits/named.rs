@@ -22,6 +22,7 @@ pub(super) enum Kind {
     Font,
     Space,
     Shading,
+    Properties,
 }
 
 impl Kind {
@@ -33,6 +34,20 @@ impl Kind {
             Self::Font => &resources.fonts,
             Self::Space => &resources.color_spaces,
             Self::Shading => &resources.shadings,
+            Self::Properties => &resources.properties,
+        }
+    }
+
+    /// The entry of the resources that holds them.
+    pub(super) fn entry(self) -> &'static [u8] {
+        match self {
+            Self::XObject => b"XObject",
+            Self::Pattern => b"Pattern",
+            Self::State => b"ExtGState",
+            Self::Font => b"Font",
+            Self::Space => b"ColorSpace",
+            Self::Shading => b"Shading",
+            Self::Properties => b"Properties",
         }
     }
 }
@@ -57,6 +72,7 @@ impl<'a> Walker<'a> {
         let Some(name) = name else {
             return Ok((None, 0));
         };
+        self.record_used(kind, name, resources);
         let Some(object) = kind.of(resources).get::<Object<'a>>(name) else {
             self.need(kind, name);
             return Ok((None, 0));

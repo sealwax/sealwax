@@ -25,11 +25,11 @@ const SAVED_AROUND: usize = 4;
 #[derive(Clone, Default)]
 pub(super) struct Text<'a> {
     /// It, when it is a Type 3 one.
-    font: Option<Dict<'a>>,
+    pub(super) font: Option<Dict<'a>>,
     /// What a glyph costs past its own with the resources of the content, once known.
     glyph: Option<u64>,
     /// Whether the content started with it.
-    inherited: bool,
+    pub(super) inherited: bool,
 }
 
 impl Text<'_> {
@@ -163,6 +163,7 @@ impl<'a> Walker<'a> {
         if shown > self.limits.max_shown_bytes {
             return Err(exceeded("max_shown_bytes"));
         }
+        self.record_shown(instruction, resources, &states.current)?;
         let text = &mut states.current;
         self.frame.found.inherits_font |= text.inherited;
         let glyph = match (text.glyph, &text.font) {

@@ -6,7 +6,7 @@ use hayro_syntax::content::{Instruction, UntypedIter};
 use hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier};
 use hayro_syntax::page::{Page, Resources};
 
-use super::drawn::Unread;
+use super::drawn::{Drawn, Unread};
 use super::fonts::state_font;
 use super::named::Kind;
 use super::operands::{any_name, first_of_two, font_name, last_name};
@@ -62,8 +62,8 @@ pub(crate) struct Walker<'a> {
     /// alone, so a document keeps these from one page to the next (a font program used on
     /// every page is decoded once).
     pub(crate) streams: HashMap<ObjectIdentifier, u64>,
-    /// The forms, images and patterns the pages draw, when asked for ([`Walker::recording`]).
-    pub(super) drawn: Option<HashSet<ObjectIdentifier>>,
+    /// What the pages draw, when asked for ([`Walker::recording`]).
+    pub(super) drawn: Option<Drawn>,
     pub(super) unread: Unread<'a>,
     /// The bytes read to check the streams an array (`true`) or a dictionary leads to, by where it
     /// is ([`Walker::streams_in`]).
@@ -246,8 +246,10 @@ impl<'a> Walker<'a> {
             b"scn" | b"SCN" => (Kind::Pattern, any_name(instruction)),
             b"cs" | b"CS" => (Kind::Space, last_name(instruction)),
             b"gs" => (Kind::State, last_name(instruction)),
+            b"BDC" | b"DP" => (Kind::Properties, last_name(instruction)),
             _ => return Ok(0),
         };
+        self.record_operands(kind, instruction, resources);
         let known = &mut states.known;
         let (named, read) = self.named_again(kind, name.as_ref(), resources, known)?;
         self.use_named(kind, named, resources, states)

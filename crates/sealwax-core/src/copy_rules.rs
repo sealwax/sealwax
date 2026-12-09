@@ -1,10 +1,11 @@
 //! What comes along with the pages copied from a document, and what is left behind: a redacted copy
 //! keeps what draws its pages, and nothing that may hold what was redacted.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use crate::document::Document;
 use crate::error::Result;
+use crate::limits::{Drawn, GLYPHS};
 use crate::object::{Dict, ObjId, Object};
 
 /// How pages are copied.
@@ -16,8 +17,9 @@ pub(crate) struct CopyRules {
     /// ([`Document::rebuilt_for_redaction`]): pages keep [`REDACTED_PAGE_KEYS`] alone, lose
     /// their widgets and hidden annotations, and the optional content comes along.
     pub(crate) redacted: bool,
-    /// For such a copy, the forms, images and tiling patterns the pages draw: no other is copied.
-    drawn: HashSet<ObjId>,
+    /// For such a copy, what the pages draw and name: no other form, image, tiling pattern or
+    /// resource is copied.
+    drawn: Drawn,
 }
 
 impl CopyRules {
@@ -28,7 +30,7 @@ impl CopyRules {
         }
     }
 
-    pub(crate) fn redacted(drawn: HashSet<ObjId>) -> Self {
+    pub(crate) fn redacted(drawn: Drawn) -> Self {
         Self {
             keep_form: false,
             redacted: true,
@@ -43,7 +45,7 @@ impl CopyRules {
         let Object::Stream(stream) = object else {
             return Ok(false);
         };
-        if !self.redacted || self.drawn.contains(&id) {
+        if !self.redacted || self.drawn.has(id) {
             return Ok(false);
         }
         let has = |key: &[u8]| stream.dict.contains_key(key);
@@ -66,50 +68,64 @@ impl CopyRules {
 
     /// For a redacted copy, take out of `object`, read from `doc`, what nothing draws and may hold
     /// what was redacted: the data an application keeps for itself (`/PieceInfo`), the metadata,
-    /// the files attached to it (`/AF`, `/MCAF`), and what a form or an image stands for (`/OPI`, `/Ref`).
+    /// the files and sounds attached, what a form or an image stands for (`/OPI`, `/Ref`), and the
+    /// resources no content names.
     ///
-    /// `object` holds resources, under their names, when `are_names`: those it refers to are added
-    /// to `names`.
+    /// `object` is written in one of `holders`, and is there for what `roles` say of the first.
     pub(crate) fn take_private(
         &self,
         doc: &Document,
         object: &mut Object,
-        are_names: bool,
-        names: &mut HashSet<ObjId>,
+        holders: &[ObjId],
+        roles: &mut Roles,
     ) -> Result<()> {
         if !self.redacted {
             return Ok(());
         }
-        let mut pending = vec![(object, are_names)];
-        while let Some((object, are_names)) = pending.pop() {
-            let dict = match object {
+        let role = holders.first().map_or(Role::Other, |id| roles.of(*id));
+        let mut pending = vec![(object, role)];
+        while let Some((object, role)) = pending.pop() {
+            let (dict, role) = match object {
                 Object::Array(items) => {
-                    pending.extend(items.iter_mut().map(|item| (item, false)));
+                    pending.extend(items.iter_mut().map(|item| (item, Role::Other)));
                     continue;
                 }
                 Object::Stream(stream) => {
                     stream.dict.remove(b"Ref");
-                    &mut stream.dict
+                    (&mut stream.dict, Role::Other)
                 }
-                Object::Dict(dict) => dict,
+                Object::Dict(dict) => (dict, role),
+                Object::Ref(id) => {
+                    roles.set(*id, role);
+                    continue;
+                }
                 _ => continue,
             };
-            // That of a pattern is under the name of those of resources.
-            if !are_names || dict.contains_key(b"ShadingType") {
-                for key in PRIVATE {
-                    if self.is_private(doc, key, dict.get(key))? {
-                        dict.remove(key);
+            match role {
+                Role::Other => {
+                    for key in PRIVATE {
+                        if self.is_private(doc, key, dict.get(key))? {
+                            dict.remove(key);
+                        }
                     }
                 }
-            }
-            for (key, value) in dict.iter_mut() {
-                let are_names = RESOURCES.contains(&key.as_bytes());
-                if let Object::Ref(id) = value
-                    && are_names
-                {
-                    names.insert(*id);
+                Role::Resources => {
+                    retain(dict, |key| key == b"ProcSet" || entry(key).is_some());
                 }
-                pending.push((value, are_names));
+                Role::Names(entry) => retain(dict, |name| {
+                    (entry == b"ColorSpace" && name.starts_with(b"Default"))
+                        || holders.iter().any(|id| self.drawn.uses(*id, entry, name))
+                }),
+            }
+            let is_type3 = dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Type3");
+            for (key, value) in dict.iter_mut() {
+                let role = match (role, key.as_bytes()) {
+                    (Role::Other, b"Resources") => Role::Resources,
+                    (Role::Other, GLYPHS) if is_type3 => Role::Names(GLYPHS),
+                    (Role::Resources, key) => entry(key).map_or(Role::Other, Role::Names),
+                    _ => Role::Other,
+                };
+                pending.push((value, role));
             }
         }
         Ok(())
@@ -119,7 +135,7 @@ impl CopyRules {
     /// so.
     fn is_private(&self, doc: &Document, key: &[u8], value: Option<&Object>) -> Result<bool> {
         if let Some(Object::Ref(id)) = value
-            && self.drawn.contains(id)
+            && self.drawn.has(*id)
         {
             return Ok(false);
         }
@@ -137,8 +153,100 @@ impl CopyRules {
     }
 }
 
-/// The keys of what nothing draws; the last two, of the files of an object and of marked content.
-const PRIVATE: [&[u8]; 5] = [b"PieceInfo", b"OPI", b"Metadata", b"AF", b"MCAF"];
+/// What an object of the copied document is there for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Role {
+    Other,
+    /// It holds what an entry of resources names, or the glyphs of a font.
+    Names(&'static [u8]),
+    Resources,
+}
+
+/// The roles of the objects known so far, others than [`Role::Other`].
+#[derive(Debug, Default)]
+pub(crate) struct Roles {
+    known: HashMap<ObjId, Role>,
+    /// Those whose role changed, to copy again if they were.
+    changed: Vec<ObjId>,
+    /// The parent of each node of the page tree met: one with many kids is long to read.
+    parents: HashMap<ObjId, Option<ObjId>>,
+}
+
+/// How far up a page may inherit its resources from.
+const MAX_TREE_DEPTH: usize = 64;
+
+impl Roles {
+    fn of(&self, id: ObjId) -> Role {
+        self.known.get(&id).copied().unwrap_or(Role::Other)
+    }
+
+    fn set(&mut self, id: ObjId, role: Role) {
+        if role > self.of(id) {
+            self.known.insert(id, role);
+            self.changed.push(id);
+        }
+    }
+
+    /// Where what `page`, numbered `id`, draws with may be written: in it, or in what it inherits
+    /// its resources from.
+    pub(crate) fn holders(&mut self, doc: &Document, id: ObjId, page: &Dict) -> Result<Vec<ObjId>> {
+        let mut holders = vec![id];
+        if page.contains_key(b"Resources") {
+            return Ok(holders);
+        }
+        let mut parent = page.get(b"Parent").and_then(Object::as_ref_id);
+        while let Some(node) = parent
+            && holders.len() < MAX_TREE_DEPTH
+            && !holders.contains(&node)
+        {
+            holders.push(node);
+            parent = match self.parents.get(&node) {
+                Some(known) => *known,
+                None => {
+                    let dict = doc.object(node)?;
+                    let dict = dict.as_ref().and_then(Object::as_dict);
+                    let above = dict.and_then(|dict| dict.get(b"Parent")?.as_ref_id());
+                    self.parents.insert(node, above);
+                    above
+                }
+            };
+        }
+        Ok(holders)
+    }
+
+    pub(crate) fn take_changed(&mut self) -> Vec<ObjId> {
+        std::mem::take(&mut self.changed)
+    }
+}
+
+/// Keep the entries of `dict` whose key is `kept`.
+fn retain(dict: &mut Dict, kept: impl Fn(&[u8]) -> bool) {
+    let keys: Vec<Vec<u8>> = dict
+        .iter()
+        .map(|(key, _)| key.as_bytes().to_vec())
+        .collect();
+    for key in keys.iter().filter(|key| !kept(key)) {
+        dict.remove(key);
+    }
+}
+
+/// The entry of resources `key` is, if it is one that holds names.
+fn entry(key: &[u8]) -> Option<&'static [u8]> {
+    RESOURCES.into_iter().find(|entry| *entry == key)
+}
+
+/// The keys of what nothing draws: data of applications, the files of an object, of marked content
+/// and of an annotation, the sound of one.
+const PRIVATE: [&[u8]; 8] = [
+    b"PieceInfo",
+    b"OPI",
+    b"Metadata",
+    b"AF",
+    b"MCAF",
+    b"EF",
+    b"RF",
+    b"Sound",
+];
 
 /// The entries of resources: the keys of what they hold are names.
 const RESOURCES: [&[u8]; 7] = [

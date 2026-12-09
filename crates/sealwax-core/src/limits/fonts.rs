@@ -56,6 +56,8 @@ impl<'a> Walker<'a> {
                 }
                 0
             }
+            // Those shown are walked when they are.
+            Some(b"Type3") if self.drawn.is_some() => 0,
             Some(b"Type3") => {
                 let own = font.get::<Dict<'a>>(b"Resources").map(Resources::new);
                 let mut most = 0;
