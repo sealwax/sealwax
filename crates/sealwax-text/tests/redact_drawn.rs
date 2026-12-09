@@ -206,39 +206,46 @@ fn a_mask_is_redacted_for_one_page_at_a_time() {
     }
 }
 
-/// A shape around the whole area says nothing of what is there; without it, nothing painted through
-/// the mask would show, there or elsewhere.
+/// A shape of a soft mask under an area stays, but paints around the areas only: taken out, all
+/// that is painted through the mask would go with it, there and elsewhere.
 #[test]
-fn the_ground_of_a_soft_mask_stays() {
+fn a_shape_of_a_soft_mask_paints_around_the_areas() {
     let state = "/ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >>";
-    for (mask, stays) in [
-        ("0 0 300 300 re f", true),
-        ("0 300 m 300 300 l 300 0 l 0 0 l 0 300 l h f", true),
-        ("-9 -9 m 400 -9 l 400 400 l -9 400 l f", true),
-        ("1 0 0 1 5 5 cm 0 0 295 295 re f", true),
+    // The area, where the matrix of each places it.
+    let area = "40 95 m 200 95 l 200 120 l 40 120 l h W* n";
+    let moved = "35 90 m 195 90 l 195 115 l 35 115 l h W* n";
+    for (mask, shape, clip, after) in [
+        ("0 0 300 300 re f", "0 0 300 300 re f Q", area, ""),
+        ("0 0 100 300 re f", "0 0 100 300 re f Q", area, ""),
+        ("60 100 9 9 re S", "60 100 9 9 re S Q", area, ""),
         (
-            "150 -50 m 350 -50 350 350 150 350 c -50 350 -50 -50 150 -50 c f",
-            true,
+            "1 0 0 1 5 5 cm 0 0 m 300 0 l 40 300 l f",
+            "0 0 m 300 0 l 40 300 l f Q",
+            moved,
+            "",
         ),
-        ("9 99 m 9 400 400 400 y 400 -99 9 -99 v f", true),
-        ("99 99 m 99 400 400 400 y 400 -99 99 -99 v f", false),
-        // Around a hole that is elsewhere.
-        ("0 0 300 300 re 60 200 9 9 re f*", true),
-        ("0 0 300 300 re 60 100 9 9 re f*", false),
-        ("60 100 9 9 re 0 0 300 300 re f*", false),
-        ("0 0 100 300 re f", false),
-        ("0 0 300 300 re S", false),
-        ("0 0 300 300 re B", false),
-        ("0 0 m 300 0 l 40 300 l f", false),
-        ("q 1 0 0 1 5 5 cm 0 0 295 295 re Q f", false),
+        (
+            "0 0 300 300 re W f",
+            "0 0 300 300 re f Q",
+            area,
+            "Q 0 0 300 300 re W n",
+        ),
     ] {
         let mut doc = document("/M gs", state, &[group("", mask)]);
         let found = redacted(&mut doc, 0, FIRST_LINE, RedactOptions::default());
-        assert_eq!(found.paths, usize::from(!stays), "{mask}");
+        assert_eq!(found.paths, 1, "{mask}");
+        let words = contents(&doc)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for written in [clip, shape, after] {
+            assert!(words.contains(written), "{mask}: {written} in {words}");
+        }
         // The same on the page is under the area.
         let mut doc = document(mask, "", &[]);
         let found = redacted(&mut doc, 0, FIRST_LINE, RedactOptions::default());
         assert_eq!(found.paths, 1, "{mask}");
+        assert!(!contents(&doc).contains("W*"), "{mask}");
     }
 }
 
@@ -509,7 +516,12 @@ fn a_glyph_is_as_wide_as_the_font_says() {
     let fonts = format!("/Font << /F {font} >>");
     for (x, taken) in [(55.0, 1), (60.0, 0), (66.0, 0)] {
         let mut doc = document("BT /F 20 Tf 50 100 Td (W) Tj ET", &fonts, &[]);
-        let found = redacted(&mut doc, 0, [x, 95.0, x + 1.0, 120.0], RedactOptions::default());
+        let found = redacted(
+            &mut doc,
+            0,
+            [x, 95.0, x + 1.0, 120.0],
+            RedactOptions::default(),
+        );
         assert_eq!(found.glyphs, taken, "{x}");
     }
 }

@@ -615,20 +615,15 @@ impl<'a> Walker<'a, '_> {
             if matches!(operator, b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h") {
                 path.ops.push(op.start..op.end);
                 let numbers: Vec<f64> = (0..args.len()).filter_map(number).collect();
-                let outline = path.outline.get_or_insert_with(|| {
-                    if state.in_mask {
-                        Outline::with_edges()
-                    } else {
-                        Outline::default()
-                    }
-                });
+                let outline = path.outline.get_or_insert_with(Outline::default);
                 outline.add(operator, &numbers, state.ctm);
                 continue;
             }
             match operator {
-                b"W" | b"W*" => path.clips = true,
+                b"W" | b"W*" => path.clip = Some(op.start..op.end),
                 b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
-                    self.paint(source, op, operator, std::mem::take(&mut path), &state);
+                    let path = std::mem::take(&mut path);
+                    self.paint(source, (content, op), operator, path, &state);
                 }
                 b"scn" | b"SCN" => {
                     // hayro ignores a colour of anything but numbers and a name.
