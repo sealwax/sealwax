@@ -443,3 +443,73 @@ fn a_pattern_outlives_a_colour_space_of_patterns() {
         }
     }
 }
+
+/// hayro stretches vertical glyphs by the horizontal scale too, but moves past them as if it were
+/// 100.
+#[test]
+fn vertical_glyphs_are_as_wide_as_the_horizontal_scale_makes_them() {
+    let fonts = "/Font << /V << /Type /Font /Subtype /Type0 /BaseFont /Helvetica \
+                 /Encoding /Identity-V /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 \
+                 /BaseFont /Helvetica /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) \
+                 /Supplement 0 >> /DW 600 >>] >> >>";
+    // hayro draws the glyph from 144 to 163, and from 134 to 189 three times as wide.
+    for (scale, x, taken) in [(100, 175.0, 0), (300, 175.0, 1), (300, 195.0, 0)] {
+        let content = format!("BT /V 20 Tf {scale} Tz 150 200 Td <0024> Tj ET");
+        let mut doc = document(&content, fonts, &[]);
+        let found = redacted(
+            &mut doc,
+            0,
+            [x, 150.0, x + 1.0, 250.0],
+            RedactOptions::default(),
+        );
+        assert_eq!(found.glyphs, taken, "{scale} {x}");
+    }
+}
+
+/// hayro takes the last operands of an operator, and ignores those before.
+#[test]
+fn the_last_operand_is_the_one_drawn_with() {
+    let fonts = format!("/Font << /F {HELVETICA} >>");
+    let stars = "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >> >>";
+    for (set, fonts, area, taken) in [
+        ("12 w 0 1 Tr", fonts.as_str(), [50.0, 118.0, 70.0, 119.0], 1),
+        ("12 w 1 0 Tr", fonts.as_str(), [50.0, 118.0, 70.0, 119.0], 0),
+        ("12 w 1 Tr 1 0 j", stars, [40.0, 124.0, 80.0, 128.0], 1),
+        ("12 w 1 Tr 0 1 j", stars, [40.0, 124.0, 80.0, 128.0], 0),
+        ("12 w 1 Tr 20 1 M", stars, [40.0, 124.0, 80.0, 128.0], 0),
+    ] {
+        let content = format!("{set} BT /F 20 Tf 50 100 Td (H) Tj ET");
+        let mut doc = document(&content, fonts, &[]);
+        let found = redacted(&mut doc, 0, area, RedactOptions::default());
+        assert_eq!(found.glyphs, taken, "{content}");
+    }
+}
+
+/// hayro draws the procedure of a Type 3 glyph with the line of the content around it.
+#[test]
+fn a_type_3_glyph_draws_with_the_line_around_it() {
+    let font = "<< /Type /Font /Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 0 0] \
+                /FirstChar 65 /LastChar 65 /Widths [30] /Encoding << /Differences [65 /a] >> \
+                /CharProcs << /a 5 0 R >> >>";
+    for (width, above, taken) in [("", 105.0, 0), ("20 w", 105.0, 1), ("20 w", 112.0, 0)] {
+        let content = format!("{width} BT /T 1 Tf 50 100 Td (A) Tj ET");
+        let fonts = format!("/Font << /T {font} >>");
+        let mut doc = document(&content, &fonts, &[stream("", "30 0 d0 0 0 m 30 0 l S")]);
+        let area = [55.0, above, 70.0, above + 1.0];
+        let found = redacted(&mut doc, 0, area, RedactOptions::default());
+        assert_eq!(found.glyphs, taken, "{content} {above}");
+    }
+}
+
+/// hayro draws a glyph of a font that is not embedded as wide as the font says it is.
+#[test]
+fn a_glyph_is_as_wide_as_the_font_says() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Garamond /FirstChar 87 /LastChar 87 \
+                /Widths [300] >>";
+    let fonts = format!("/Font << /F {font} >>");
+    for (x, taken) in [(55.0, 1), (60.0, 0), (66.0, 0)] {
+        let mut doc = document("BT /F 20 Tf 50 100 Td (W) Tj ET", &fonts, &[]);
+        let found = redacted(&mut doc, 0, [x, 95.0, x + 1.0, 120.0], RedactOptions::default());
+        assert_eq!(found.glyphs, taken, "{x}");
+    }
+}

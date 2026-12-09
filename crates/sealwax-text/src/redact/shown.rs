@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use hayro_font::{CharCode, Font};
+use hayro_font::{CharCode, Font, OutlineGlyph};
 use hayro_interpret::hayro_syntax::page::Resources;
 use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect as KurboRect, Shape as _, Vec2};
 
@@ -167,7 +167,8 @@ struct Setting<'f, 'a> {
     /// None when no font can be read, hayro's fallback included.
     font: Option<&'f Font<'a>>,
     horizontal: bool,
-    /// The horizontal scale, when it applies.
+    /// The horizontal scale, when it applies to the advance: hayro stretches vertical glyphs by
+    /// it too, but moves past them as if it were 1.
     scale: f64,
     /// The text space of the glyphs, before the text matrix.
     temp: Affine,
@@ -179,13 +180,12 @@ struct Setting<'f, 'a> {
 impl<'f, 'a> Setting<'f, 'a> {
     fn new(font: Option<&'f Font<'a>>, state: &State<'a>) -> Self {
         let horizontal = font.is_none_or(Font::is_horizontal);
-        let scale = if horizontal { state.scale } else { 1.0 };
         let size = state.size;
         Self {
             font,
             horizontal,
-            scale,
-            temp: Affine::new([size * scale, 0.0, 0.0, size, 0.0, state.rise]),
+            scale: if horizontal { state.scale } else { 1.0 },
+            temp: Affine::new([size * state.scale, 0.0, 0.0, size, 0.0, state.rise]),
             written_size: if size.abs() < FLAT { 1.0 } else { size },
         }
     }
@@ -311,11 +311,9 @@ impl<'a> Walker<'a, '_> {
         let in_user_space = state.tm * setting.temp * units * Affine::translate(displacement);
         let place = state.ctm * in_user_space;
         let outline = match font.glyph(font.map_code(code), code) {
-            hayro_font::FontGlyph::Outline(glyph) => {
-                Some(glyph.outline()).filter(|outline| outline.elements().len() > 1)
-            }
+            hayro_font::FontGlyph::Outline(glyph) => stretched(font, code, &glyph),
             hayro_font::FontGlyph::Type3(glyph) => {
-                let ink = self.ink_of(source, &glyph, resources, state.font_box);
+                let ink = self.ink_of(source, &glyph, resources, state.font_box, &state.pen);
                 return covered(
                     &corners(box_of(setting, font, code, ink)).map(|corner| place * corner),
                     self.areas,
@@ -367,6 +365,14 @@ fn moved_by(setting: &Setting<'_, '_>, code: CharCode, length: usize, state: &St
         0.0
     };
     along / UNITS * state.size + state.char_space + word
+}
+
+/// The outline of `glyph`, as wide as hayro draws it: one of a font that is not embedded is made as
+/// wide as the font says. None when it draws nothing.
+fn stretched(font: &Font<'_>, code: CharCode, glyph: &OutlineGlyph) -> Option<BezPath> {
+    let stretch = font.glyph_stretch(font.map_code(code), code);
+    let outline = Affine::scale_non_uniform(stretch, 1.0) * glyph.outline();
+    Some(outline).filter(|outline| outline.elements().len() > 1)
 }
 
 /// The box of a glyph, in glyph units: its advance, from below its baseline to above it, and its

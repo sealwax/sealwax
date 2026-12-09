@@ -22,18 +22,20 @@ use crate::timed::Timed;
 /// How far from the origin drawing goes, each way.
 const EVERYWHERE: f64 = 1e9;
 
-/// A glyph, with the content around it when it draws with the resources of that.
-pub(super) type InkKey = (u128, Option<Source>);
+/// A glyph, with the content around it when it draws with the resources of that, and the pen it
+/// draws with.
+pub(super) type InkKey = (u128, Option<Source>, String);
 
 impl<'a> Walker<'a, '_> {
-    /// The box of what `glyph` draws, in glyph units; `None` when it draws nothing. What has no
-    /// bounds, as a shading, is within `font_box` when the font has one.
+    /// The box of what `glyph` draws with `pen`, in glyph units; `None` when it draws nothing. What
+    /// has no bounds, as a shading, is within `font_box` when the font has one.
     pub(super) fn ink_of(
         &mut self,
         source: Source,
         glyph: &Type3Glyph<'a>,
         around: &Resources<'a>,
         font_box: Option<[f64; 4]>,
+        pen: &Pen,
     ) -> Option<Rect> {
         let own = glyph
             .program()?
@@ -42,14 +44,14 @@ impl<'a> Walker<'a, '_> {
             .or_else(|| glyph.font().resources())
             .map(Resources::new);
         let scope = own.is_none().then(|| resources_source(&self.plan, source));
-        let key = (glyph.cache_key(), scope);
+        let key = (glyph.cache_key(), scope, pen.operators());
         if let Some(known) = self.inks.get(&key) {
             return *known;
         }
         let bounds = font_box
             .map(|[x0, y0, x1, y1]| Rect::new(x0, y0, x1, y1).abs())
             .filter(|bounds| bounds.area() > 0.0);
-        let found = self.drawn_by(glyph, own.as_ref().unwrap_or(around), bounds);
+        let found = self.drawn_by(glyph, own.as_ref().unwrap_or(around), bounds, &key.2);
         self.inks.insert(key, found);
         found
     }
@@ -59,8 +61,10 @@ impl<'a> Walker<'a, '_> {
         glyph: &Type3Glyph<'a>,
         resources: &Resources<'a>,
         bounds: Option<Rect>,
+        pen: &str,
     ) -> Option<Rect> {
-        let content = glyph.program()?.decoded_data().ok()?;
+        let mut content = pen.as_bytes().to_vec();
+        content.extend_from_slice(&glyph.program()?.decoded_data().ok()?);
         let matrix = glyph.font().matrix();
         let place = Affine::scale(UNITS) * matrix;
         let everywhere = Rect::new(-EVERYWHERE, -EVERYWHERE, EVERYWHERE, EVERYWHERE);

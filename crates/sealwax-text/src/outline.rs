@@ -59,6 +59,22 @@ impl Pen {
         }
     }
 
+    /// The operators that set it, for a content drawn with it, as hayro draws a Type 3 glyph with
+    /// the pen of the content around: what each draws differs in nothing else.
+    pub(crate) fn operators(&self) -> String {
+        let number = |value: f64| {
+            let value = if value.is_finite() { value } else { 0.0 };
+            format!("{:.6}", value.clamp(-1e9, 1e9))
+        };
+        format!(
+            "{} w {} J {} j {} M\n",
+            number(self.width),
+            if self.squared { 2 } else { 0 },
+            if self.mitred { 0 } else { 1 },
+            number(self.miter_limit),
+        )
+    }
+
     /// Operator `gs`, for graphics state `state`.
     pub(crate) fn set_from(&mut self, state: &Dict<'_>) {
         let entries: [(&[u8], &[u8]); 4] =
