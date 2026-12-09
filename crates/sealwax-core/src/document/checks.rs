@@ -78,7 +78,7 @@ impl Document {
         let page = pages
             .get(page_index)
             .ok_or(Error::InvalidArgument { what: "page index" })?;
-        Walker::new(self.limits).content_of(content, page.resources())?;
+        Walker::new(self.limits).content_on(page, content)?;
         Ok(())
     }
 

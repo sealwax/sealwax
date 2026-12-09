@@ -90,6 +90,17 @@ impl<'a> Walker<'a> {
         Ok(walked.cost.saturating_add(read.unwrap_or(0)))
     }
 
+    /// As [`Walker::form`], for what hayro starts anew to interpret: a pattern, the group of a soft
+    /// mask, a glyph.
+    pub(super) fn started(
+        &mut self,
+        stream: &Stream<'a>,
+        inherited: &Resources<'a>,
+    ) -> Result<u64> {
+        let drawn = self.form(stream, inherited, &Text::default())?;
+        Ok(drawn.saturating_add(self.start()))
+    }
+
     /// What hayro reading the resources of `stream`, which starts at `start`, costs each time it is
     /// drawn, if it has its own.
     fn read_resources(&mut self, stream: &Stream<'a>, start: usize) -> Result<Option<u64>> {
@@ -141,8 +152,9 @@ impl<'a> Walker<'a> {
         resources: &Resources<'a>,
         text: &Text<'a>,
     ) -> Result<u64> {
+        let mut aside = self.shown_in(stream.dict())?;
         if let Some(group) = stream.dict().get::<Dict<'a>>(b"Group") {
-            self.streams_under(&group, &[b"CS"])?;
+            aside = aside.saturating_add(self.spaces(&group, &[b"CS"])?);
         }
         self.stream(stream, self.limits.max_stream_bytes)?;
         // What does not decode, the interpreter does not draw either.
@@ -153,6 +165,7 @@ impl<'a> Walker<'a> {
             self.record_doubt(resources)?;
             0
         };
-        self.add(cost, reading(as_u64(stream.raw_data().len())))
+        let read = reading(as_u64(stream.raw_data().len()));
+        self.add(cost, read.saturating_add(aside))
     }
 }

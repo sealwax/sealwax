@@ -10,6 +10,7 @@ use super::drawn::{Drawn, Unread};
 use super::fonts::state_font;
 use super::named::Kind;
 use super::operands::{any_name, first_of_two, font_name, last_name};
+use super::reached::Led;
 use super::text::{Frame, States, Text, Walked};
 use super::work::as_u64;
 use super::{Limits, Peaks, end_in, exceeded, inline_images};
@@ -67,7 +68,9 @@ pub(crate) struct Walker<'a> {
     pub(super) unread: Unread<'a>,
     /// The bytes read to check the streams an array (`true`) or a dictionary leads to, by where it
     /// is ([`Walker::streams_in`]).
-    pub(super) led: HashMap<(bool, usize), u64>,
+    pub(super) led: HashMap<(bool, usize), Led>,
+    /// What starting to interpret costs, once known ([`Walker::know_start`]).
+    pub(super) start: Option<u64>,
     /// What looking for the images written in the contents may still cost.
     searchable: u64,
     /// The bytes of contents that may still be read to record what the pages draw.
@@ -91,6 +94,7 @@ impl<'a> Walker<'a> {
             drawn: None,
             unread: Unread::default(),
             led: HashMap::new(),
+            start: None,
             searchable: MAX_SEARCHED,
             readable: u64::MAX,
             frame: Frame::default(),
@@ -108,6 +112,7 @@ impl<'a> Walker<'a> {
     }
 
     fn page_and_annotations(&mut self, page: &Page<'a>) -> Result<u64> {
+        self.know_start(page)?;
         let bound = self.limits.max_stream_bytes;
         match page.raw().get::<Object<'a>>(b"Contents") {
             Some(Object::Stream(contents)) => self.stream(&contents, bound)?,
@@ -143,6 +148,7 @@ impl<'a> Walker<'a> {
                     _ => 0,
                 };
                 self.record_other_appearances(&annotation, page.resources())?;
+                let read = read.saturating_add(self.start());
                 cost = self.add(cost, drawn.saturating_add(read).saturating_add(1))?;
             }
         }
@@ -172,12 +178,13 @@ impl<'a> Walker<'a> {
         Ok(total)
     }
 
-    /// What drawing `data` with `resources` costs, within the limits.
-    pub(crate) fn content_of(&mut self, data: &[u8], resources: &Resources<'a>) -> Result<u64> {
-        self.whole(|walker| walker.content(data, resources, &Text::default()))
+    /// What drawing `data` with the resources of `page` costs, within the limits.
+    pub(crate) fn content_on(&mut self, page: &Page<'a>, data: &[u8]) -> Result<u64> {
+        self.know_start(page)?;
+        self.whole(|walker| walker.content(data, page.resources(), &Text::default()))
     }
 
-    /// As [`Walker::content_of`], drawn while `text` is set.
+    /// What drawing `data` with `resources` costs, drawn while `text` is set.
     pub(super) fn content(
         &mut self,
         data: &[u8],
@@ -291,6 +298,7 @@ impl<'a> Walker<'a> {
                 }
                 self.graphics_state(&state, resources)?
             }
+            (Kind::Properties, Some(Object::Dict(layer))) => self.layer(Some(&layer))?,
             _ => 0,
         })
     }

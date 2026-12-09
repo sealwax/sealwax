@@ -66,7 +66,7 @@ impl<'a> Walker<'a> {
                         self.tick()?;
                         if let Some(procedure) = procedures.get::<Stream<'a>>(key.as_ref()) {
                             let resources = own.as_ref().unwrap_or(resources);
-                            most = most.max(self.form(&procedure, resources, &Text::default())?);
+                            most = most.max(self.started(&procedure, resources)?);
                         }
                     }
                 }

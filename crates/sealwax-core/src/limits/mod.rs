@@ -14,6 +14,7 @@ use web_time::Instant;
 
 use crate::error::{Error, Result};
 
+mod aside;
 mod cross_reference;
 mod drawn;
 mod fonts;
