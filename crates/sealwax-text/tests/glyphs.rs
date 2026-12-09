@@ -612,3 +612,48 @@ fn text_stroked_after_text_filled_in_a_form_is_there() {
         "FILLEDSTROKESECONDBOTH"
     );
 }
+
+/// Two fonts of a form that share their glyphs, the one written horizontally, the other vertically:
+/// each glyph is placed as the font it was drawn with writes it.
+#[test]
+fn a_form_writing_one_font_both_ways_places_each_glyph() {
+    let cid = "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Helvetica /CIDSystemInfo \
+               << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 >>";
+    let font = |encoding: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /Helvetica /Encoding /{encoding} \
+             /DescendantFonts [7 0 R] >>"
+        )
+    };
+    let shown = "BT /H 20 Tf 20 200 Td <0024> Tj ET BT /V 20 Tf 150 250 Td <0024> Tj ET";
+    let origins = |drawn: &str, form: &str| {
+        let resources = "/Font << /H 5 0 R /V 6 0 R >> /XObject << /X 8 0 R >>";
+        let objects = [
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (
+                3,
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R \
+                     /Resources << {resources} >> >>"
+                ),
+            ),
+            (4, stream("", drawn)),
+            (5, font("Identity-H")),
+            (6, font("Identity-V")),
+            (7, cid.to_owned()),
+            (
+                8,
+                stream(
+                    &format!(
+                        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << {resources} >>"
+                    ),
+                    form,
+                ),
+            ),
+        ];
+        let found = glyphs(&written(&objects), 0, false).unwrap();
+        found.iter().map(|glyph| glyph.origin).collect::<Vec<_>>()
+    };
+    assert_eq!(origins("/X Do", shown), origins(shown, ""));
+}

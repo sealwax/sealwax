@@ -656,8 +656,9 @@ struct Collector<'a, 'v> {
     /// The metrics of the programs glyphs were drawn from without a known font, by their key.
     programs: HashMap<u128, Metrics>,
     clips: Vec<Rect>,
-    /// The font among a form's several each glyph drawn there was found in.
-    found_in: HashMap<GlyphIdentifier, Option<usize>>,
+    /// The font among a form's several each glyph drawn there was found in, by the direction it
+    /// was written in.
+    found_in: HashMap<(GlyphIdentifier, bool), Option<usize>>,
     limits: Limits,
 }
 
@@ -674,11 +675,13 @@ impl<'f> Collector<'f, '_> {
         }
     }
 
-    /// Which of `candidates` the glyph `outline` is drawn in: the one whose program it is.
+    /// Which of `candidates` the glyph `outline`, written vertically or not, is drawn in: the one
+    /// whose program it is, written so when two fonts share it.
     fn drawn_in(
         &mut self,
         candidates: &[usize],
         outline: &hayro_font::OutlineGlyph,
+        vertical: bool,
     ) -> Option<Font<'f>> {
         let identifier = outline.identifier();
         // What identifies a glyph is its program and its index: any length does for its code.
@@ -687,18 +690,30 @@ impl<'f> Collector<'f, '_> {
             len: 1,
         };
         let fonts = &self.fonts;
-        let index = *self.found_in.entry(identifier.clone()).or_insert_with(|| {
-            candidates.iter().copied().find(|index| {
+        let key = (identifier.clone(), vertical);
+        let index = *self.found_in.entry(key).or_insert_with(|| {
+            let drawing: Vec<usize> = candidates
+                .iter()
+                .copied()
+                .filter(|index| {
+                    fonts
+                        .get(*index)
+                        .and_then(|font| font.hayro.as_ref())
+                        .is_some_and(|font| {
+                            matches!(
+                                font.glyph(outline.glyph_id(), code),
+                                FontGlyph::Outline(own) if own.identifier() == identifier
+                            )
+                        })
+                })
+                .collect();
+            let written_so = |index: &&usize| {
                 fonts
-                    .get(*index)
+                    .get(**index)
                     .and_then(|font| font.hayro.as_ref())
-                    .is_some_and(|font| {
-                        matches!(
-                            font.glyph(outline.glyph_id(), code),
-                            FontGlyph::Outline(own) if own.identifier() == identifier
-                        )
-                    })
-            })
+                    .is_some_and(|font| font.is_horizontal() != vertical)
+            };
+            drawing.iter().find(written_so).or(drawing.first()).copied()
         });
         self.fonts.get(index?).cloned()
     }
@@ -802,7 +817,7 @@ impl<'a> Device<'a> for Collector<'_, '_> {
         for glyph in run.glyphs() {
             let in_form = match (&named_font, &**glyph) {
                 (None, HayroGlyph::Outline(outline)) if !candidates.is_empty() => {
-                    self.drawn_in(&candidates, outline)
+                    self.drawn_in(&candidates, outline, vertical)
                 }
                 _ => None,
             };
