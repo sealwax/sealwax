@@ -15,7 +15,9 @@ use crate::error::Result;
 /// keeps. The resources of the pages count apart, and those of a large file may take more: its
 /// pages may all share some that name the images of each.
 const MAX_READ: u64 = 1 << 29;
-const READ_PER_BYTE: u64 = 1 << 9;
+/// What the resources may take besides, for each byte of the file: the 10,000 pages of a document
+/// FPDF writes, each with its image, take about 700.
+const READ_PER_BYTE: u64 = 1 << 10;
 const PER_PAGE: u64 = 1 << 10;
 /// The bytes read between two looks at the clock.
 const CLOCK_EVERY: u64 = 1 << 20;
@@ -64,6 +66,7 @@ fn check_within(
             resources_read: 0,
             next_look: CLOCK_EVERY,
             resources: HashMap::new(),
+            numbered: HashMap::new(),
         };
         let root = pdf.xref().get::<Dict<'_>>(pages.into());
         match root.filter(|root| root.get::<Array<'_>>(b"Kids").is_some()) {
@@ -85,6 +88,9 @@ struct Tree<'a> {
     next_look: u64,
     /// What reading each dictionary of resources takes, by where it is.
     resources: HashMap<usize, u64>,
+    /// The resources of their own object, and their size: hayro reads them again for each page
+    /// that names them, and this walk need not.
+    numbered: HashMap<ObjectIdentifier, (Option<Dict<'a>>, u64)>,
 }
 
 impl<'a> Tree<'a> {
@@ -160,9 +166,24 @@ impl<'a> Tree<'a> {
             let value = node.get::<Object<'a>>(key);
             self.read(value.as_ref().map_or(0, size))?;
         }
-        let resources = node.get::<Object<'a>>(b"Resources");
-        self.read_resources(resources.as_ref().map_or(0, size))?;
-        Ok(resources.and_then(Object::into_dict).or(inherited))
+        let (resources, bytes) = match node.get_raw::<Object<'a>>(b"Resources") {
+            Some(MaybeRef::Ref(id)) => {
+                let xref = self.pdf.xref();
+                let numbered = self.numbered.entry(id.into()).or_insert_with(|| {
+                    let resources = xref.get::<Object<'a>>(id.into());
+                    let bytes = resources.as_ref().map_or(0, size);
+                    (resources.and_then(Object::into_dict), bytes)
+                });
+                numbered.clone()
+            }
+            Some(MaybeRef::NotRef(resources)) => {
+                let bytes = size(&resources);
+                (resources.into_dict(), bytes)
+            }
+            None => (None, 0),
+        };
+        self.read_resources(bytes)?;
+        Ok(resources.or(inherited))
     }
 
     /// Count what a page with `resources` takes past its dictionary.
@@ -269,6 +290,67 @@ mod tests {
         assert!(!is_refused_with(&tree(100), &names, 1 << 20));
         assert!(!is_refused_with(&tree(4_000), &[], 1 << 20));
         assert!(is_refused_with(&tree(4_200), &[], 1 << 20));
+    }
+
+    /// A document as FPDF writes it: its pages all share resources that name an image for each,
+    /// and hayro reads them again for each page. One of 10,000 pages opens in 6 seconds.
+    #[test]
+    fn many_pages_sharing_resources_that_name_an_image_each_open() {
+        const PAGES: u32 = 10_000;
+        let names: String = (0..PAGES)
+            .map(|page| format!("/I{page} {} 0 R\n", 7 + 3 * page))
+            .collect();
+        let mut objects = vec![
+            (1, "<< /Type /Catalog /Pages 3 0 R >>".to_owned()),
+            (2, "<< /Type /Catalog /Pages 4 0 R >>".to_owned()),
+            (3, "<< /Type /Pages /Kids [] /Count 0 >>".to_owned()),
+            (
+                5,
+                format!("<< /Font << /F1 6 0 R >> /XObject << {names} >> >>"),
+            ),
+            (
+                6,
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            ),
+        ];
+        let mut kids = String::new();
+        for page in 0..PAGES {
+            let first = 7 + 3 * page;
+            kids += &format!("{} 0 R ", first + 1);
+            let image = "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace \
+                         /DeviceGray /BitsPerComponent 8 /Length 16 >>\nstream\n";
+            objects.push((first, format!("{image}{}\nendstream", "\0".repeat(16))));
+            objects.push((
+                first + 1,
+                format!(
+                    "<< /Type /Page /Parent 4 0 R /Resources 5 0 R /Contents {} 0 R >>",
+                    first + 2
+                ),
+            ));
+            let content = format!(
+                "BT /F1 12 Tf 50 50 Td (Page {page}) Tj ET q 100 0 0 100 50 100 cm /I{page} Do Q"
+            );
+            objects.push((
+                first + 2,
+                format!(
+                    "<< /Length {} >>\nstream\n{content}\nendstream",
+                    content.len()
+                ),
+            ));
+        }
+        objects.push((
+            4,
+            format!("<< /Type /Pages /Kids [{kids}] /Count {PAGES} /MediaBox [0 0 595 842] >>"),
+        ));
+        let mut data = "%PDF-1.7\n".to_owned();
+        for (number, object) in objects {
+            data += &format!("{number} 0 obj\n{object}\nendobj\n");
+        }
+        data += "trailer << /Root 1 0 R >>\n";
+        // hayro opens it without its pages, as the check does.
+        let pdf = Pdf::new(data.into_bytes()).unwrap();
+        let catalogs = [ObjectIdentifier::new(2, 0)];
+        check(&pdf, &catalogs, &Limits::default()).unwrap();
     }
 
     /// hayro follows a reference once.
