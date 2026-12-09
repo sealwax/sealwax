@@ -19,7 +19,7 @@ const CLOCK_EVERY: u64 = 1 << 20;
 /// The bytes read so far.
 pub(super) struct Work<'d> {
     limits: &'d Limits,
-    read: u64,
+    pub(super) read: u64,
     most: u64,
     next_look: u64,
 }

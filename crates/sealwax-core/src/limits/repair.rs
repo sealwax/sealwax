@@ -14,6 +14,11 @@ use crate::error::Result;
 /// How many ways a document may be said to be encrypted: its revisions keep one.
 const MAX_ENCRYPTIONS: usize = 16;
 
+/// How many bytes of a comment are passed in the time one of an object is read. Looking for the
+/// number of an object reads little else more than once: a comment ends with its line, and each
+/// percentage of a long one starts another.
+const COMMENTS: usize = 8;
+
 /// What reading the whole file finds.
 #[derive(Default)]
 pub(super) struct Found {
@@ -63,7 +68,7 @@ impl Scan<'_, '_> {
     fn object(&mut self) -> Result<bool> {
         let start = self.reader.offset();
         let identifier = identifier(&mut self.reader);
-        self.work.read(self.reader.offset() - start)?;
+        self.work.read((self.reader.offset() - start) / COMMENTS)?;
         let Some(id) = identifier else {
             self.reader.jump(start);
             return Ok(false);
@@ -143,4 +148,29 @@ fn identifier(reader: &mut Reader<'_>) -> Option<ObjectIdentifier> {
 
 fn is_white_space(byte: u8) -> bool {
     matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use crate::limits::Limits;
+
+    /// Each percentage of a line starts a comment, read to the end of the line: a text attached to a
+    /// damaged document would have it refused.
+    #[test]
+    fn the_comments_of_a_long_line_count_for_less_than_objects() {
+        let line = "12.50%; ".repeat(2_000);
+        let limits = Limits::default();
+        let mut work = Work::new(line.len(), &limits);
+        scan(line.as_bytes(), &mut work).unwrap();
+        // Half of the line for each percentage.
+        let passed = 2_000 * 8_000;
+        assert!(
+            (passed / 8..passed / 7).contains(&work.read),
+            "{}",
+            work.read
+        );
+    }
 }
