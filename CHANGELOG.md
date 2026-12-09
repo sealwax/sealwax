@@ -67,6 +67,8 @@ All notable changes to sealwax are recorded here. The format follows
 
 ### Changed
 
+- Redacting a page fails (`Malformed`, `Unsupported`) when the group of a soft mask it sets cannot
+  be read, as for a form, even when nothing is painted through it.
 - `rebuilt_for_redaction` fails (`Unsupported`) when a content cannot be decoded and its resources
   name what no other content draws: what was redacted could not be told from what is still drawn,
   and came along. Of 1,123 documents, one is refused, made by a fuzzer.
