@@ -22,22 +22,40 @@ pub(super) fn rewrite_content(
     used_names: &mut HashSet<Vec<u8>>,
 ) -> sealwax_core::Result<(Vec<u8>, Option<Object>)> {
     let mut dict = dict_of(doc, resources.as_ref())?;
+    let borrowed = plan.borrowed.get(&resources_source(plan, source));
     let patterns = dict_of(doc, dict.get(b"Pattern"))?;
-    let patterns_gone = patterns_gone(plan, source, &patterns);
+    let mut patterns_gone = patterns_gone(plan, source, &patterns);
+    // A Type 3 glyph paints with it elsewhere: what it paints is no secret.
+    patterns_gone.retain(|name| borrowed.is_none_or(|names| !names.patterns.contains(name)));
     let mut replacements = operators_again(plan, source, &patterns_gone);
-    let mut objects = images_again(doc, plan, source, used_names, &mut replacements)?;
+    let mut instead = Again::default();
+    let images = images_again(doc, plan, source, used_names, &mut replacements)?;
+    let mut objects = written_for(content, images, &mut instead.objects);
     let states = dict_of(doc, dict.get(Kind::State.key()))?;
     let forms = forms_again(doc, plan, source, drawn, &states, &mut replacements)?;
-    objects.extend(forms.objects);
+    objects.extend(written_for(content, forms.objects, &mut instead.objects));
+    let masked = written_for(content, forms.states, &mut instead.states);
     let data = replaced(content, replacements);
     let after = Names::of(&data);
     let xobjects = dict_of(doc, dict.get(Kind::Object.key()))?;
     let objects_gone = drawn.gone(plan, source, &after, Kind::Object, &xobjects);
     let states_gone = drawn.gone(plan, source, &after, Kind::State, &states);
+    let lent = |kind| {
+        borrowed
+            .into_iter()
+            .flat_map(move |names| names.of_kind(kind))
+    };
+    objects.extend(lent_again(
+        lent(Kind::Object),
+        &objects_gone,
+        &instead.objects,
+    ));
+    let mut masked = masked;
+    masked.extend(lent_again(lent(Kind::State), &states_gone, &instead.states));
     let mut changed = false;
     for (key, named, gone, added) in [
         (Kind::Object.key(), xobjects, objects_gone, objects),
-        (Kind::State.key(), states, states_gone, forms.states),
+        (Kind::State.key(), states, states_gone, masked),
         (
             b"Pattern",
             patterns,
@@ -60,6 +78,41 @@ pub(super) fn rewrite_content(
             resources
         },
     ))
+}
+
+/// What `again` writes under new names, each with the range of `content` it draws: the names, and
+/// in `instead` what the name drawn there before now stands for, the first time.
+fn written_for(
+    content: &[u8],
+    again: Vec<WrittenFor>,
+    instead: &mut Vec<(Vec<u8>, Object)>,
+) -> Vec<(Vec<u8>, Object)> {
+    let mut named = Vec::new();
+    for (range, name, object) in again {
+        let before = Names::of(content.get(range).unwrap_or_default());
+        let before = before.objects.iter().chain(&before.states).next();
+        if let Some(before) = before.filter(|before| !instead.iter().any(|(n, _)| n == *before)) {
+            instead.push((before.clone(), object.clone()));
+        }
+        named.push((name, object));
+    }
+    named
+}
+
+/// The names that leave the resources, `gone`, that Type 3 glyphs drawing with them still name
+/// (`lent`): each stands for what was written in place of what it named, or goes with it when that
+/// was taken out whole. What it named would still be reached.
+fn lent_again<'n>(
+    lent: impl Iterator<Item = &'n Vec<u8>>,
+    gone: &[Vec<u8>],
+    instead: &[(Vec<u8>, Object)],
+) -> Vec<(Vec<u8>, Object)> {
+    let lent: HashSet<&Vec<u8>> = lent.collect();
+    instead
+        .iter()
+        .filter(|(name, _)| lent.contains(name) && gone.contains(name))
+        .cloned()
+        .collect()
 }
 
 /// `named` without the names `gone`, and with those `added`.
@@ -96,31 +149,44 @@ fn operators_again(
         .collect()
 }
 
-/// The images `source` draws under an area, written anew, and their names.
+/// The images `source` draws under an area, written anew, each with what drew it and its name.
 fn images_again(
     doc: &mut Document,
     plan: &Plan,
     source: Source,
     used_names: &mut HashSet<Vec<u8>>,
     replacements: &mut Vec<Replacement>,
-) -> sealwax_core::Result<Vec<(Vec<u8>, Object)>> {
+) -> sealwax_core::Result<Vec<WrittenFor>> {
     let mut added = Vec::new();
     for (range, image) in plan.images.get(&source).into_iter().flatten() {
         let id = image_object(doc, image)?;
         let name = fresh_image_name(used_names);
         replacements.push((range.clone(), call(&name, Kind::Object)));
-        added.push((name, Object::Ref(id)));
+        added.push((range.clone(), name, Object::Ref(id)));
     }
     Ok(added)
 }
 
-/// The forms copied for a content, and the graphics states they mask.
-#[derive(Default)]
-struct Again {
-    objects: Vec<(Vec<u8>, Object)>,
-    states: Vec<(Vec<u8>, Object)>,
+/// What is written anew, with the range of the operator that drew what it stands for, and its name.
+type WrittenFor = (Range<usize>, Vec<u8>, Object);
+
+/// Objects and graphics states by their names.
+struct Again<T = (Vec<u8>, Object)> {
+    objects: Vec<T>,
+    states: Vec<T>,
 }
 
+impl<T> Default for Again<T> {
+    fn default() -> Self {
+        Self {
+            objects: Vec::new(),
+            states: Vec::new(),
+        }
+    }
+}
+
+/// The forms copied for a content, and the graphics states they mask, each with an operator that
+/// drew it.
 fn forms_again(
     doc: &Document,
     plan: &Plan,
@@ -128,19 +194,20 @@ fn forms_again(
     drawn: &Drawn,
     states: &Dict,
     replacements: &mut Vec<Replacement>,
-) -> sealwax_core::Result<Again> {
+) -> sealwax_core::Result<Again<WrittenFor>> {
     let mut again = Again::default();
     for draw in drawn.children.get(&source).into_iter().flatten() {
         let Some((name, copy)) = drawn.copies.get(draw) else {
             continue;
         };
         let entry = &plan.draws[*draw];
+        let drew = entry.ops.first().cloned().unwrap_or_default();
         let kind = if let Some(state) = &entry.state {
             let masked = masked_by(doc, states, state, *copy)?;
-            again.states.push((name.clone(), masked));
+            again.states.push((drew, name.clone(), masked));
             Kind::State
         } else {
-            again.objects.push((name.clone(), Object::Ref(*copy)));
+            again.objects.push((drew, name.clone(), Object::Ref(*copy)));
             Kind::Object
         };
         let call = call(name, kind);
@@ -364,20 +431,23 @@ impl Kind {
     }
 }
 
-/// The names a content draws (`Do`), and those of the graphics states it sets (`gs`).
+/// The names a content draws (`Do`), those of the graphics states it sets (`gs`) and those of the
+/// patterns it paints with (`scn`, `SCN`).
 #[derive(Default)]
-struct Names {
+pub(super) struct Names {
     objects: HashSet<Vec<u8>>,
     states: HashSet<Vec<u8>>,
+    patterns: HashSet<Vec<u8>>,
 }
 
 impl Names {
-    fn of(content: &[u8]) -> Self {
+    pub(super) fn of(content: &[u8]) -> Self {
         let mut names = Self::default();
         for op in &operators(content) {
             let named = match &*operator(content, op) {
                 b"Do" => &mut names.objects,
                 b"gs" => &mut names.states,
+                b"scn" | b"SCN" => &mut names.patterns,
                 _ => continue,
             };
             if let Some(Operand::Name(name)) = operands(content, op).pop() {
@@ -387,6 +457,10 @@ impl Names {
         names
     }
 
+    pub(super) fn objects(&self) -> &HashSet<Vec<u8>> {
+        &self.objects
+    }
+
     fn of_kind(&self, kind: Kind) -> &HashSet<Vec<u8>> {
         match kind {
             Kind::Object => &self.objects,
@@ -394,8 +468,9 @@ impl Names {
         }
     }
 
-    fn extend(&mut self, others: &Self) {
+    pub(super) fn extend(&mut self, others: &Self) {
         self.objects.extend(others.objects.iter().cloned());
         self.states.extend(others.states.iter().cloned());
+        self.patterns.extend(others.patterns.iter().cloned());
     }
 }

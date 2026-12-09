@@ -55,7 +55,7 @@ use forms::{Draw, Mask, MaskKey};
 use inked::InkKey;
 use paths::{Built, is_of_patterns};
 use shown::{Showing, Shown, number_text};
-use written::{Drawn, Kind, fresh_name, replaced, rewrite_content};
+use written::{Drawn, Kind, Names, fresh_name, replaced, rewrite_content};
 
 mod forms;
 mod inked;
@@ -361,6 +361,9 @@ struct Plan {
     /// The `/StructParent` of the images and forms that lost content: the keys of the structure
     /// elements an object reference ties them to.
     struct_parents: Vec<i64>,
+    /// What the procedures of Type 3 glyphs without resources of their own name, by the content
+    /// whose resources they draw with.
+    borrowed: HashMap<Source, Names>,
 }
 
 /// A marked-content sequence, and whether content of it was taken out.

@@ -1,12 +1,13 @@
 //! What a Type 3 glyph covers. Its procedure draws as a page does, and neither the box the font
 //! gives nor the one the procedure announces has to hold it.
 
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_font::Type3Glyph;
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_syntax::content::TypedIter;
-use hayro_interpret::hayro_syntax::object::Dict;
+use hayro_interpret::hayro_syntax::object::{Dict, Stream};
 use hayro_interpret::hayro_syntax::page::Resources;
 use hayro_interpret::kurbo::{Affine, BezPath, Rect, Shape as _};
 use hayro_interpret::{
@@ -15,9 +16,12 @@ use hayro_interpret::{
 };
 
 use super::shown::UNITS;
-use super::{Source, Walker, resources_source};
+use super::{Names, Source, Walker, resources_source};
 use crate::outline::{Outline, Pen};
 use crate::timed::Timed;
+
+/// How many forms without resources of their own the procedure of a glyph is followed through.
+const MAX_BORROWING: usize = 64;
 
 /// How far from the origin drawing goes, each way.
 const EVERYWHERE: f64 = 1e9;
@@ -51,9 +55,32 @@ impl<'a> Walker<'a, '_> {
         let bounds = font_box
             .map(|[x0, y0, x1, y1]| Rect::new(x0, y0, x1, y1).abs())
             .filter(|bounds| bounds.area() > 0.0);
+        if let (Some(scope), Ok(procedure)) = (scope, glyph.program()?.decoded_data()) {
+            self.borrow(scope, &procedure, around);
+        }
         let found = self.drawn_by(glyph, own.as_ref().unwrap_or(around), bounds, &key.2);
         self.inks.insert(key, found);
         found
+    }
+
+    /// Note what `content`, drawn with `resources` of `scope`, names there, and what the forms it
+    /// draws that have no resources of their own do.
+    fn borrow(&mut self, scope: Source, content: &[u8], resources: &Resources<'a>) {
+        let mut contents = vec![content.to_vec()];
+        let mut seen = HashSet::new();
+        while let Some(content) = contents.pop() {
+            let names = Names::of(&content);
+            for name in names.objects() {
+                let form = resources.x_objects.get::<Stream<'a>>(name.as_slice());
+                let Some(form) = form.filter(|form| !form.dict().contains_key(b"Resources")) else {
+                    continue;
+                };
+                if seen.insert(form.raw_data().as_ptr()) && seen.len() <= MAX_BORROWING {
+                    contents.extend(form.decoded_data().ok().map(|data| data.to_vec()));
+                }
+            }
+            self.plan.borrowed.entry(scope).or_default().extend(&names);
+        }
     }
 
     fn drawn_by(

@@ -525,3 +525,65 @@ fn a_glyph_is_as_wide_as_the_font_says() {
         assert_eq!(found.glyphs, taken, "{x}");
     }
 }
+
+/// The entries of `key` in the resources of the first page of `doc`, saved and read again.
+fn page_names(doc: &Document, key: &[u8]) -> sealwax_core::Dict {
+    let saved = doc.save(&SaveOptions::default()).unwrap();
+    let doc = Document::open(saved, &OpenOptions::default()).unwrap();
+    let resolved = |object: &sealwax_core::Object| match object {
+        sealwax_core::Object::Ref(id) => doc.object(*id).unwrap().unwrap(),
+        other => other.clone(),
+    };
+    let page = doc.object(doc.page_ids()[0].unwrap()).unwrap().unwrap();
+    let resources = resolved(page.as_dict().unwrap().get(b"Resources").unwrap());
+    let named = resolved(resources.as_dict().unwrap().get(key).unwrap());
+    named.as_dict().unwrap().clone()
+}
+
+/// A Type 3 glyph without resources draws with those of the page: a name both draw by stands for
+/// what was written in place of what it named, which would still be reached.
+#[test]
+fn a_type_3_glyph_keeps_the_names_it_borrows() {
+    let font = "<< /Type /Font /Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 30 30] \
+                /FirstChar 65 /LastChar 65 /Widths [30] /Encoding << /Differences [65 /a] >> \
+                /CharProcs << /a 6 0 R >> >>";
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8 /Filter /ASCIIHexDecode",
+        "004080ff>",
+    );
+    let own = format!("/Resources << /Font << /F {HELVETICA} >> >>");
+    let state = "<< /SMask << /S /Luminosity /G 5 0 R >> >>";
+    for (drawn, named, more, key, again) in [
+        (
+            "q 100 0 0 100 50 50 cm /N Do Q",
+            "/XObject << /N 5 0 R >>",
+            image,
+            &b"XObject"[..],
+            "SwImage0",
+        ),
+        (
+            "/N gs 0 0 300 300 re f",
+            &*format!("/ExtGState << /N {state} >>"),
+            group(&own, MASKED),
+            b"ExtGState",
+            "SwRedacted0",
+        ),
+    ] {
+        let content = format!("q {drawn} Q BT /T 1 Tf 200 250 Td (A) Tj ET");
+        let resources = format!("{named} /Font << /T {font} >>");
+        let procedure = stream("", "30 0 d0 q 30 0 0 30 0 0 cm /N Do /N gs Q");
+        let mut doc = document(&content, &resources, &[more, procedure]);
+        redacted(
+            &mut doc,
+            0,
+            [60.0, 100.0, 70.0, 110.0],
+            RedactOptions::default(),
+        );
+        let names = page_names(&doc, key);
+        let (Some(kept), Some(written)) = (names.get(b"N"), names.get(again.as_bytes())) else {
+            panic!("{content}: {names:?}");
+        };
+        assert_eq!(kept, written, "{content}");
+    }
+}
