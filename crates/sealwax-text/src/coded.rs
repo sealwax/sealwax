@@ -32,10 +32,19 @@ impl CodedImage {
     ///
     /// # Errors
     /// [`Error::LimitExceeded`] for an image of more pixels than
-    /// [`Limits::max_image_pixels`], or as [`Limits::image_data`].
+    /// [`Limits::max_image_pixels`], or one hayro cannot decode without a panic; as
+    /// [`Limits::image_data`].
     pub fn read(image: &Stream<'_>, limits: &Limits) -> Result<Option<Self>> {
         let coded = match image.filters().last() {
-            Some(Filter::JpxDecode) => jpeg2000(&limits.image_data(image)?),
+            Some(Filter::JpxDecode) => {
+                let data = limits.image_data(image)?;
+                if has_too_many_channels(&data) {
+                    return Err(Error::LimitExceeded {
+                        what: "image components",
+                    });
+                }
+                jpeg2000(&data)
+            }
             Some(Filter::Jbig2Decode) => jbig2::read(image, &limits.image_data(image)?, limits)?
                 .map(|(width, height, work)| Self {
                     work,
@@ -102,6 +111,21 @@ impl CodedImage {
     fn pixels(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
+}
+
+/// Whether hayro-syntax 0.10 panics on the JPEG 2000 image in `data`: it counts the channels in a
+/// byte, and one of opacity after 255 of colour makes none.
+fn has_too_many_channels(data: &[u8]) -> bool {
+    [false, true].into_iter().any(|resolve_palette_indices| {
+        let settings = hayro_jpeg2000::DecodeSettings {
+            resolve_palette_indices,
+            strict: false,
+            ..hayro_jpeg2000::DecodeSettings::default()
+        };
+        let bare = hayro_jpeg2000::Image::from_codestream(data, u8::MAX, &settings);
+        let image = bare.or_else(|_| hayro_jpeg2000::Image::new(data, &settings));
+        image.is_ok_and(|image| image.has_alpha() && image.color_space().num_channels() == u8::MAX)
+    })
 }
 
 fn jpeg2000(data: &[u8]) -> Option<CodedImage> {

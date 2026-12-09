@@ -365,6 +365,55 @@ fn jpeg2000(side: u32, components: u16) -> Vec<u8> {
     out
 }
 
+/// The file of a JPEG 2000 image whose last of `components` is its opacity.
+fn jpeg2000_with_alpha(side: u32, components: u16) -> Vec<u8> {
+    let part = |kind: &[u8; 4], data: &[u8]| -> Vec<u8> {
+        let length = u32::try_from(data.len() + 8).unwrap().to_be_bytes();
+        [&length[..], kind, data].concat()
+    };
+    let mut channels = components.to_be_bytes().to_vec();
+    for channel in 0..components {
+        let is_last = channel + 1 == components;
+        for value in [
+            channel,
+            u16::from(is_last),
+            if is_last { 0 } else { channel + 1 },
+        ] {
+            channels.extend(value.to_be_bytes());
+        }
+    }
+    [
+        part(b"jP  ", &[0x0d, 0x0a, 0x87, 0x0a]),
+        part(b"ftyp", b"jp2 \0\0\0\0jp2 "),
+        // Said to be sRGB, whatever its components.
+        part(
+            b"jp2h",
+            &[
+                part(b"colr", &[1, 0, 0, 0, 0, 0, 16]),
+                part(b"cdef", &channels),
+            ]
+            .concat(),
+        ),
+        part(b"jp2c", &jpeg2000(side, components)),
+    ]
+    .concat()
+}
+
+/// hayro panics on an opacity after 255 colours, which ends the program where none is caught.
+#[test]
+fn an_image_of_256_channels_is_refused_before_it_is_decoded() {
+    let content = "q 100 0 0 100 0 0 cm /X Do Q";
+    let refused = |components| {
+        let dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 \
+                    /ColorSpace /DeviceGray /Filter /JPXDecode";
+        let image = stream(dict, &jpeg2000_with_alpha(8, components));
+        refused(content, "/XObject << /X 5 0 R >>", &image, u64::MAX)
+    };
+    assert_eq!(refused(2), None);
+    assert_eq!(refused(255), None);
+    assert_eq!(refused(256), Some("image components"));
+}
+
 /// A blank JBIG2 image of `side` x `side` pixels.
 fn jbig2(side: u32) -> Vec<u8> {
     let mut out = vec![0, 0, 0, 0, 0x30, 0, 1, 0, 0, 0, 19];
