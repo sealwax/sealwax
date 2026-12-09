@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
+use std::time::Duration;
 
 use hayro::hayro_interpret::encode::{EncodedShadingType, texture_dimensions};
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
@@ -26,7 +27,7 @@ use hayro::hayro_interpret::{
 };
 use hayro::kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use sealwax_core::{Error, Instant, Limits, Result};
-use sealwax_text::{Clock, CodedImage, decoded_pixel, stop_interpreting};
+use sealwax_text::{Clock, CodedImage, decoded_pixel, decoding_time, stop_interpreting};
 
 /// A pixel of an image or a pattern.
 const PIXEL: f64 = 4.0;
@@ -38,6 +39,8 @@ const DRAWN: f64 = 64.0;
 const OUTLINE: f64 = 24.0;
 /// The copies of a pattern's cell read; more are counted as these.
 const COPIES_READ: f64 = 4.0;
+/// The nanoseconds one thing takes to be drawn.
+const DRAWING: f64 = 500.0;
 /// How far from a gradient the renderer may draw it without sampling it, as it asks.
 const GRADIENT_TOLERANCE: f32 = 0.01;
 
@@ -71,8 +74,12 @@ pub(crate) fn check<'a>(
     match (meter.passed(), read) {
         (Some(what), _) => Err(Error::LimitExceeded { what }),
         (None, Err(panic)) => resume_unwind(panic),
-        // The renderer interprets the page as long again, and cannot be stopped.
-        (None, Ok(())) => limits.check_time_for(start.elapsed()),
+        // The renderer interprets the page as long again, decodes its images, and cannot be
+        // stopped.
+        (None, Ok(())) => {
+            let decoding = Duration::try_from_secs_f64(meter.decoding / 1e9);
+            limits.check_time_for(start.elapsed() + decoding.unwrap_or(Duration::MAX / 2))
+        }
     }
 }
 
@@ -86,6 +93,8 @@ struct Meter {
     peak: f64,
     /// What is drawn, the copies of a pattern's cell each counted.
     drawn: f64,
+    /// The least time decoding the images takes, in nanoseconds.
+    decoding: f64,
     /// The soft masks drawn: the renderer keeps each once.
     masks: HashSet<u128>,
     /// What the data of the images say of them, read once for all the images drawn apart.
@@ -105,6 +114,7 @@ impl Meter {
             kept: 0.0,
             peak: 0.0,
             drawn: 0.0,
+            decoding: 0.0,
             masks: HashSet::new(),
             coded: Rc::default(),
             refused: None,
@@ -178,6 +188,7 @@ impl Meter {
         mask.interpret(&mut drawn);
         self.refused = self.refused.or(drawn.refused);
         self.drawn += drawn.drawn;
+        self.decoding += drawn.decoding;
         self.hold(self.target.area() * PIXEL + drawn.peak);
         self.keep(self.target.area());
     }
@@ -234,6 +245,7 @@ impl Meter {
         self.refused = self.refused.or(drawn.refused);
         // A copy takes its clip even when it draws nothing.
         self.drawn += copies + drawn.drawn * times;
+        self.decoding += drawn.decoding * times;
         self.hold(image + drawn.peak + drawn.kept * (times - 1.0));
         self.keep(image);
     }
@@ -278,9 +290,19 @@ impl Meter {
             width * height
         };
         self.hold(width * height * decoded_pixel(image, coded) + kept * PIXEL);
+        self.decode(image, coded, width * height);
         if apart {
             self.keep(kept * PIXEL);
         }
+    }
+
+    /// The renderer decodes an image each time it is drawn, here to `pixels`.
+    fn decode(&mut self, image: &Stream<'_>, coded: Option<CodedImage>, pixels: f64) {
+        #[allow(clippy::cast_precision_loss)]
+        let bytes = image.raw_data().len() as f64;
+        let time = number(decoding_time(image, coded, pixels, bytes));
+        self.decoding += time;
+        self.drawn += time / DRAWING;
     }
 
     /// A stencil painted with a pattern: the renderer makes a mask of the whole image of it. Its

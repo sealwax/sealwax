@@ -93,21 +93,41 @@ fn drawing_a_page_stops_at_the_deadline() {
     }
 }
 
-/// Without a deadline, what reading the page takes counts as its cost.
+/// A page that draws an image of 2000 x 2000 pixels `times` times.
+fn repeated_image(times: usize) -> Vec<u8> {
+    let image = "/Type /XObject /Subtype /Image /Width 2000 /Height 2000 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceRGB /Filter /RunLengthDecode";
+    // 128 times the letter A, then the end.
+    let data = format!("{}\u{1}", "\u{1}AA".repeat(10));
+    document(
+        &"/I Do ".repeat(times),
+        "/XObject << /I 5 0 R >>",
+        &[stream(image, &data)],
+    )
+}
+
+/// The renderer decodes an image each time it is drawn.
 #[test]
-fn patterns_read_too_many_times_are_refused() {
+fn an_image_drawn_again_and_again_counts_each_time() {
     let mut limits = Limits::default();
-    limits.max_page_cost = 10_000;
-    let doc = Document::open(nested_patterns(), &OpenOptions::default().limits(limits)).unwrap();
-    let start = Instant::now();
-    let drawn = render_png(&doc, 0, 1.0);
-    let what = match drawn {
-        Err(Error::Pdf(PdfError::LimitExceeded { what })) => what,
-        other => panic!("{:?}", other.err()),
+    limits.max_page_cost = 1_000_000;
+    let drawn = |times, limits| {
+        let options = OpenOptions::default().limits(limits);
+        let doc = Document::open(repeated_image(times), &options).unwrap();
+        match render_png(&doc, 0, 1.0) {
+            Ok(_) => None,
+            Err(Error::Pdf(PdfError::LimitExceeded { what })) => Some(what.to_owned()),
+            Err(other) => Some(format!("{other:?}")),
+        }
     };
-    assert_eq!(what, "max_page_cost");
+    assert_eq!(drawn(1, limits), None);
+    assert_eq!(drawn(200, limits), Some("max_page_cost".to_owned()));
+    // 1,000 times four million pixels take more than a second, however fast the machine.
+    let start = Instant::now();
+    let late = drawn(1000, Limits::default().timeout(Duration::from_secs(1)));
+    assert_eq!(late, Some("Pdf(Timeout)".to_owned()));
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < Duration::from_secs(1),
         "{:?}",
         start.elapsed()
     );

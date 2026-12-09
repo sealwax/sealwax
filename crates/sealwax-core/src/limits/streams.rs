@@ -97,6 +97,23 @@ impl Limits {
         })
     }
 
+    /// The symbols JBIG2 image `image` shares with others, decoded. Not a stable interface.
+    #[doc(hidden)]
+    pub fn jbig2_globals<'a>(&self, image: &Stream<'a>) -> Result<Option<Cow<'a, [u8]>>> {
+        let filters = filters(image)?;
+        let shared = match filters.last() {
+            Some((Filter::Jbig2Decode, parameters)) => {
+                parameters.get::<Stream<'a>>(b"JBIG2Globals")
+            }
+            _ => None,
+        };
+        let Some(shared) = shared else {
+            return Ok(None);
+        };
+        self.check_data(&shared, self.max_stream_bytes)?;
+        Ok(shared.decoded_data().ok())
+    }
+
     /// What the image filter of `stream`, its last, reads: its data, decoded by the filters
     /// before that one.
     ///
