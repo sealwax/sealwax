@@ -14,18 +14,23 @@ use web_time::Instant;
 
 use crate::error::{Error, Result};
 
+mod aside;
 mod cross_reference;
 mod drawn;
 mod fonts;
 mod forms;
+mod glyphs;
 mod inline_images;
 mod members;
 mod named;
+mod opening;
 mod operands;
+mod page_tree;
 mod painted;
 mod reached;
 mod repair;
 mod sound;
+mod spaces;
 mod streams;
 mod structure;
 mod text;
@@ -33,7 +38,8 @@ mod trailers;
 mod walker;
 mod work;
 
-pub(crate) use structure::check_structure_streams;
+pub(crate) use drawn::{Drawn, GLYPHS};
+pub(crate) use opening::check_opening;
 pub(crate) use walker::Walker;
 
 /// Bounds on what an operation spends on a document. The defaults are far above what real
@@ -51,10 +57,12 @@ pub struct Limits {
     pub max_shown_bytes: u64,
     /// What drawing one page costs: its operators and the bytes it shows, with those of each
     /// form, tiling pattern, Type 3 glyph and annotation appearance it draws, counted each time it
-    /// draws them. Reading a content, and what it names, counts too, one for 64 bytes.
+    /// draws them. Reading a content, and what it names, counts too, one for 64 bytes; to render
+    /// the page, so do decoding its images, each time one is drawn, and cutting its dashed lines.
     pub max_page_cost: u64,
     /// Pixels of one image, as its dictionary declares them, and as its own data do when it is
-    /// decoded: a JPEG 2000 or JBIG2 image is decoded to the size they give it.
+    /// decoded: a JPEG 2000 or JBIG2 image is decoded to the size they give it. All the regions a
+    /// JBIG2 image is made of count, as each is decoded.
     pub max_image_pixels: u64,
     /// Decoded bytes of one mesh shading: the interpreter keeps a triangle for every few bytes.
     pub max_mesh_bytes: u64,
@@ -77,7 +85,8 @@ pub struct Limits {
     pub max_render_pixels: u64,
     /// Bytes the renderer holds at once to draw a page, or the part of it asked for, besides its
     /// image: the pixels of every image, at the size it shows, and of every pattern, over the
-    /// area it paints, each time one is drawn, with what decoding an image takes. Estimated
+    /// area it paints, each time one is drawn, with what decoding an image takes, and the dashes
+    /// of a dashed line, all of which are cut, on the page or off it. Estimated
     /// before anything is drawn: of the first pages of 1,118 public test documents at 200 pixels
     /// per inch, one takes 960 MB, the others 320 at most. A poster several metres wide, made of
     /// one image, can take more at a high scale: render it at a lower one, or raise this bound
@@ -88,7 +97,10 @@ pub struct Limits {
     /// declares them: a layout reads its parts whole, and a few kilobytes of ZIP can unpack to
     /// gigabytes. The largest of 1,246 test documents unpacks to 29 MB.
     pub max_unpacked_bytes: u64,
-    /// When to give up: an operation still running then fails with [`Error::Timeout`].
+    /// When to give up: an operation still running then fails with [`Error::Timeout`]. Reading a
+    /// page stops there, but for an image being decoded. Rendering one does not once it has
+    /// started: it does not start when reading the page shows too little time is left. Where a
+    /// panic ends the program, as in a browser, the deadline is looked at between pages only.
     pub deadline: Option<Instant>,
 }
 
@@ -158,6 +170,20 @@ impl Limits {
         match self.deadline {
             Some(deadline) if Instant::now() >= deadline => Err(Error::Timeout),
             _ => Ok(()),
+        }
+    }
+
+    /// [`Error::Timeout`] when the deadline comes before `needed` has passed.
+    ///
+    /// # Errors
+    /// [`Error::Timeout`].
+    #[doc(hidden)]
+    pub fn check_time_for(&self, needed: Duration) -> Result<()> {
+        match self.deadline {
+            Some(deadline) if deadline.saturating_duration_since(Instant::now()) < needed => {
+                Err(Error::Timeout)
+            }
+            _ => self.check_time(),
         }
     }
 }

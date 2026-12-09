@@ -12,6 +12,22 @@ use super::work::as_u64;
 use super::{Walker, exceeded};
 use crate::error::Result;
 
+/// The bytes an object and what it leads to take to read.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Led {
+    pub(super) all: u64,
+    /// Those of `all` read again each time: hayro keeps what it makes of the other streams, but for
+    /// the functions.
+    pub(super) again: u64,
+}
+
+impl Led {
+    fn add(&mut self, bytes: u64) {
+        self.all = self.all.saturating_add(bytes);
+        self.again = self.again.saturating_add(bytes);
+    }
+}
+
 impl<'a> Walker<'a> {
     /// Check that the streams of a page's content, which hayro joins, hold and decode to at most
     /// [`Limits::max_stream_bytes`](super::Limits::max_stream_bytes) together: one can be named
@@ -66,14 +82,14 @@ impl<'a> Walker<'a> {
     /// Check the streams `object` leads to: the profile or the palette of a colour space, the
     /// functions of a shading, the programs and the maps of a font. Returns the bytes reading it
     /// all takes.
-    pub(super) fn streams_in(&mut self, object: Object<'a>) -> Result<u64> {
+    pub(super) fn streams_in(&mut self, object: Object<'a>) -> Result<Led> {
         let Some(root) = place(&object) else {
-            return Ok(0);
+            return Ok(Led::default());
         };
-        if let Some(bytes) = self.led.get(&root) {
-            return Ok(*bytes);
+        if let Some(led) = self.led.get(&root) {
+            return Ok(*led);
         }
-        let mut bytes: u64 = 0;
+        let mut led = Led::default();
         let mut seen = HashSet::new();
         // An item at a time: an array may have millions.
         let mut pending: Vec<Box<dyn Iterator<Item = Object<'a>> + 'a>> =
@@ -85,6 +101,10 @@ impl<'a> Walker<'a> {
             };
             self.tick()?;
             let Some(written) = written(&object) else {
+                // The palette of a colour space.
+                if let Object::String(text) = &object {
+                    led.add(as_u64(text.as_bytes().len()));
+                }
                 continue;
             };
             // Only what holds a reference leads to others, and what is short is read again.
@@ -94,7 +114,7 @@ impl<'a> Walker<'a> {
                 continue;
             }
             self.read(written.len())?;
-            bytes = bytes.saturating_add(as_u64(written.len()));
+            led.add(as_u64(written.len()));
             let dict = match object {
                 Object::Array(items) => {
                     pending.push(Box::new(items.filter_iter::<Object<'a>>()));
@@ -102,7 +122,12 @@ impl<'a> Walker<'a> {
                 }
                 Object::Stream(stream) => {
                     self.stream(&stream, self.most_for(stream.dict()))?;
-                    bytes = bytes.saturating_add(kept_bytes(&stream));
+                    let kept = kept_bytes(&stream);
+                    if stream.dict().contains_key(b"FunctionType") {
+                        led.add(kept);
+                    } else {
+                        led.all = led.all.saturating_add(kept);
+                    }
                     stream.dict().clone()
                 }
                 Object::Dict(dict) => dict,
@@ -110,8 +135,8 @@ impl<'a> Walker<'a> {
             };
             pending.push(Box::new(values(&dict).into_iter()));
         }
-        self.led.insert(root, bytes);
-        Ok(bytes)
+        self.led.insert(root, led);
+        Ok(led)
     }
 
     /// The most the stream of `dict` may decode to: the interpreter keeps four bytes for each
@@ -127,26 +152,43 @@ impl<'a> Walker<'a> {
     }
 
     /// Check the streams entries `keys` of `dict` lead to, as [`Walker::streams_in`].
-    pub(super) fn streams_under(&mut self, dict: &Dict<'a>, keys: &[&[u8]]) -> Result<u64> {
-        let mut bytes: u64 = 0;
+    pub(super) fn streams_under(&mut self, dict: &Dict<'a>, keys: &[&[u8]]) -> Result<Led> {
+        let mut led = Led::default();
         for key in keys {
             if let Some(object) = dict.get::<Object<'a>>(key) {
-                bytes = bytes.saturating_add(self.streams_in(object)?);
+                let more = self.streams_in(object)?;
+                led.all = led.all.saturating_add(more.all);
+                led.again = led.again.saturating_add(more.again);
             }
         }
-        Ok(bytes)
+        Ok(led)
     }
 
-    /// Check the streams of the colour space `resources` call `name`.
+    /// What making the colour spaces entries `keys` of `dict` are costs each time.
+    pub(super) fn spaces(
+        &mut self,
+        dict: &Dict<'a>,
+        keys: &[&[u8]],
+        resources: &Resources<'a>,
+    ) -> Result<u64> {
+        self.record_spaces_under(dict, keys, resources)?;
+        let again = self.streams_under(dict, keys)?.again;
+        self.read(usize::try_from(again).unwrap_or(usize::MAX))
+    }
+
+    /// Check the streams of the colour space `resources` call `name`, and tell what making it
+    /// costs.
     pub(super) fn named_space(
         &mut self,
         name: Option<&Name<'_>>,
         resources: &Resources<'a>,
-    ) -> Result<()> {
-        if let (Some(space), _) = self.named(Kind::Space, name, resources)? {
-            self.streams_in(space)?;
-        }
-        Ok(())
+    ) -> Result<u64> {
+        let (Some(space), _) = self.named(Kind::Space, name, resources)? else {
+            return Ok(0);
+        };
+        self.record_spaces_in(&space, resources)?;
+        let again = self.streams_in(space)?.again;
+        self.read(usize::try_from(again).unwrap_or(usize::MAX))
     }
 
     /// Check that `stream` decodes to at most `at_most` bytes before anything decodes it.

@@ -328,7 +328,8 @@ fn taken(operator: &[u8]) -> usize {
         b"re" | b"v" | b"y" => 4,
         b"\"" => 3,
         b"m" | b"l" | b"Td" | b"TD" | b"Tf" => 2,
-        b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"w" | b"gs" | b"Do" | b"Tj" | b"TJ" | b"'" => 1,
+        b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"w" | b"J" | b"j" | b"M" | b"gs"
+        | b"Do" | b"Tj" | b"TJ" | b"'" => 1,
         _ => usize::MAX,
     }
 }

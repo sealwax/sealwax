@@ -61,3 +61,6 @@ pub use optimize::{Kept, Optimized, optimize};
 pub use outline::OutlineEntry;
 pub use save::{SaveOptions, XrefFormat};
 pub use text::{decode_text_string, encode_text_string, is_standard_text_string};
+/// The clock [`Limits`] read. Not a stable interface.
+#[doc(hidden)]
+pub use web_time::Instant;

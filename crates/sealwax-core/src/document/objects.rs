@@ -118,6 +118,8 @@ impl Document {
             trailer: self.trailer.clone(),
             overlay: self.overlay.clone(),
             page_index: self.page_index.clone(),
+            direct: self.direct.clone(),
+            strays: self.strays.clone(),
             catalog: self.catalog.clone(),
             appended: self.appended.clone(),
             rotations: self.rotations.clone(),
@@ -164,10 +166,15 @@ impl Document {
     /// unreadable, and an object hayro cannot read whole can still be a page it read as a
     /// dictionary: numbers start above every object the file defines, and skip whatever reads.
     pub(crate) fn next_free_number(&self) -> Result<u32> {
+        self.free_number_from(self.next_number)
+    }
+
+    /// As [`Document::next_free_number`], from `first` on.
+    pub(crate) fn free_number_from(&self, first: u32) -> Result<u32> {
         let highest = *self
             .highest_defined
             .get_or_init(|| highest_defined(self.pdf.data().as_ref()));
-        let start = self.next_number.max(highest.saturating_add(1)).max(1);
+        let start = first.max(highest.saturating_add(1)).max(1);
         let xref = self.pdf.xref();
         let used = |number: u32| {
             let id = ObjId::new(number);
@@ -213,15 +220,34 @@ impl Document {
             .get(&id)
             .and_then(|index| self.pdf.pages().get(*index))
         {
-            return converter
-                .dict_of(page.raw())
-                .map(|dict| Some(Object::Dict(dict)));
+            let mut dict = converter.dict_of(page.raw())?;
+            self.name_parent(page.raw(), &mut dict);
+            return Ok(Some(Object::Dict(dict)));
         }
         let xref = self.pdf.xref();
         // Read as a dictionary, hayro accepts some damage it refuses when reading any object.
-        xref.get::<HayroObject<'_>>(id.to_hayro())
+        let Some(read) = xref
+            .get::<HayroObject<'_>>(id.to_hayro())
             .or_else(|| xref.get::<Dict<'_>>(id.to_hayro()).map(HayroObject::Dict))
-            .map(|object| converter.indirect(object))
-            .transpose()
+        else {
+            return Ok(None);
+        };
+        let node = match &read {
+            HayroObject::Dict(node) => Some(node.clone()),
+            _ => None,
+        };
+        let mut object = converter.indirect(read)?;
+        if let (Some(node), Object::Dict(dict)) = (node, &mut object) {
+            self.name_parent(&node, dict);
+        }
+        Ok(Some(object))
+    }
+
+    /// Write in `dict`, read from `node`, the parent it has in the page tree and does not name.
+    fn name_parent(&self, node: &Dict<'_>, dict: &mut crate::object::Dict) {
+        let above = self.strays.above(node);
+        if let Some(parent) = above.and_then(|id| ObjId::from_hayro(id.into())) {
+            dict.insert("Parent", parent);
+        }
     }
 }

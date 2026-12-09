@@ -14,6 +14,7 @@
 //! The census retains counts and font names.
 
 mod actual;
+mod area;
 mod breaks;
 mod cache;
 mod coded;
@@ -23,15 +24,18 @@ mod envelope;
 mod glyphs;
 mod images;
 mod index;
+mod jbig2;
 mod layout;
 mod lines;
 mod metrics;
+mod outline;
 mod redact;
 mod scan;
+mod timed;
 
 pub use cache::release_cache;
 #[doc(hidden)]
-pub use coded::{CodedImage, decoded_pixel};
+pub use coded::{CodedImage, decoded_pixel, decoding_time};
 pub use drawings::{Drawings, Painted, drawings};
 pub use drawn::{Bounds, Drawn, DrawnGlyph, drawn};
 pub use glyphs::{TextGlyph, glyphs};
@@ -40,6 +44,8 @@ pub use index::TextQuad;
 pub use layout::{TextBlock, TextLine, Word, search, text_blocks, words};
 pub use lines::text_lines;
 pub use redact::{ImageRedaction, PathRedaction, RedactOptions, Redacted, redact};
+#[doc(hidden)]
+pub use timed::{Clock, stop_interpreting};
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -57,6 +63,8 @@ use hayro_interpret::{
     interpret_page,
 };
 use sealwax_core::Document;
+
+use crate::timed::Timed;
 
 /// What the text of a document maps to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -188,8 +196,10 @@ pub fn text_census(doc: &Document) -> sealwax_core::Result<TextCensus> {
             let interpreted = catch_unwind(AssertUnwindSafe(|| {
                 let mut context =
                     Context::new(Affine::IDENTITY, everywhere, &cache, pdf.xref(), settings);
-                interpret_page(page, &mut context, &mut counter);
+                let mut timed = Timed::new(&mut counter, doc.limits());
+                interpret_page(page, &mut context, &mut timed);
             }));
+            doc.check_time()?;
             failed |= interpreted.is_err();
         }
         if failed {

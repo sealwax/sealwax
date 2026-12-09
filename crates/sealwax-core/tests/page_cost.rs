@@ -126,8 +126,12 @@ fn what_is_read_again_counts_each_time() {
                          /Shading << /N 8 0 R >> /Pattern << /N 9 0 R >> /XObject << /N 10 0 R >>";
         for operator in ["/N gs", "/N 1 Tf", "/N cs", "/N sh", "/N scn", "/N Do"] {
             let used = cost(&format!("{operator} ").repeat(100), resources, &more);
-            // A font is only compared with those hayro keeps.
-            let bytes = if operator == "/N 1 Tf" { 1024 } else { 64 };
+            // A font is only compared with those hayro keeps, but one too long to keep.
+            let bytes = if operator == "/N 1 Tf" && length < 65_536 {
+                1024
+            } else {
+                64
+            };
             let each = u64::try_from(length).unwrap() / bytes;
             assert!(
                 (95 * each..110 * each).contains(&used),
@@ -271,4 +275,127 @@ fn a_form_without_text_is_walked_once_for_all_fonts() {
     let once = taken(1);
     let all = taken(45);
     assert!(all < once * 15, "{once:?}, then {all:?}");
+}
+
+/// hayro makes the colour space of an image again each time it draws it, and reads again its layers,
+/// the group of a form, and those of the document where it starts anew.
+#[test]
+fn what_is_read_beside_what_is_drawn_counts_each_time() {
+    let image = |entries: &str| {
+        let dict = format!(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 {entries}"
+        );
+        stream(&dict, "a")
+    };
+    let long = format!("({})", "a".repeat(64_000));
+    let list = format!("[{}]", "9 0 R ".repeat(10_000));
+    let group = format!("<< /S /Transparency /Long {long} >>");
+    for (case, drawn, object) in [
+        (
+            "palette",
+            image("/ColorSpace [/Indexed /DeviceRGB 1 6 0 R]"),
+            &long,
+        ),
+        (
+            "colour space",
+            image("/ColorSpace 6 0 R"),
+            &format!("[/Indexed /DeviceRGB 1 {long}]"),
+        ),
+        (
+            "layers of an image",
+            image("/ColorSpace /DeviceGray /OC << /OCGs 6 0 R >>"),
+            &list,
+        ),
+        (
+            "layers of a form",
+            stream(&format!("{FORM} /OC << /OCGs 6 0 R >>"), "n"),
+            &list,
+        ),
+        (
+            "group of a form",
+            stream(&format!("{FORM} /Group 6 0 R"), "n"),
+            &group,
+        ),
+    ] {
+        let resources = "/XObject << /X 5 0 R >>";
+        let cost = |times| {
+            cost(
+                &"/X Do ".repeat(times),
+                resources,
+                &[drawn.clone(), object.clone()],
+            )
+        };
+        let each = (cost(20) - cost(10)) / 10;
+        // A palette written in its colour space is read, then copied.
+        assert!((900..2100).contains(&each), "{case}: {each}");
+    }
+    let resources = "/Properties << /L << /Type /OCMD /OCGs 5 0 R >> >>";
+    let cost = |times| {
+        cost(
+            &"/OC /L BDC EMC ".repeat(times),
+            resources,
+            std::slice::from_ref(&list),
+        )
+    };
+    let each = (cost(20) - cost(10)) / 10;
+    assert!((900..1200).contains(&each), "layers of a content: {each}");
+}
+
+#[test]
+fn the_layers_of_the_document_count_where_hayro_starts_anew() {
+    let list = format!("[{}]", "9 0 R ".repeat(10_000));
+    let pattern = stream(
+        "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 \
+         /Resources << >>",
+        "n",
+    );
+    let mask = "<< /SMask << /S /Alpha /G 6 0 R >> >>";
+    let (glyph, form) = (stream("", "1 0 d0"), stream(FORM, "n"));
+    let font = type3(8);
+    let cost = |content: &str, annotations: usize| {
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /OCProperties << /D << /OFF 10 0 R >> >> >>";
+        let annotation = "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] >> ".repeat(annotations);
+        let page = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R /Annots [{annotation}] \
+             /Resources << /Pattern << /P 5 0 R >> /ExtGState << /G {mask} >> /Font << /T 7 0 R >> \
+             >> >>"
+        );
+        let content = stream("", content);
+        let objects = [
+            (1, catalog),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (3, page.as_str()),
+            (4, content.as_str()),
+            (5, pattern.as_str()),
+            (6, form.as_str()),
+            (7, font.as_str()),
+            (8, glyph.as_str()),
+            (10, list.as_str()),
+        ];
+        let doc = Document::open(pdf(&objects, false), &OpenOptions::default()).unwrap();
+        doc.check_pages().unwrap().page_cost
+    };
+    for (case, content) in [
+        ("pattern", "/P scn "),
+        ("soft mask", "/G gs "),
+        ("glyph", "/T 1 Tf (a) Tj "),
+    ] {
+        let each = (cost(&content.repeat(20), 0) - cost(&content.repeat(10), 0)) / 10;
+        assert!((900..1200).contains(&each), "{case}: {each}");
+    }
+    let each = (cost("", 20) - cost("", 10)) / 10;
+    assert!((900..1200).contains(&each), "annotation: {each}");
+}
+
+/// A font too long to be kept is read again at each `Tf`, which can take seconds for a few of them.
+#[test]
+fn a_long_font_counts_each_time_it_is_set() {
+    let long = "x".repeat(200_000);
+    let fonts = |filler: &str| {
+        let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /X ({filler}) >>");
+        cost(&"/A 1 Tf ".repeat(50), "/Font << /A 5 0 R >>", &[font])
+    };
+    let (short, long) = (fonts("x"), fonts(&long));
+    assert!(long > 45 * 200_000 / 64, "{long}");
+    assert!(short < 1_000, "{short}");
 }

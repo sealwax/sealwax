@@ -12,8 +12,10 @@ use hayro_syntax::Filter;
 use hayro_syntax::object::{Dict, MaybeRef, Object, ObjectIdentifier, Stream};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
 
-use super::cross_reference::{Containers, Entries, MAX_ENTRIES, Objects};
-use super::repair;
+use super::cross_reference::{Containers, Entries, MAX_ENTRIES, Objects, last_section};
+use super::opening::Encryption;
+use super::repair::{self, Found};
+use super::sound::reference;
 use super::work::{Work, as_u64, read_in_vain};
 use super::{Limits, exceeded};
 use crate::error::Result;
@@ -28,10 +30,11 @@ const FEWEST_USES: u64 = 1 << 11;
 /// Check that the streams hayro decodes whole to open the document in `data` decode, together
 /// and at every stage of their filters, to at most [`Limits::max_stream_bytes`].
 ///
-/// The object streams of an encrypted document are not checked: they would have to be decrypted.
-pub(crate) fn check_structure_streams(data: &[u8], limits: &Limits) -> Result<()> {
+/// Those of an encrypted document are read as they are written: [`Facts`] are what decrypting them
+/// takes. None without a bound.
+pub(super) fn check_structure_streams(data: &[u8], limits: &Limits) -> Result<Option<Facts>> {
     if limits.max_stream_bytes == u64::MAX {
-        return Ok(());
+        return Ok(None);
     }
     let mut structure = Structure {
         data,
@@ -43,10 +46,26 @@ pub(crate) fn check_structure_streams(data: &[u8], limits: &Limits) -> Result<()
         sizes: HashMap::new(),
     };
     let entries = structure.cross_reference()?;
-    if structure.is_sound(&entries)? {
-        return Ok(());
-    }
-    structure.repaired(&entries)
+    let found = if structure.is_sound(&entries)? {
+        None
+    } else {
+        Some(structure.repaired(&entries)?)
+    };
+    structure.facts(&entries, found).map(Some)
+}
+
+/// What is known of a document before it is opened.
+pub(super) struct Facts {
+    /// The catalogs hayro may start from.
+    pub(super) catalogs: Vec<ObjectIdentifier>,
+    /// Where its last cross-reference section starts, as it says.
+    pub(super) section: Option<usize>,
+    pub(super) encryptions: Vec<Encryption>,
+    /// For an encrypted document, where its objects are, those of its object streams, and what says
+    /// how long these are.
+    pub(super) objects: Objects,
+    pub(super) containers: Vec<(u32, Vec<usize>)>,
+    pub(super) lengths: Vec<ObjectIdentifier>,
 }
 
 pub(super) struct Structure<'d> {
@@ -85,7 +104,7 @@ impl<'d> Structure<'d> {
     }
 
     /// Check what hayro decodes once it has read the whole file to repair it.
-    fn repaired(&mut self, entries: &Entries<'d>) -> Result<()> {
+    fn repaired(&mut self, entries: &Entries<'d>) -> Result<Found> {
         let (mut objects, mut containers) = (entries.objects(), entries.containers());
         let found = repair::scan(self.data, &mut self.work)?;
         let starts = found.objects.iter();
@@ -98,7 +117,77 @@ impl<'d> Structure<'d> {
             }
         }
         self.containers(&objects, &containers)?;
-        self.trailers(&found)
+        self.trailers(&found)?;
+        Ok(found)
+    }
+
+    /// What `entries`, and `found` in a file to repair, tell.
+    fn facts(&mut self, entries: &Entries<'d>, found: Option<Found>) -> Result<Facts> {
+        let mut facts = Facts {
+            catalogs: Vec::new(),
+            section: last_section(self.data),
+            encryptions: Vec::new(),
+            objects: Objects::default(),
+            containers: Vec::new(),
+            lengths: Vec::new(),
+        };
+        if let Some(trailer) = &entries.trailer {
+            facts.catalogs.extend(reference(trailer, b"Root"));
+            facts.encryptions.extend(Encryption::of(trailer));
+        }
+        let found = found.unwrap_or_default();
+        facts.catalogs.extend(found.catalogs.keys());
+        let last = found.last_catalog.map(|it| ObjectIdentifier::new(it, 0));
+        facts.catalogs.extend(last);
+        for encryption in found.encryptions {
+            if !facts.encryptions.contains(&encryption) {
+                facts.encryptions.push(encryption);
+            }
+        }
+        if facts.encryptions.is_empty() {
+            return Ok(facts);
+        }
+        let objects = found.objects.iter();
+        let objects = objects.map(|(id, place)| (id.obj_number, place.start));
+        facts.objects = entries.objects();
+        facts.objects.add(objects);
+        let mut wrong = HashSet::new();
+        for (number, start) in facts.objects.all() {
+            if !self.is_object(*number, *start)? {
+                wrong.insert((*number, *start));
+            }
+        }
+        facts.objects.remove(&wrong);
+        let mut numbers: Vec<u32> = entries.containers().into_keys().collect();
+        numbers.extend(found.typed.iter().filter_map(|(_, number)| *number));
+        numbers.sort_unstable();
+        numbers.dedup();
+        for number in numbers {
+            let starts = facts.objects.starts_of(number).iter();
+            let starts: Vec<usize> = starts.map(|(_, at)| *at).collect();
+            for start in &starts {
+                let dict = dictionary_of(self.data, *start);
+                let stream = dict.map(|dict| self.stream_at(dict)).transpose()?.flatten();
+                let length = stream.and_then(|stream| reference(stream.dict(), b"Length"));
+                facts.lengths.extend(length);
+            }
+            facts.containers.push((number, starts));
+        }
+        Ok(facts)
+    }
+
+    /// Whether object `number` is written at `start`, and can be read: hayro repairs the file
+    /// otherwise.
+    fn is_object(&mut self, number: u32, start: usize) -> Result<bool> {
+        let mut reader = Reader::new(self.data);
+        reader.jump(start);
+        let is_there = reader.clone().skip::<ObjectIdentifier>(false).is_some();
+        let id = reader.read_without_context::<ObjectIdentifier>();
+        reader.skip_white_spaces_and_comments();
+        let is_right = is_there && id.is_some_and(|id| id.obj_number == number);
+        let is_read = is_right && reader.skip::<Object<'_>>(false).is_some();
+        self.work.read(reader.offset().saturating_sub(start))?;
+        Ok(is_read)
     }
 
     /// Check the streams of the cross-reference `startxref` leads to, and read it.

@@ -1,12 +1,9 @@
 //! A document checked against its limits: the deadline, and what interpreting its pages would
 //! cost, without interpreting them.
 
-use std::collections::HashSet;
-
 use crate::document::Document;
 use crate::error::{Error, Result};
-use crate::limits::{Limits, Peaks, Walker};
-use crate::object::ObjId;
+use crate::limits::{Drawn, Limits, Peaks, Walker};
 
 impl Document {
     pub fn check_time(&self) -> Result<()> {
@@ -81,7 +78,7 @@ impl Document {
         let page = pages
             .get(page_index)
             .ok_or(Error::InvalidArgument { what: "page index" })?;
-        Walker::new(self.limits).content_of(content, page.resources())?;
+        Walker::new(self.limits).content_on(page, content)?;
         Ok(())
     }
 
@@ -111,33 +108,18 @@ impl Document {
         }
     }
 
-    /// The forms, images and tiling patterns the pages draw, their annotations' included.
+    /// What the pages draw and name, their annotations included, as the document was opened.
     ///
     /// # Errors
-    /// As [`Document::measure_pages`]; as [`Document::reopened_keeping_numbers`] for a modified
-    /// document, read again.
-    pub(crate) fn drawn_streams(&self) -> Result<HashSet<ObjId>> {
-        let reread;
-        let reader = if self.is_modified() {
-            reread = self.reopened_keeping_numbers()?;
-            &reread
-        } else {
-            self
-        };
-        let mut walker = Walker::recording(self.measuring());
-        for page in reader.pdf.pages().iter() {
+    /// As [`Document::measure_pages`]; [`Error::Unsupported`] when a content cannot be decoded, and
+    /// its resources name what no other draws.
+    pub(crate) fn drawn(&self) -> Result<Drawn> {
+        let mut walker = Walker::recording(self.measuring(), self.data().len());
+        for page in self.pdf.pages().iter() {
             walker.page(page)?;
             self.limits.check_time()?;
         }
-        let drawn = walker.into_drawn().into_iter();
-        Ok(drawn
-            .filter_map(|id| {
-                Some(ObjId {
-                    number: id.obj_number,
-                    generation: u16::try_from(id.gen_number).ok()?,
-                })
-            })
-            .collect())
+        walker.into_drawn()
     }
 
     /// Exclude time spent in a caller-supplied external service from the document deadline.

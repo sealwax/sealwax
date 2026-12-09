@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier, Stream};
 use hayro_syntax::page::Resources;
 
-use crate::document::Document;
+use crate::document::{Document, Strays, page_boxes, page_geometry};
 pub use crate::form_census::Form;
+use crate::geometry::PageGeometry;
 use crate::text::decode_text_string;
 
 /// How deep Form XObjects are followed, and how far a field or page tree is walked up or down.
@@ -150,6 +151,7 @@ impl Document {
         let mut form_pages: BTreeMap<ObjectIdentifier, BTreeSet<usize>> = BTreeMap::new();
         let mut visited_forms = BTreeSet::new();
         let mut inherited = std::collections::HashMap::new();
+        let strays = Strays::of(pdf);
         for (index, page) in pdf.pages().iter().enumerate() {
             let raw = page.raw();
             if let Some(annots) = raw.get::<Array<'_>>(b"Annots") {
@@ -176,29 +178,26 @@ impl Document {
                 }
             }
 
-            let geometry =
-                &crate::document::page_geometry(index + 1, page, pdf.xref(), &mut inherited);
-            *census
-                .page_facts
-                .rotations
-                .entry(geometry.rotation.degrees().to_string())
-                .or_default() += 1;
-            *census
-                .page_facts
-                .sizes
-                .entry(size_class(geometry.media_box.width(), geometry.media_box.height()).into())
-                .or_default() += 1;
-            census.page_facts.user_unit_not_1 +=
-                usize::from((geometry.user_unit - 1.0).abs() > f64::EPSILON);
-            census.page_facts.missing_media_box += usize::from(
-                crate::document::page_boxes(raw, pdf.xref(), &mut inherited)
-                    .0
-                    .is_none(),
-            );
+            let inherited = &mut inherited;
+            let xref = pdf.xref();
+            let geometry = page_geometry(index + 1, page, xref, &strays, inherited);
+            census.page_facts.add(&geometry);
+            let (media_box, _) = page_boxes(raw, xref, &strays, inherited);
+            census.page_facts.missing_media_box += usize::from(media_box.is_none());
         }
         census.fonts = fonts.into_values().collect();
         census.shared_form_xobjects = form_pages.values().filter(|p| p.len() > 1).count();
         census
+    }
+}
+
+impl PageFacts {
+    fn add(&mut self, geometry: &PageGeometry) {
+        let rotation = geometry.rotation.degrees().to_string();
+        *self.rotations.entry(rotation).or_default() += 1;
+        let size = size_class(geometry.media_box.width(), geometry.media_box.height());
+        *self.sizes.entry(size.into()).or_default() += 1;
+        self.user_unit_not_1 += usize::from((geometry.user_unit - 1.0).abs() > f64::EPSILON);
     }
 }
 

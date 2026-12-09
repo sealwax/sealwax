@@ -5,8 +5,8 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::copy_rules::{CopyRules, kept_of_page};
-use crate::document::{Document, OpenOptions};
+use crate::copy_rules::{CopyRules, Roles, kept_of_page};
+use crate::document::{Document, OpenOptions, SharedResources};
 use crate::error::{Error, Result};
 use crate::geometry::PageGeometry;
 use crate::object::{Dict, Name, ObjId, Object};
@@ -231,9 +231,12 @@ impl Document {
         let geometry = other.geometry();
         let inherited = other.inherited_resources()?;
         let kept: HashSet<usize> = wanted.iter().map(|(page, _)| *page).collect();
+        let of_wanted = wanted.iter().filter_map(|(page, _)| inherited.get(*page));
+        let mut shared = SharedResources::new(of_wanted.flatten());
         let mut copies: HashMap<ObjId, ObjId> = HashMap::new();
         let mut pending: Vec<ObjId> = Vec::new();
-        let mut names: HashSet<ObjId> = HashSet::new();
+        let mut roles = Roles::default();
+        let mut done: HashSet<ObjId> = HashSet::new();
         let mut left_out = None;
         let mut null = |doc: &mut Document| -> Result<ObjId> {
             if let Some(null) = left_out {
@@ -297,6 +300,11 @@ impl Document {
             let rect = |r: crate::geometry::Rect| -> Object {
                 vec![r.x1.into(), r.y1.into(), r.x2.into(), r.y2.into()].into()
             };
+            let holders = if rules.redacted {
+                roles.holders(other, *id, &page)?
+            } else {
+                Vec::new()
+            };
             for key in PAGE_LEFT_BEHIND {
                 page.remove(key);
             }
@@ -329,14 +337,26 @@ impl Document {
             page.insert("MediaBox", rect(page_geometry.media_box));
             page.insert("CropBox", rect(page_geometry.crop_box));
             page.insert("Rotate", i64::from(rotation.degrees()));
+            let mut own_resources = None;
             if let Some(Some(resources)) = inherited.get(*index)
                 && !page.contains_key(b"Resources")
             {
-                page.insert("Resources", resources.clone());
+                own_resources = shared.object(resources, |resources| {
+                    let mut resources = resources.clone();
+                    rules.take_private_of_resources(other, &mut resources, &holders, &mut roles)?;
+                    let copied = copy(self, resources, &mut copies, &mut pending, 0)?;
+                    self.add_object(copied)
+                })?;
+                if own_resources.is_none() {
+                    page.insert("Resources", (**resources).clone());
+                }
             }
             let mut page = Object::Dict(page);
-            rules.take_private(other, &mut page, false, &mut names)?;
-            let copied = copy(self, page, &mut copies, &mut pending, 0)?;
+            rules.take_private(other, &mut page, &holders, &mut roles)?;
+            let mut copied = copy(self, page, &mut copies, &mut pending, 0)?;
+            if let (Some(resources), Object::Dict(page)) = (own_resources, &mut copied) {
+                page.insert("Resources", resources);
+            }
             self.set_object(copies[id], copied);
             pages.push((
                 copies[id],
@@ -379,9 +399,12 @@ impl Document {
                 Some(object) if !rules.leaves_behind(other, id, &object)? => object,
                 _ => Object::Null,
             };
-            rules.take_private(other, &mut object, names.contains(&id), &mut names)?;
+            rules.take_private(other, &mut object, &[id], &mut roles)?;
             let copied = copy(self, object, &mut copies, &mut pending, 0)?;
             self.set_object(copies[&id], copied);
+            done.insert(id);
+            let changed = roles.take_changed().into_iter();
+            pending.extend(changed.filter(|id| done.contains(id)));
         }
         let mut widgets = Vec::new();
         if keep_form {

@@ -365,6 +365,55 @@ fn jpeg2000(side: u32, components: u16) -> Vec<u8> {
     out
 }
 
+/// The file of a JPEG 2000 image whose last of `components` is its opacity.
+fn jpeg2000_with_alpha(side: u32, components: u16) -> Vec<u8> {
+    let part = |kind: &[u8; 4], data: &[u8]| -> Vec<u8> {
+        let length = u32::try_from(data.len() + 8).unwrap().to_be_bytes();
+        [&length[..], kind, data].concat()
+    };
+    let mut channels = components.to_be_bytes().to_vec();
+    for channel in 0..components {
+        let is_last = channel + 1 == components;
+        for value in [
+            channel,
+            u16::from(is_last),
+            if is_last { 0 } else { channel + 1 },
+        ] {
+            channels.extend(value.to_be_bytes());
+        }
+    }
+    [
+        part(b"jP  ", &[0x0d, 0x0a, 0x87, 0x0a]),
+        part(b"ftyp", b"jp2 \0\0\0\0jp2 "),
+        // Said to be sRGB, whatever its components.
+        part(
+            b"jp2h",
+            &[
+                part(b"colr", &[1, 0, 0, 0, 0, 0, 16]),
+                part(b"cdef", &channels),
+            ]
+            .concat(),
+        ),
+        part(b"jp2c", &jpeg2000(side, components)),
+    ]
+    .concat()
+}
+
+/// hayro panics on an opacity after 255 colours, which ends the program where none is caught.
+#[test]
+fn an_image_of_256_channels_is_refused_before_it_is_decoded() {
+    let content = "q 100 0 0 100 0 0 cm /X Do Q";
+    let refused = |components| {
+        let dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 \
+                    /ColorSpace /DeviceGray /Filter /JPXDecode";
+        let image = stream(dict, &jpeg2000_with_alpha(8, components));
+        refused(content, "/XObject << /X 5 0 R >>", &image, u64::MAX)
+    };
+    assert_eq!(refused(2), None);
+    assert_eq!(refused(255), None);
+    assert_eq!(refused(256), Some("image components"));
+}
+
 /// A blank JBIG2 image of `side` x `side` pixels.
 fn jbig2(side: u32) -> Vec<u8> {
     let mut out = vec![0, 0, 0, 0, 0x30, 0, 1, 0, 0, 0, 19];
@@ -1011,4 +1060,45 @@ fn annotations_made_show_as_drawn_and_stay_when_flattened() {
     let mut flat = reopened;
     flatten(&mut flat).unwrap();
     check(&flat, "flattened");
+}
+
+/// The renderer cuts the whole of a dashed line into dashes, on the page or off it, and holds all
+/// of them at once: about 300 bytes each.
+#[test]
+fn the_dashes_of_a_line_count_off_the_page_too() {
+    // 200,000 points long, a dash every 2: 100,000 dashes.
+    let line = "[1 1] 0 d 0 0 m 200000 0 l S";
+    assert_eq!(
+        refused(line, "", b"<< >>", 20_000_000),
+        Some("max_render_bytes")
+    );
+    assert_eq!(refused(line, "", b"<< >>", 40_000_000), None);
+    // A period too short on the page: the line is drawn whole.
+    let whole = "[0.01 0.01] 0 d 0 0 m 200000 0 l S";
+    assert_eq!(refused(whole, "", b"<< >>", 20_000_000), None);
+    // The outlines of stroked glyphs are cut as well.
+    let font = "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+    let text = "BT 1 Tr [1 1] 0 d /F 20000 Tf 0 0 Td (O) Tj ET";
+    assert_eq!(
+        refused(text, font, b"<< >>", 5_000_000),
+        Some("max_render_bytes")
+    );
+    assert_eq!(refused(text, font, b"<< >>", 100_000_000), None);
+}
+
+/// The renderer never ends cutting a line into dashes of a negative length.
+#[test]
+fn a_line_dashed_by_a_negative_length_is_refused() {
+    let data = document(
+        b"[-3 2] 0 d 0 0 m 100 100 l S",
+        "/MediaBox [0 0 100 100]",
+        "",
+        &[],
+    );
+    assert!(matches!(
+        render_png(&open(data), 0, 1.0),
+        Err(Error::Pdf(PdfError::Unsupported {
+            what: "negative dash length"
+        }))
+    ));
 }

@@ -2,14 +2,16 @@
 //!
 //! The renderer keeps all it draws until the page is done: the pixels of every image, at the size
 //! it shows, and of every pattern, over the area it paints, each time one is drawn, the soft
-//! masks, and the outlines. A page is therefore interpreted a first time with a [`Meter`], which
-//! adds these up as the renderer would and draws nothing; the only images it decodes are
-//! stencils, whose paint cannot be read otherwise. The bytes are measured on hayro 0.10, rounded
-//! up.
+//! masks, and the outlines; it holds a moment the dashes of a dashed line. A page is therefore
+//! interpreted a first time with a [`Meter`], which adds these up as the renderer would and draws
+//! nothing; the only images it decodes are stencils, whose paint cannot be read otherwise. The
+//! bytes are measured on hayro 0.10, rounded up.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
+use std::time::Duration;
 
 use hayro::hayro_interpret::encode::{EncodedShadingType, texture_dimensions};
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
@@ -24,8 +26,10 @@ use hayro::hayro_interpret::{
     StrokeProps, interpret_page,
 };
 use hayro::kurbo::{Affine, BezPath, PathEl, Point, Rect};
-use sealwax_core::{Error, Limits, Result};
-use sealwax_text::{CodedImage, decoded_pixel};
+use sealwax_core::{Error, Instant, Limits, Result};
+use sealwax_text::{Clock, CodedImage, decoded_pixel, decoding_time, stop_interpreting};
+
+mod dashes;
 
 /// A pixel of an image or a pattern.
 const PIXEL: f64 = 4.0;
@@ -37,6 +41,8 @@ const DRAWN: f64 = 64.0;
 const OUTLINE: f64 = 24.0;
 /// The copies of a pattern's cell read; more are counted as these.
 const COPIES_READ: f64 = 4.0;
+/// The nanoseconds one thing takes to be drawn.
+const DRAWING: f64 = 500.0;
 /// How far from a gradient the renderer may draw it without sampling it, as it asks.
 const GRADIENT_TOLERANCE: f32 = 0.01;
 
@@ -61,11 +67,32 @@ pub(crate) fn check<'a>(
         page.xref(),
         InterpreterSettings::default(),
     );
-    interpret_page(page, &mut context, &mut meter);
-    match meter.passed() {
-        Some(what) => Err(Error::LimitExceeded { what }),
-        None => Ok(()),
+    let start = Instant::now();
+    // The meter leaves the interpreter when a bound is passed or the time is up.
+    let read = catch_unwind(AssertUnwindSafe(|| {
+        interpret_page(page, &mut context, &mut meter);
+    }));
+    limits.check_time()?;
+    match (meter.passed(), read) {
+        (Some(Refusal::Limit(what)), _) => Err(Error::LimitExceeded { what }),
+        (Some(Refusal::Unsupported(what)), _) => Err(Error::Unsupported { what }),
+        (None, Err(panic)) => resume_unwind(panic),
+        // The renderer interprets the page as long again, decodes its images, and cannot be
+        // stopped.
+        (None, Ok(())) => {
+            let decoding = Duration::try_from_secs_f64(meter.decoding / 1e9);
+            limits.check_time_for(start.elapsed() + decoding.unwrap_or(Duration::MAX / 2))
+        }
     }
+}
+
+/// Why a page is not drawn.
+#[derive(Clone, Copy)]
+enum Refusal {
+    /// The bound passed.
+    Limit(&'static str),
+    /// What the renderer cannot draw.
+    Unsupported(&'static str),
 }
 
 /// Adds up what the renderer holds to draw one image: a page, the cell of a pattern or a mask.
@@ -78,13 +105,18 @@ struct Meter {
     peak: f64,
     /// What is drawn, the copies of a pattern's cell each counted.
     drawn: f64,
+    /// The least time decoding the images takes, in nanoseconds.
+    decoding: f64,
     /// The soft masks drawn: the renderer keeps each once.
     masks: HashSet<u128>,
     /// What the data of the images say of them, read once for all the images drawn apart.
     coded: Rc<RefCell<HashMap<ObjectIdentifier, Option<CodedImage>>>>,
-    /// The bound an image passes by itself.
-    refused: Option<&'static str>,
+    /// The bound an image passes by itself, or what cannot be drawn.
+    refused: Option<Refusal>,
     limits: Limits,
+    clock: Rc<Clock>,
+    /// Whether the image is the page: what passes a bound apart is told to the page first.
+    is_page: bool,
 }
 
 impl Meter {
@@ -94,10 +126,13 @@ impl Meter {
             kept: 0.0,
             peak: 0.0,
             drawn: 0.0,
+            decoding: 0.0,
             masks: HashSet::new(),
             coded: Rc::default(),
             refused: None,
             limits: *limits,
+            clock: Rc::new(Clock::new(limits)),
+            is_page: true,
         }
     }
 
@@ -105,22 +140,39 @@ impl Meter {
     fn apart(&self, width: f64, height: f64) -> Self {
         Self {
             coded: Rc::clone(&self.coded),
+            clock: Rc::clone(&self.clock),
+            is_page: false,
             ..Self::new(width, height, &self.limits)
         }
     }
 
     /// The bound passed, if one is: nothing more is counted then.
     #[allow(clippy::cast_precision_loss)]
-    fn passed(&self) -> Option<&'static str> {
+    fn passed(&self) -> Option<Refusal> {
         if self.refused.is_some() {
             self.refused
         } else if self.peak > self.limits.max_render_bytes as f64 {
-            Some("max_render_bytes")
-        } else if self.drawn > self.limits.max_page_cost as f64 {
-            Some("max_page_cost")
+            Some(Refusal::Limit("max_render_bytes"))
+        } else if self.drawn > self.limits.max_page_cost as f64 || self.reads_too_much() {
+            Some(Refusal::Limit("max_page_cost"))
         } else {
             None
         }
+    }
+
+    /// Whether the images drawn apart, each in another, were read too many times already.
+    fn reads_too_much(&self) -> bool {
+        self.clock.looks() > self.limits.max_page_cost
+    }
+
+    /// Whether nothing more is to be read. Leaves the interpreter then, if it can be left.
+    fn is_done(&self) -> bool {
+        self.clock.look();
+        let done = self.passed().is_some();
+        if done && (self.is_page || self.reads_too_much()) {
+            stop_interpreting();
+        }
+        done
     }
 
     fn keep(&mut self, bytes: f64) {
@@ -148,6 +200,7 @@ impl Meter {
         mask.interpret(&mut drawn);
         self.refused = self.refused.or(drawn.refused);
         self.drawn += drawn.drawn;
+        self.decoding += drawn.decoding;
         self.hold(self.target.area() * PIXEL + drawn.peak);
         self.keep(self.target.area());
     }
@@ -204,6 +257,7 @@ impl Meter {
         self.refused = self.refused.or(drawn.refused);
         // A copy takes its clip even when it draws nothing.
         self.drawn += copies + drawn.drawn * times;
+        self.decoding += drawn.decoding * times;
         self.hold(image + drawn.peak + drawn.kept * (times - 1.0));
         self.keep(image);
     }
@@ -218,10 +272,10 @@ impl Meter {
         let coded = match CodedImage::read(image, &self.limits) {
             Ok(coded) => coded,
             Err(error) => {
-                self.refused = Some(match error {
+                self.refused = Some(Refusal::Limit(match error {
                     Error::LimitExceeded { what } => what,
                     _ => "max_image_pixels",
-                });
+                }));
                 return None;
             }
         };
@@ -248,9 +302,19 @@ impl Meter {
             width * height
         };
         self.hold(width * height * decoded_pixel(image, coded) + kept * PIXEL);
+        self.decode(image, coded, width * height);
         if apart {
             self.keep(kept * PIXEL);
         }
+    }
+
+    /// The renderer decodes an image each time it is drawn, here to `pixels`.
+    fn decode(&mut self, image: &Stream<'_>, coded: Option<CodedImage>, pixels: f64) {
+        #[allow(clippy::cast_precision_loss)]
+        let bytes = image.raw_data().len() as f64;
+        let time = number(decoding_time(image, coded, pixels, bytes));
+        self.decoding += time;
+        self.drawn += time / DRAWING;
     }
 
     /// A stencil painted with a pattern: the renderer makes a mask of the whole image of it. Its
@@ -274,7 +338,7 @@ impl Meter {
 
 impl<'a> Device<'a> for Meter {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
-        if self.passed().is_some() {
+        if self.is_done() {
             return;
         }
         self.mask(props.soft_mask.as_ref());
@@ -282,13 +346,16 @@ impl<'a> Device<'a> for Meter {
         let area = props.transform.transform_rect_bbox(path.control_box());
         for line in lines(draw_mode) {
             self.outline(length);
+            if let Some(line) = line {
+                self.dashed(path, props.transform, line);
+            }
             let reach = line.map_or(0.0, |line| line_width(props.transform, line.line_width));
             self.paint(&props.paint, area.inflate(reach, reach));
         }
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
-        if self.passed().is_none() {
+        if !self.is_done() {
             let length = length(&clip_path.path, Affine::IDENTITY, self.target);
             self.outline(length);
         }
@@ -302,7 +369,7 @@ impl<'a> Device<'a> for Meter {
         _isolated: bool,
         _knockout: bool,
     ) {
-        if self.passed().is_none() {
+        if !self.is_done() {
             self.outline(0.0);
             self.mask(mask.as_ref());
         }
@@ -314,15 +381,19 @@ impl<'a> Device<'a> for Meter {
         props: DrawProps<'a>,
         draw_mode: &DrawMode,
     ) {
-        if self.passed().is_some() {
+        if self.is_done() {
             return;
         }
         self.mask(props.soft_mask.as_ref());
-        for _ in lines(draw_mode) {
+        for line in lines(draw_mode) {
             let mut area: Option<Rect> = None;
             for glyph in glyph_run.glyphs() {
                 match &**glyph {
-                    Glyph::Outline(_) => {
+                    Glyph::Outline(outline) => {
+                        if let Some(line) = line {
+                            let outline = glyph.transform() * outline.outline();
+                            self.dashed(&outline, props.transform, line);
+                        }
                         // A glyph within its em square, in thousandths, and what reaches below.
                         let em = (props.transform * glyph.transform())
                             .transform_rect_bbox(Rect::new(0.0, -250.0, 1000.0, 1000.0));
@@ -350,7 +421,7 @@ impl<'a> Device<'a> for Meter {
             f64::from(size.1),
         ));
         // The renderer decodes no image off the page.
-        if self.passed().is_some() || !area.overlaps(self.target) {
+        if self.is_done() || !area.overlaps(self.target) {
             return;
         }
         self.outline(0.0);

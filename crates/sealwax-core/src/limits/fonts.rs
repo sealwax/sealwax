@@ -56,6 +56,8 @@ impl<'a> Walker<'a> {
                 }
                 0
             }
+            // Those shown are walked when they are.
+            Some(b"Type3") if self.drawn.is_some() => 0,
             Some(b"Type3") => {
                 let own = font.get::<Dict<'a>>(b"Resources").map(Resources::new);
                 let mut most = 0;
@@ -64,7 +66,7 @@ impl<'a> Walker<'a> {
                         self.tick()?;
                         if let Some(procedure) = procedures.get::<Stream<'a>>(key.as_ref()) {
                             let resources = own.as_ref().unwrap_or(resources);
-                            most = most.max(self.form(&procedure, resources, &Text::default())?);
+                            most = most.max(self.started(&procedure, resources)?);
                         }
                     }
                 }

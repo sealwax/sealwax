@@ -26,6 +26,9 @@ hayro-font = { version = "0.6", default-features = false }
 # follow hayro-syntax's, their features come from it).
 hayro-jpeg2000 = { version = "0.6", default-features = false }
 hayro-jbig2 = { version = "0.5", default-features = false }
+# The decoder hayro-jbig2 decodes regions coded with MMR with, read directly to count what decoding
+# them takes (Apache-2.0 OR MIT, the same project; its features come from hayro-jbig2).
+hayro-ccitt = { version = "0.6", default-features = false }
 # Unicode case folding for page search (MIT OR Apache-2.0).
 unicase = "2.10"
 png = "0.18"

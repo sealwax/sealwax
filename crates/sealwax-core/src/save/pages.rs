@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::error::Result;
+use crate::document::SharedResources;
+use crate::error::{Error, Result};
 use crate::object::{Dict, Name, ObjId, Object};
 use crate::save::Source;
 
@@ -47,6 +48,9 @@ pub(super) fn page_patches(source: &Source<'_>) -> Result<HashMap<ObjId, Object>
         None
     };
 
+    let mut last_new = tree_id;
+    let mut shared = SharedResources::new(inherited.iter().flatten());
+
     let rect = |r: crate::geometry::Rect| -> Object {
         vec![r.x1.into(), r.y1.into(), r.x2.into(), r.y2.into()].into()
     };
@@ -56,6 +60,27 @@ pub(super) fn page_patches(source: &Source<'_>) -> Result<HashMap<ObjId, Object>
         };
         let Some(Object::Dict(mut page)) = source.load(*id)? else {
             continue;
+        };
+        doc.check_time()?;
+        let resources = match resources {
+            Some(resources) if !page.contains_key(b"Resources") => {
+                let own = shared.object(&resources, |resources| {
+                    let id = ObjId::new(match last_new {
+                        Some(last) => doc.free_number_from(last.number.saturating_add(1))?,
+                        None => doc.next_free_number()?,
+                    });
+                    if tree_id == Some(id) || patches.contains_key(&id) {
+                        return Err(Error::LimitExceeded {
+                            what: "object numbers",
+                        });
+                    }
+                    last_new = Some(id);
+                    patches.insert(id, resources.clone());
+                    Ok(id)
+                })?;
+                Some(own.map_or_else(|| (*resources).clone(), Object::Ref))
+            }
+            _ => None,
         };
         let mut changed = false;
         // A page the caller changed keeps what the caller set; what it inherited and does not

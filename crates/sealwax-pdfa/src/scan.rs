@@ -128,6 +128,7 @@ pub(crate) struct Scan {
 pub(crate) fn scan(doc: &Document) -> Scan {
     let pdf = doc.hayro();
     let mut scanner = Scanner {
+        doc,
         pdf,
         out: Scan::default(),
         handed_down: HashMap::new(),
@@ -201,6 +202,7 @@ enum Handed<'a> {
 }
 
 struct Scanner<'a> {
+    doc: &'a Document,
     pdf: &'a Pdf,
     out: Scan,
     /// What each node of the page tree hands down, read once: a node with many kids is a large
@@ -241,7 +243,7 @@ impl<'a> Scanner<'a> {
         // The ancestors not known yet, nearest first.
         let mut unknown = Vec::new();
         let mut handed = Handed::Nothing;
-        let mut parent = raw.get_raw::<Dict<'a>>(b"Parent");
+        let mut parent = self.doc.node_above(raw);
         for _ in 0..MAX_TREE_DEPTH {
             // An unknown node only is read: a node with many kids is a large dictionary.
             let node = match parent {
@@ -251,11 +253,13 @@ impl<'a> Scanner<'a> {
                         handed = known.clone();
                         break;
                     }
-                    match self.pdf.xref().get::<Dict<'a>>(id) {
-                        Some(node) => node,
-                        None => break,
-                    }
+                    let Some(node) = self.pdf.xref().get::<Dict<'a>>(id) else {
+                        break;
+                    };
+                    unknown.push(id);
+                    node
                 }
+                // Written in another, whose number it has.
                 Some(MaybeRef::NotRef(node)) => node,
                 None => break,
             };
@@ -263,23 +267,18 @@ impl<'a> Scanner<'a> {
                 Some(MaybeRef::Ref(reference)) => {
                     let resources = self.pdf.xref().get::<Dict<'a>>(reference.into());
                     handed = Handed::Shared(resources, obj_id(reference));
-                    unknown.push(node);
                     break;
                 }
                 Some(MaybeRef::NotRef(resources)) => {
                     handed = Handed::Direct(resources);
-                    unknown.push(node);
                     break;
                 }
                 None => {}
             }
-            parent = node.get_raw::<Dict<'a>>(b"Parent");
-            unknown.push(node);
+            parent = self.doc.node_above(&node);
         }
-        for node in unknown {
-            if let Some(id) = node.obj_id() {
-                self.handed_down.insert(id, handed.clone());
-            }
+        for id in unknown {
+            self.handed_down.insert(id, handed.clone());
         }
         match handed {
             Handed::Nothing => (None, own),

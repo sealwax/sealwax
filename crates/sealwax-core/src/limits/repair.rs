@@ -6,8 +6,18 @@ use std::ops::Range;
 use hayro_syntax::object::{Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
 
+use super::exceeded;
+use super::opening::Encryption;
 use super::work::{Work, read_in_vain};
 use crate::error::Result;
+
+/// How many ways a document may be said to be encrypted: its revisions keep one.
+const MAX_ENCRYPTIONS: usize = 16;
+
+/// How many bytes of a comment are passed in the time one of an object is read. Looking for the
+/// number of an object reads little else more than once: a comment ends with its line, and each
+/// percentage of a long one starts another.
+const COMMENTS: usize = 8;
 
 /// What reading the whole file finds.
 #[derive(Default)]
@@ -19,6 +29,10 @@ pub(super) struct Found {
     pub(super) typed: Vec<(usize, Option<u32>)>,
     /// The catalogs, with how many trailers name each.
     pub(super) catalogs: HashMap<ObjectIdentifier, u64>,
+    /// The last dictionary that says it is a catalog, when no trailer leads to one.
+    pub(super) last_catalog: Option<u32>,
+    /// How the trailers say the document is encrypted.
+    pub(super) encryptions: Vec<Encryption>,
 }
 
 struct Scan<'d, 'w> {
@@ -54,7 +68,7 @@ impl Scan<'_, '_> {
     fn object(&mut self) -> Result<bool> {
         let start = self.reader.offset();
         let identifier = identifier(&mut self.reader);
-        self.work.read(self.reader.offset() - start)?;
+        self.work.read((self.reader.offset() - start) / COMMENTS)?;
         let Some(id) = identifier else {
             self.reader.jump(start);
             return Ok(false);
@@ -85,6 +99,10 @@ impl Scan<'_, '_> {
         self.work.read(self.reader.offset() - start)?;
         if let Some(MaybeRef::Ref(catalog)) = dict.get_raw::<Object<'_>>(b"Root") {
             *self.found.catalogs.entry(catalog.into()).or_default() += 1;
+            self.encryption(&dict)?;
+        }
+        if dict.get::<Name<'_>>(b"Type").as_deref() == Some(b"Catalog") {
+            self.found.last_catalog = self.last;
         }
         if dict.get::<Name<'_>>(b"Type").as_deref() == Some(b"ObjStm") {
             let mut after = self.reader.clone();
@@ -94,6 +112,18 @@ impl Scan<'_, '_> {
             }
         }
         Ok(true)
+    }
+
+    fn encryption(&mut self, trailer: &Dict<'_>) -> Result<()> {
+        if let Some(encryption) = Encryption::of(trailer)
+            && !self.found.encryptions.contains(&encryption)
+        {
+            self.found.encryptions.push(encryption);
+            if self.found.encryptions.len() > MAX_ENCRYPTIONS {
+                return Err(exceeded("trailers"));
+            }
+        }
+        Ok(())
     }
 
     fn skip_word(&mut self) -> Result<()> {
@@ -118,4 +148,29 @@ fn identifier(reader: &mut Reader<'_>) -> Option<ObjectIdentifier> {
 
 fn is_white_space(byte: u8) -> bool {
     matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use crate::limits::Limits;
+
+    /// Each percentage of a line starts a comment, read to the end of the line: a text attached to a
+    /// damaged document would have it refused.
+    #[test]
+    fn the_comments_of_a_long_line_count_for_less_than_objects() {
+        let line = "12.50%; ".repeat(2_000);
+        let limits = Limits::default();
+        let mut work = Work::new(line.len(), &limits);
+        scan(line.as_bytes(), &mut work).unwrap();
+        // Half of the line for each percentage.
+        let passed = 2_000 * 8_000;
+        assert!(
+            (passed / 8..passed / 7).contains(&work.read),
+            "{}",
+            work.read
+        );
+    }
 }

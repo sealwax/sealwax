@@ -148,6 +148,9 @@ fn a_word_redacted_is_gone_and_what_follows_does_not_move() {
         "BT /F1 12 Tf 14 TL 72 714 Td (x) Tj 4 1.5 (Hello secret world) \" ET",
         // Turned a quarter, scaled twice, stretched by a fifth.
         "q 2 0 0 2 0 0 cm BT /F1 6 Tf 0 1 -1 0 150 50 Tm 120 Tz (Hello secret world) Tj ET Q",
+        // Spacing too small to write with four decimals, which a large matrix makes count.
+        "BT /F1 0.012 Tf 0.014 TL 1000 0 0 1000 72 714 Tm (x) Tj \
+         0.000030517578125 0.000030517578125 (Hello secret world) \" ET",
     ];
     for content in shows {
         let mut doc = document(content, "");
@@ -461,6 +464,31 @@ fn paths_painted_over_an_area_go_and_a_clip_keeps_clipping() {
     );
 }
 
+/// The area is 10 above a line 2 wide, and 4 above the end of two that make a point.
+#[test]
+fn a_line_goes_when_its_width_or_its_point_reaches_an_area() {
+    let states = "/ExtGState << /Wide << /LW 30 >> /Thin << /LW 2 >> /Blunt << /LJ 2 >> >>";
+    let line = "100 100 m 300 100 l S";
+    let point = "180 50 m 200 106 l 220 50 l S";
+    let area = Rect::from_corners(90.0, 110.0, 310.0, 200.0);
+    for (content, taken) in [
+        (format!("2 w {line}"), false),
+        (format!("30 w {line}"), true),
+        (format!("/Wide gs {line}"), true),
+        (format!("30 w /Thin gs {line}"), false),
+        (format!("/Wide gs q /Thin gs Q {line}"), true),
+        (format!("4 w {point}"), true),
+        (format!("4 w 2 j {point}"), false),
+        (format!("4 w /Blunt gs {point}"), false),
+        (format!("4 w 2 M {point}"), false),
+        (format!("4 w /Blunt gs 0 j {point}"), true),
+    ] {
+        let mut doc = page(&content, states, &[]);
+        let done = redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+        assert_eq!(done.paths, usize::from(taken), "{content}");
+    }
+}
+
 /// A 4 x 2 RGB image, red, with a soft mask opaque everywhere; and a 8 x 2 stencil, all painted.
 fn picture_objects() -> Vec<String> {
     vec![
@@ -756,12 +784,13 @@ fn what_the_page_drew_before_is_no_longer_reached() {
         )
         .unwrap();
         assert_eq!((done.glyphs, done.forms), (4, 1));
-        for saved in [&doc, &doc.rebuilt_for_redaction().unwrap()] {
+        let copy = doc.rebuilt_for_redaction().unwrap();
+        // The stencil, never drawn, stays named in the document, and leaves its copy.
+        for (saved, names_stencil) in [(&doc, true), (&copy, false)] {
             let all = everything(saved);
             assert!(find(&all, b"(VVVV)").is_none(), "{images:?}");
             assert!(find(&all, b"FF0000FF0000").is_none(), "{images:?}");
-            // The stencil, never drawn, stays named.
-            assert!(find(&all, b"/St ").is_some(), "{images:?}");
+            assert_eq!(find(&all, b"/St ").is_some(), names_stencil, "{images:?}");
         }
     }
 }
@@ -1203,4 +1232,66 @@ fn a_rebuilt_copy_leaves_behind_what_only_shared_resources_name() {
         text(&glyphs(&rebuilt, 1, false).unwrap()),
         "inside form private"
     );
+}
+
+/// Text a matrix flattens is drawn as a line, or not at all, and readers still extract it.
+#[test]
+fn text_without_a_surface_is_redacted_too() {
+    let fonts = ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned()];
+    let area = [Rect::from_corners(290.0, 390.0, 400.0, 440.0)];
+    for (shown, places) in [
+        ("12", "1 0 0 0 {x} 400 Tm"),
+        ("12", "0 0 0 1 {x} 400 Tm"),
+        ("12", "1 1 1 1 {x} 400 Tm"),
+        ("12", "0 0 0 0 {x} 400 Tm"),
+        ("0", "1 0 0 1 {x} 400 Tm"),
+        ("12", "1 0 0 1 {x} 400 Tm 0 Tz"),
+    ] {
+        let at = |x: &str, text: &str| {
+            let place = places.replace("{x}", x);
+            format!("BT /F1 {shown} Tf {place} ({text}) Tj ET ")
+        };
+        let content = at("300", "SECRET") + &at("100", "KEPT");
+        let mut doc = page(&content, "/Font << /F1 5 0 R >>", &fonts);
+        let done = redact(&mut doc, 0, &area, &RedactOptions::default()).unwrap();
+        assert_eq!(done.glyphs, 6, "{content}");
+        let after = decoded_content(&doc);
+        assert!(!after.contains("SECRET"), "{after}");
+        assert!(after.contains("KEPT"), "{after}");
+    }
+}
+
+/// The pixels of an image drawn as a line cannot be told apart: it goes whole.
+#[test]
+fn an_image_without_a_surface_is_taken_out_whole() {
+    let area = [Rect::from_corners(290.0, 390.0, 350.0, 440.0)];
+    for matrix in ["100 0 0 0 300 400", "0 0 0 100 300 400", "0 0 0 0 300 400"] {
+        let content = format!("q {matrix} cm /I Do Q q 10 0 0 10 0 0 cm /J Do Q");
+        let resources = "/XObject << /I 5 0 R /J 7 0 R >>";
+        let mut doc = page(&content, resources, &picture_objects());
+        let done = redact(&mut doc, 0, &area, &RedactOptions::default()).unwrap();
+        assert_eq!((done.images, done.images_removed), (0, 1), "{matrix}");
+        let left: Vec<String> = images(&doc).into_iter().map(|image| image.0).collect();
+        assert_eq!(left, ["J"], "{matrix}");
+    }
+}
+
+#[test]
+fn a_path_goes_wherever_its_line_or_its_flat_fill_is_painted() {
+    let area = [Rect::from_corners(290.0, 390.0, 350.0, 440.0)];
+    for (content, taken) in [
+        // Filled without a surface: readers paint a thin line.
+        ("300 400 m 340 400 l f", 1),
+        ("300 400 0 20 re f", 1),
+        ("100 400 m 140 400 l f", 0),
+        // A line 100 wide across, a hundredth of that along.
+        ("q 100 0 0 1 0 0 cm 1 w 2.6 380 m 2.6 450 l S Q", 1),
+        ("q 100 0 0 1 0 0 cm 1 w 2.2 380 m 2.2 450 l S Q", 0),
+        // As wide, its width along the line.
+        ("q 1 0 0 100 0 0 cm 1 w 260 4.1 m 260 4.2 l S Q", 0),
+    ] {
+        let mut doc = page(content, "", &[]);
+        let done = redact(&mut doc, 0, &area, &RedactOptions::default()).unwrap();
+        assert_eq!(done.paths, taken, "{content}");
+    }
 }

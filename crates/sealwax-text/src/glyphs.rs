@@ -17,6 +17,7 @@
 //! font it draws a font not embedded with to that font's widths: the em is taken before.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_font::{CharCode, FontCache, FontGlyph, GlyphIdentifier};
@@ -33,13 +34,14 @@ use hayro_interpret::{
     BlendMode, CacheKey as _, ClipPath, Context, Device, DrawMode, DrawProps, Image,
     ImageDrawProps, InterpreterCache, InterpreterSettings, SoftMask, interpret,
 };
-use sealwax_core::Document;
+use sealwax_core::{Document, Limits};
 
 use crate::actual::{Key, Replacement, Structure};
 use crate::cache::with_cache;
 use crate::drawn::Bounds;
 use crate::metrics::{self, Metrics};
 use crate::scan::{name_operand, operators};
+use crate::timed::Timed;
 
 /// The units per em of glyph space in hayro's glyph transforms.
 const UNITS_PER_EM: f64 = 1000.0;
@@ -160,6 +162,7 @@ pub(crate) fn visit_glyphs(
             clips: Vec::new(),
             programs: HashMap::new(),
             found_in: HashMap::new(),
+            limits: *doc.limits(),
         };
         // What was read before the interpreter failed, if it did, is kept, as a reader keeps it.
         let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -174,7 +177,7 @@ pub(crate) fn visit_glyphs(
                 TypedIter::new(&instrumented),
                 resources,
                 &mut context,
-                &mut collector,
+                &mut Timed::new(&mut collector, doc.limits()),
             );
             if annotations && let Some(list) = page.raw().get::<Array<'_>>(b"Annots") {
                 collector.annotation = true;
@@ -350,6 +353,7 @@ fn draw_annotation<'a>(
     if !collector.details {
         collector.clips.push(target.abs());
     }
+    let limits = collector.limits;
     let mut context = Context::new(
         fit * matrix,
         EVERYWHERE,
@@ -361,7 +365,7 @@ fn draw_annotation<'a>(
         TypedIter::new(&instrumented),
         resources,
         &mut context,
-        collector,
+        &mut Timed::new(collector, &limits),
     );
 }
 
@@ -428,16 +432,24 @@ fn base_font(font: &Dict<'_>) -> Option<String> {
 }
 
 /// The fonts a form draws with, itself and the forms it draws, as `Tf` names them (None for a
-/// name its resources lack).
+/// name its resources lack). `read` has how deep each form was read, by where it is and where the
+/// resources it looks in are: it gives nothing more read again as deep.
 fn form_fonts<'a>(
     form: &Stream<'a>,
     parent: &Resources<'a>,
     depth: usize,
+    read: &mut HashMap<[usize; 3], usize>,
     found: &mut Vec<Option<Dict<'a>>>,
 ) {
     if depth > MAX_FORM_DEPTH || found.len() > 16 {
         return;
     }
+    let key =
+        [form.dict(), &parent.fonts, &parent.x_objects].map(|dict| dict.data().as_ptr().addr());
+    if read.get(&key).is_some_and(|before| *before <= depth) {
+        return;
+    }
+    read.insert(key, depth);
     let Ok(data) = form.decoded_data() else {
         return;
     };
@@ -467,7 +479,7 @@ fn form_fonts<'a>(
                             == Some(&b"Form"[..])
                     })
                 {
-                    form_fonts(&inner, resources, depth + 1, found);
+                    form_fonts(&inner, resources, depth + 1, read, found);
                 }
             }
             _ => {}
@@ -547,7 +559,7 @@ fn instrument<'a>(
                         structure = format!(" /SE {item}");
                     }
                     let mut found = Vec::new();
-                    form_fonts(&form, resources, 0, &mut found);
+                    form_fonts(&form, resources, 0, &mut HashMap::new(), &mut found);
                     match found.as_slice() {
                         [] => stack.last().copied().flatten(),
                         [Some(only)] => Some(index_of(only, false)),
@@ -599,6 +611,30 @@ struct Open {
     replacement: Option<Replacement>,
 }
 
+/// What tells a run of glyphs from another: their codes and where they are drawn. hayro passes
+/// the runs of all text in the same memory.
+fn run_key(run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    props
+        .transform
+        .as_coeffs()
+        .map(f64::to_bits)
+        .hash(&mut hasher);
+    for glyph in run.glyphs() {
+        let code = match &**glyph {
+            HayroGlyph::Outline(outline) => outline.char_code(),
+            HayroGlyph::Type3(inner) => inner.char_code(),
+        };
+        code.hash(&mut hasher);
+        glyph
+            .transform()
+            .as_coeffs()
+            .map(f64::to_bits)
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 struct Collector<'a, 'v> {
     /// The fonts the sequences of the content read name.
     fonts: Vec<Font<'a>>,
@@ -607,7 +643,7 @@ struct Collector<'a, 'v> {
     details: bool,
     error: Option<sealwax_core::Error>,
     /// The preceding fill run in this marked sequence, to skip its matching stroke.
-    last_run: Option<usize>,
+    last_run: Option<u64>,
     /// Text and placement of the last glyph not overdrawn.
     shown: Option<(String, Point, f64)>,
     structure: Structure<'a>,
@@ -620,8 +656,10 @@ struct Collector<'a, 'v> {
     /// The metrics of the programs glyphs were drawn from without a known font, by their key.
     programs: HashMap<u128, Metrics>,
     clips: Vec<Rect>,
-    /// The font among a form's several each glyph drawn there was found in.
-    found_in: HashMap<GlyphIdentifier, Option<usize>>,
+    /// The font among a form's several each glyph drawn there was found in, by the direction it
+    /// was written in.
+    found_in: HashMap<(GlyphIdentifier, bool), Option<usize>>,
+    limits: Limits,
 }
 
 impl<'f> Collector<'f, '_> {
@@ -637,11 +675,13 @@ impl<'f> Collector<'f, '_> {
         }
     }
 
-    /// Which of `candidates` the glyph `outline` is drawn in: the one whose program it is.
+    /// Which of `candidates` the glyph `outline`, written vertically or not, is drawn in: the one
+    /// whose program it is, written so when two fonts share it.
     fn drawn_in(
         &mut self,
         candidates: &[usize],
         outline: &hayro_font::OutlineGlyph,
+        vertical: bool,
     ) -> Option<Font<'f>> {
         let identifier = outline.identifier();
         // What identifies a glyph is its program and its index: any length does for its code.
@@ -650,18 +690,30 @@ impl<'f> Collector<'f, '_> {
             len: 1,
         };
         let fonts = &self.fonts;
-        let index = *self.found_in.entry(identifier.clone()).or_insert_with(|| {
-            candidates.iter().copied().find(|index| {
+        let key = (identifier.clone(), vertical);
+        let index = *self.found_in.entry(key).or_insert_with(|| {
+            let drawing: Vec<usize> = candidates
+                .iter()
+                .copied()
+                .filter(|index| {
+                    fonts
+                        .get(*index)
+                        .and_then(|font| font.hayro.as_ref())
+                        .is_some_and(|font| {
+                            matches!(
+                                font.glyph(outline.glyph_id(), code),
+                                FontGlyph::Outline(own) if own.identifier() == identifier
+                            )
+                        })
+                })
+                .collect();
+            let written_so = |index: &&usize| {
                 fonts
-                    .get(*index)
+                    .get(**index)
                     .and_then(|font| font.hayro.as_ref())
-                    .is_some_and(|font| {
-                        matches!(
-                            font.glyph(outline.glyph_id(), code),
-                            FontGlyph::Outline(own) if own.identifier() == identifier
-                        )
-                    })
-            })
+                    .is_some_and(|font| font.is_horizontal() != vertical)
+            };
+            drawing.iter().find(written_so).or(drawing.first()).copied()
         });
         self.fonts.get(index?).cloned()
     }
@@ -754,7 +806,7 @@ impl<'a> Device<'a> for Collector<'_, '_> {
             return;
         }
         // A text filled then stroked comes as two runs of the same glyphs.
-        let identity = run.glyphs().as_ptr() as usize;
+        let identity = run_key(run, &props);
         if matches!(mode, DrawMode::Stroke(_)) && self.last_run == Some(identity) {
             return;
         }
@@ -765,7 +817,7 @@ impl<'a> Device<'a> for Collector<'_, '_> {
         for glyph in run.glyphs() {
             let in_form = match (&named_font, &**glyph) {
                 (None, HayroGlyph::Outline(outline)) if !candidates.is_empty() => {
-                    self.drawn_in(&candidates, outline)
+                    self.drawn_in(&candidates, outline, vertical)
                 }
                 _ => None,
             };

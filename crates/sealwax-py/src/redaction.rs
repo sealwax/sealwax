@@ -138,8 +138,10 @@ impl Document {
     /// `/Metadata`, `/AA`...); the widgets and hidden annotations are taken out; the optional
     /// content is kept, so that a layer turned off stays off; the form, the document
     /// information, the XMP metadata, the outline and the embedded files stay behind, as do the
-    /// forms, images and tiling patterns no page draws, even when its resources name them, and
-    /// the private data, the metadata and the attached files of those drawn.
+    /// forms, images and tiling patterns no page draws, the other resources no content names,
+    /// the private data, the metadata and the attached files of what is drawn, and the files and
+    /// sounds of the annotations left. Raises `PdfError` when a content cannot be decoded and
+    /// its resources name what no other draws: that may be what was redacted.
     fn rebuilt_for_redaction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let inner = &self.inner;
         let data = run(py, || {

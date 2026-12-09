@@ -22,6 +22,7 @@ pub(super) enum Kind {
     Font,
     Space,
     Shading,
+    Properties,
 }
 
 impl Kind {
@@ -33,6 +34,20 @@ impl Kind {
             Self::Font => &resources.fonts,
             Self::Space => &resources.color_spaces,
             Self::Shading => &resources.shadings,
+            Self::Properties => &resources.properties,
+        }
+    }
+
+    /// The entry of the resources that holds them.
+    pub(super) fn entry(self) -> &'static [u8] {
+        match self {
+            Self::XObject => b"XObject",
+            Self::Pattern => b"Pattern",
+            Self::State => b"ExtGState",
+            Self::Font => b"Font",
+            Self::Space => b"ColorSpace",
+            Self::Shading => b"Shading",
+            Self::Properties => b"Properties",
         }
     }
 }
@@ -57,13 +72,19 @@ impl<'a> Walker<'a> {
         let Some(name) = name else {
             return Ok((None, 0));
         };
+        self.record_used(kind, name, resources);
         let Some(object) = kind.of(resources).get::<Object<'a>>(name) else {
             self.need(kind, name);
             return Ok((None, 0));
         };
-        let cost = self.read(written(&object).map_or(0, <[u8]>::len))?;
-        // A font is kept for each content, and only compared.
-        let cost = if kind == Kind::Font { cost / 16 } else { cost };
+        let bytes = written(&object).map_or(0, <[u8]>::len);
+        let cost = self.read(bytes)?;
+        // A font is kept for each content, and only compared; one too long to keep is read again.
+        let cost = if kind == Kind::Font && bytes <= MAX_KNOWN {
+            cost / 16
+        } else {
+            cost
+        };
         Ok((Some(object), cost))
     }
 
@@ -93,6 +114,7 @@ impl<'a> Walker<'a> {
     /// Look at the clock as often as reading an object of `bytes` asks, and tell what it costs past
     /// the operator that names it.
     pub(super) fn read(&mut self, bytes: usize) -> Result<u64> {
+        self.take_readable(bytes)?;
         self.ticks(u32::try_from(bytes / 256).unwrap_or(u32::MAX))?;
         Ok(reading(as_u64(bytes.saturating_sub(SHORT))))
     }

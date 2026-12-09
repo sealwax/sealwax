@@ -6,10 +6,11 @@ use hayro_syntax::content::{Instruction, UntypedIter};
 use hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier};
 use hayro_syntax::page::{Page, Resources};
 
-use super::drawn::Unread;
+use super::drawn::{Drawn, Unread};
 use super::fonts::state_font;
 use super::named::Kind;
 use super::operands::{any_name, first_of_two, font_name, last_name};
+use super::reached::Led;
 use super::text::{Frame, States, Text, Walked};
 use super::work::as_u64;
 use super::{Limits, Peaks, end_in, exceeded, inline_images};
@@ -62,14 +63,19 @@ pub(crate) struct Walker<'a> {
     /// alone, so a document keeps these from one page to the next (a font program used on
     /// every page is decoded once).
     pub(crate) streams: HashMap<ObjectIdentifier, u64>,
-    /// The forms, images and patterns the pages draw, when asked for ([`Walker::recording`]).
-    pub(super) drawn: Option<HashSet<ObjectIdentifier>>,
+    /// What the pages draw, when asked for ([`Walker::recording`]).
+    pub(super) drawn: Option<Drawn>,
     pub(super) unread: Unread<'a>,
     /// The bytes read to check the streams an array (`true`) or a dictionary leads to, by where it
     /// is ([`Walker::streams_in`]).
-    pub(super) led: HashMap<(bool, usize), u64>,
+    pub(super) led: HashMap<(bool, usize), Led>,
+    /// What starting to interpret costs, once known ([`Walker::know_start`]).
+    pub(super) start: Option<u64>,
     /// What looking for the images written in the contents may still cost.
     searchable: u64,
+    /// The bytes of contents, and of what they name, that may still be read to record what the
+    /// pages draw.
+    pub(super) readable: u64,
     pub(super) frame: Frame,
     ticks: u32,
     pub(crate) peaks: Peaks,
@@ -89,7 +95,10 @@ impl<'a> Walker<'a> {
             drawn: None,
             unread: Unread::default(),
             led: HashMap::new(),
+            start: None,
             searchable: MAX_SEARCHED,
+            // Without recording, what is read counts for the cost of a page.
+            readable: u64::MAX,
             frame: Frame::default(),
             ticks: 0,
             peaks: Peaks::default(),
@@ -105,6 +114,7 @@ impl<'a> Walker<'a> {
     }
 
     fn page_and_annotations(&mut self, page: &Page<'a>) -> Result<u64> {
+        self.know_start(page)?;
         let bound = self.limits.max_stream_bytes;
         match page.raw().get::<Object<'a>>(b"Contents") {
             Some(Object::Stream(contents)) => self.stream(&contents, bound)?,
@@ -140,6 +150,7 @@ impl<'a> Walker<'a> {
                     _ => 0,
                 };
                 self.record_other_appearances(&annotation, page.resources())?;
+                let read = read.saturating_add(self.start());
                 cost = self.add(cost, drawn.saturating_add(read).saturating_add(1))?;
             }
         }
@@ -169,12 +180,13 @@ impl<'a> Walker<'a> {
         Ok(total)
     }
 
-    /// What drawing `data` with `resources` costs, within the limits.
-    pub(crate) fn content_of(&mut self, data: &[u8], resources: &Resources<'a>) -> Result<u64> {
-        self.whole(|walker| walker.content(data, resources, &Text::default()))
+    /// What drawing `data` with the resources of `page` costs, within the limits.
+    pub(crate) fn content_on(&mut self, page: &Page<'a>, data: &[u8]) -> Result<u64> {
+        self.know_start(page)?;
+        self.whole(|walker| walker.content(data, page.resources(), &Text::default()))
     }
 
-    /// As [`Walker::content_of`], drawn while `text` is set.
+    /// What drawing `data` with `resources` costs, drawn while `text` is set.
     pub(super) fn content(
         &mut self,
         data: &[u8],
@@ -203,12 +215,13 @@ impl<'a> Walker<'a> {
     }
 
     /// What looking for the end of the images written in `data` costs hayro. Nothing else bounds
-    /// it for all the contents of a document whose pages are only recorded.
+    /// it, or what is read, for all the contents of a document whose pages are only recorded.
     fn images_in(&mut self, data: &[u8]) -> Result<u64> {
         let cost = inline_images::check(data, &self.limits)?;
         if self.drawn.is_some() {
             let left = self.searchable.checked_sub(cost);
             self.searchable = left.ok_or(exceeded("inline images"))?;
+            self.take_readable(data.len())?;
         }
         Ok(cost)
     }
@@ -246,8 +259,10 @@ impl<'a> Walker<'a> {
             b"scn" | b"SCN" => (Kind::Pattern, any_name(instruction)),
             b"cs" | b"CS" => (Kind::Space, last_name(instruction)),
             b"gs" => (Kind::State, last_name(instruction)),
+            b"BDC" | b"DP" => (Kind::Properties, last_name(instruction)),
             _ => return Ok(0),
         };
+        self.record_operands(kind, instruction, resources);
         let known = &mut states.known;
         let (named, read) = self.named_again(kind, name.as_ref(), resources, known)?;
         self.use_named(kind, named, resources, states)
@@ -271,9 +286,10 @@ impl<'a> Walker<'a> {
             (Kind::XObject, Some(Object::Stream(xobject))) => {
                 self.xobject(&xobject, resources, &states.current)?
             }
-            (Kind::Shading, Some(shading)) => self.shading(&shading)?,
+            (Kind::Shading, Some(shading)) => self.shading(&shading, resources)?,
             (Kind::Pattern, Some(pattern)) => self.pattern(&pattern, resources)?,
             (Kind::Space, Some(space)) => {
+                self.record_spaces_in(&space, resources)?;
                 // hayro keeps what it makes of it.
                 self.streams_in(space)?;
                 0
@@ -284,6 +300,7 @@ impl<'a> Walker<'a> {
                 }
                 self.graphics_state(&state, resources)?
             }
+            (Kind::Properties, Some(Object::Dict(layer))) => self.layer(Some(&layer))?,
             _ => 0,
         })
     }

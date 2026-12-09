@@ -194,6 +194,15 @@ impl Dict {
         Some(value)
     }
 
+    /// Keep the entries `kept` says, all those of a key given twice included.
+    pub(crate) fn retain(&mut self, mut kept: impl FnMut(&Name, &Object) -> bool) {
+        let before = self.entries.len();
+        self.entries.retain(|(name, value)| kept(name, value));
+        if self.entries.len() < before {
+            self.reindex();
+        }
+    }
+
     /// The entries, in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (&Name, &Object)> {
         self.entries.iter().map(|(name, value)| (name, value))

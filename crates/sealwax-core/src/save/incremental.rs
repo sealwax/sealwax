@@ -31,6 +31,11 @@ pub(crate) fn incremental(doc: &Document) -> Result<Vec<u8>> {
             what: "incremental save of a document whose cross-reference is damaged",
         });
     };
+    if doc.has_direct_pages() {
+        return Err(Error::Unsupported {
+            what: "incremental save of a document whose pages are written in its page tree",
+        });
+    }
     if !matches!(out.last(), Some(b'\n' | b'\r')) {
         out.push(b'\n');
     }

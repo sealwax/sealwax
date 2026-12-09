@@ -21,6 +21,7 @@ use hayro_interpret::{
 use sealwax_core::Document;
 
 use crate::cache::with_cache;
+use crate::timed::Timed;
 
 /// The units per em of glyph space in hayro's glyph transforms (`hayro_font::UNITS_PER_EM`,
 /// which hayro-interpret does not export).
@@ -65,7 +66,8 @@ pub struct Drawn {
 /// # Errors
 ///
 /// When interpreting `content` would pass [`Document::limits`]
-/// ([`Document::check_content`]): nothing is interpreted then.
+/// ([`Document::check_content`]): nothing is interpreted then. [`sealwax_core::Error::Timeout`] when
+/// the deadline passes while it is interpreted.
 pub fn drawn(
     doc: &Document,
     page_index: usize,
@@ -77,7 +79,7 @@ pub fn drawn(
         return Ok(None);
     }
     doc.check_content(page_index, content)?;
-    Ok(with_cache(doc, |pdf, cache| {
+    let found = with_cache(doc, |pdf, cache| {
         let pages = pdf.pages();
         let page = pages.get(page_index)?;
         let mut collector = Collector {
@@ -99,11 +101,13 @@ pub fn drawn(
                 TypedIter::new(content),
                 page.resources(),
                 &mut context,
-                &mut collector,
+                &mut Timed::new(&mut collector, doc.limits()),
             );
         }));
         interpreted.ok().map(|()| collector.drawn)
-    }))
+    });
+    doc.check_time()?;
+    Ok(found)
 }
 
 struct Collector<'t> {
