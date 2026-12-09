@@ -13,7 +13,7 @@ use hayro_syntax::{LoadPdfError, Pdf};
 
 use crate::error::{Error, Result};
 use crate::geometry::{PageGeometry, Rect, Rotation};
-use crate::limits::{Limits, check_structure_streams};
+use crate::limits::{Limits, check_opening};
 use crate::object::{ObjId, Object, StreamData};
 use crate::save::{self, SaveOptions};
 use crate::trailer::BaseTrailer;
@@ -155,8 +155,8 @@ impl Document {
                 what: "max_file_bytes",
             });
         }
-        // hayro decodes these whole as it opens the document.
-        check_structure_streams(&data, &options.limits)?;
+        // hayro bounds nothing of what it reads as it opens the document.
+        let data = check_opening(data, &options.password, &options.limits)?;
         let pdf = Pdf::new_with_password(data, &options.password).map_err(|error| match error {
             LoadPdfError::Decryption(_) => Error::PasswordRequired,
             LoadPdfError::Invalid => Error::Malformed,

@@ -6,8 +6,13 @@ use std::ops::Range;
 use hayro_syntax::object::{Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
 
+use super::exceeded;
+use super::opening::Encryption;
 use super::work::{Work, read_in_vain};
 use crate::error::Result;
+
+/// How many ways a document may be said to be encrypted: its revisions keep one.
+const MAX_ENCRYPTIONS: usize = 16;
 
 /// What reading the whole file finds.
 #[derive(Default)]
@@ -19,6 +24,10 @@ pub(super) struct Found {
     pub(super) typed: Vec<(usize, Option<u32>)>,
     /// The catalogs, with how many trailers name each.
     pub(super) catalogs: HashMap<ObjectIdentifier, u64>,
+    /// The last dictionary that says it is a catalog, when no trailer leads to one.
+    pub(super) last_catalog: Option<u32>,
+    /// How the trailers say the document is encrypted.
+    pub(super) encryptions: Vec<Encryption>,
 }
 
 struct Scan<'d, 'w> {
@@ -85,6 +94,10 @@ impl Scan<'_, '_> {
         self.work.read(self.reader.offset() - start)?;
         if let Some(MaybeRef::Ref(catalog)) = dict.get_raw::<Object<'_>>(b"Root") {
             *self.found.catalogs.entry(catalog.into()).or_default() += 1;
+            self.encryption(&dict)?;
+        }
+        if dict.get::<Name<'_>>(b"Type").as_deref() == Some(b"Catalog") {
+            self.found.last_catalog = self.last;
         }
         if dict.get::<Name<'_>>(b"Type").as_deref() == Some(b"ObjStm") {
             let mut after = self.reader.clone();
@@ -94,6 +107,18 @@ impl Scan<'_, '_> {
             }
         }
         Ok(true)
+    }
+
+    fn encryption(&mut self, trailer: &Dict<'_>) -> Result<()> {
+        if let Some(encryption) = Encryption::of(trailer)
+            && !self.found.encryptions.contains(&encryption)
+        {
+            self.found.encryptions.push(encryption);
+            if self.found.encryptions.len() > MAX_ENCRYPTIONS {
+                return Err(exceeded("trailers"));
+            }
+        }
+        Ok(())
     }
 
     fn skip_word(&mut self) -> Result<()> {

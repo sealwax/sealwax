@@ -1,6 +1,6 @@
 //! What the cross-reference of a file says, read in the order hayro reads it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hayro_syntax::object::{Array, Dict, Number, ObjectIdentifier, Stream};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
@@ -30,6 +30,15 @@ impl Objects {
         self.starts.extend(starts);
         self.starts.sort_unstable();
         self.starts.dedup();
+    }
+
+    /// All the places where objects start, with their numbers.
+    pub(super) fn all(&self) -> &[(u32, usize)] {
+        &self.starts
+    }
+
+    pub(super) fn remove(&mut self, wrong: &HashSet<(u32, usize)>) {
+        self.starts.retain(|start| !wrong.contains(start));
     }
 
     fn sorted(mut self) -> Self {
@@ -263,7 +272,7 @@ fn entry(entry: &[u8]) -> Option<(usize, i32, bool)> {
 }
 
 /// Where the last section is said to start.
-fn last_section(data: &[u8]) -> Option<usize> {
+pub(super) fn last_section(data: &[u8]) -> Option<usize> {
     let keyword = b"startxref";
     let mut reader = Reader::new(data);
     reader.jump(memchr::memmem::rfind(data, keyword)? + keyword.len());

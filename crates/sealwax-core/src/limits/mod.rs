@@ -22,7 +22,9 @@ mod glyphs;
 mod inline_images;
 mod members;
 mod named;
+mod opening;
 mod operands;
+mod page_tree;
 mod painted;
 mod reached;
 mod repair;
@@ -35,7 +37,7 @@ mod walker;
 mod work;
 
 pub(crate) use drawn::{Drawn, GLYPHS};
-pub(crate) use structure::check_structure_streams;
+pub(crate) use opening::check_opening;
 pub(crate) use walker::Walker;
 
 /// Bounds on what an operation spends on a document. The defaults are far above what real

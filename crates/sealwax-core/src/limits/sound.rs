@@ -131,7 +131,7 @@ fn is_catalog(data: Option<&[u8]>) -> bool {
 }
 
 /// The object entry `key` of `dict` refers to.
-fn reference(dict: &Dict<'_>, key: &[u8]) -> Option<ObjectIdentifier> {
+pub(super) fn reference(dict: &Dict<'_>, key: &[u8]) -> Option<ObjectIdentifier> {
     match dict.get_raw::<Object<'_>>(key)? {
         MaybeRef::Ref(object) => Some(object.into()),
         MaybeRef::NotRef(_) => None,
