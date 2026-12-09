@@ -1061,3 +1061,44 @@ fn annotations_made_show_as_drawn_and_stay_when_flattened() {
     flatten(&mut flat).unwrap();
     check(&flat, "flattened");
 }
+
+/// The renderer cuts the whole of a dashed line into dashes, on the page or off it, and holds all
+/// of them at once: about 300 bytes each.
+#[test]
+fn the_dashes_of_a_line_count_off_the_page_too() {
+    // 200,000 points long, a dash every 2: 100,000 dashes.
+    let line = "[1 1] 0 d 0 0 m 200000 0 l S";
+    assert_eq!(
+        refused(line, "", b"<< >>", 20_000_000),
+        Some("max_render_bytes")
+    );
+    assert_eq!(refused(line, "", b"<< >>", 40_000_000), None);
+    // A period too short on the page: the line is drawn whole.
+    let whole = "[0.01 0.01] 0 d 0 0 m 200000 0 l S";
+    assert_eq!(refused(whole, "", b"<< >>", 20_000_000), None);
+    // The outlines of stroked glyphs are cut as well.
+    let font = "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+    let text = "BT 1 Tr [1 1] 0 d /F 20000 Tf 0 0 Td (O) Tj ET";
+    assert_eq!(
+        refused(text, font, b"<< >>", 5_000_000),
+        Some("max_render_bytes")
+    );
+    assert_eq!(refused(text, font, b"<< >>", 100_000_000), None);
+}
+
+/// The renderer never ends cutting a line into dashes of a negative length.
+#[test]
+fn a_line_dashed_by_a_negative_length_is_refused() {
+    let data = document(
+        b"[-3 2] 0 d 0 0 m 100 100 l S",
+        "/MediaBox [0 0 100 100]",
+        "",
+        &[],
+    );
+    assert!(matches!(
+        render_png(&open(data), 0, 1.0),
+        Err(Error::Pdf(PdfError::Unsupported {
+            what: "negative dash length"
+        }))
+    ));
+}

@@ -29,6 +29,8 @@ use hayro::kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use sealwax_core::{Error, Instant, Limits, Result};
 use sealwax_text::{Clock, CodedImage, decoded_pixel, decoding_time, stop_interpreting};
 
+mod dashes;
+
 /// A pixel of an image or a pattern.
 const PIXEL: f64 = 4.0;
 /// A pixel of a shading while it is sampled.
@@ -72,7 +74,8 @@ pub(crate) fn check<'a>(
     }));
     limits.check_time()?;
     match (meter.passed(), read) {
-        (Some(what), _) => Err(Error::LimitExceeded { what }),
+        (Some(Refusal::Limit(what)), _) => Err(Error::LimitExceeded { what }),
+        (Some(Refusal::Unsupported(what)), _) => Err(Error::Unsupported { what }),
         (None, Err(panic)) => resume_unwind(panic),
         // The renderer interprets the page as long again, decodes its images, and cannot be
         // stopped.
@@ -81,6 +84,15 @@ pub(crate) fn check<'a>(
             limits.check_time_for(start.elapsed() + decoding.unwrap_or(Duration::MAX / 2))
         }
     }
+}
+
+/// Why a page is not drawn.
+#[derive(Clone, Copy)]
+enum Refusal {
+    /// The bound passed.
+    Limit(&'static str),
+    /// What the renderer cannot draw.
+    Unsupported(&'static str),
 }
 
 /// Adds up what the renderer holds to draw one image: a page, the cell of a pattern or a mask.
@@ -99,8 +111,8 @@ struct Meter {
     masks: HashSet<u128>,
     /// What the data of the images say of them, read once for all the images drawn apart.
     coded: Rc<RefCell<HashMap<ObjectIdentifier, Option<CodedImage>>>>,
-    /// The bound an image passes by itself.
-    refused: Option<&'static str>,
+    /// The bound an image passes by itself, or what cannot be drawn.
+    refused: Option<Refusal>,
     limits: Limits,
     clock: Rc<Clock>,
     /// Whether the image is the page: what passes a bound apart is told to the page first.
@@ -136,13 +148,13 @@ impl Meter {
 
     /// The bound passed, if one is: nothing more is counted then.
     #[allow(clippy::cast_precision_loss)]
-    fn passed(&self) -> Option<&'static str> {
+    fn passed(&self) -> Option<Refusal> {
         if self.refused.is_some() {
             self.refused
         } else if self.peak > self.limits.max_render_bytes as f64 {
-            Some("max_render_bytes")
+            Some(Refusal::Limit("max_render_bytes"))
         } else if self.drawn > self.limits.max_page_cost as f64 || self.reads_too_much() {
-            Some("max_page_cost")
+            Some(Refusal::Limit("max_page_cost"))
         } else {
             None
         }
@@ -260,10 +272,10 @@ impl Meter {
         let coded = match CodedImage::read(image, &self.limits) {
             Ok(coded) => coded,
             Err(error) => {
-                self.refused = Some(match error {
+                self.refused = Some(Refusal::Limit(match error {
                     Error::LimitExceeded { what } => what,
                     _ => "max_image_pixels",
-                });
+                }));
                 return None;
             }
         };
@@ -334,6 +346,9 @@ impl<'a> Device<'a> for Meter {
         let area = props.transform.transform_rect_bbox(path.control_box());
         for line in lines(draw_mode) {
             self.outline(length);
+            if let Some(line) = line {
+                self.dashed(path, props.transform, line);
+            }
             let reach = line.map_or(0.0, |line| line_width(props.transform, line.line_width));
             self.paint(&props.paint, area.inflate(reach, reach));
         }
@@ -370,11 +385,15 @@ impl<'a> Device<'a> for Meter {
             return;
         }
         self.mask(props.soft_mask.as_ref());
-        for _ in lines(draw_mode) {
+        for line in lines(draw_mode) {
             let mut area: Option<Rect> = None;
             for glyph in glyph_run.glyphs() {
                 match &**glyph {
-                    Glyph::Outline(_) => {
+                    Glyph::Outline(outline) => {
+                        if let Some(line) = line {
+                            let outline = glyph.transform() * outline.outline();
+                            self.dashed(&outline, props.transform, line);
+                        }
                         // A glyph within its em square, in thousandths, and what reaches below.
                         let em = (props.transform * glyph.transform())
                             .transform_rect_bbox(Rect::new(0.0, -250.0, 1000.0, 1000.0));
