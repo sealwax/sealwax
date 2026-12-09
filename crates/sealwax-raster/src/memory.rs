@@ -2,10 +2,10 @@
 //!
 //! The renderer keeps all it draws until the page is done: the pixels of every image, at the size
 //! it shows, and of every pattern, over the area it paints, each time one is drawn, the soft
-//! masks, and the outlines. A page is therefore interpreted a first time with a [`Meter`], which
-//! adds these up as the renderer would and draws nothing; the only images it decodes are
-//! stencils, whose paint cannot be read otherwise. The bytes are measured on hayro 0.10, rounded
-//! up.
+//! masks, and the outlines; it holds a moment the dashes of a dashed line. A page is therefore
+//! interpreted a first time with a [`Meter`], which adds these up as the renderer would and draws
+//! nothing; the only images it decodes are stencils, whose paint cannot be read otherwise. The
+//! bytes are measured on hayro 0.10, rounded up.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

@@ -10,8 +10,24 @@ All notable changes to sealwax are recorded here. The format follows
 
 - Redaction left text under an area when it was in the group of a soft mask (`/SMask` of a graphics
   state), which shows through all that is painted with it, and Type 3 glyphs higher than the size of
-  their font, as scanners and Ghostscript write them: those are now where their procedure draws.
-  Pages with such content are worth redacting again.
+  their font, as scanners and Ghostscript write them: those are now where their procedure draws. A
+  shape of a soft mask is cut around the areas, and what it shows elsewhere stays. Pages with such
+  content are worth redacting again.
+- Redaction placed some glyphs elsewhere than hayro draws them, and took out a neighbour or left
+  one under the area: vertical text stretched by `Tz`, operators given more operands than they
+  take, Type 3 glyphs drawn with the line around them, and fonts that are not embedded and narrower
+  than the font drawn in their place.
+- Redaction took out a path when the last point it moved to, which draws nothing, was under an
+  area.
+- Redacting all the glyphs of text that clips (`Tr` 4 to 7) showed whole what was painted through
+  it: it now shows nothing, as before.
+- Redaction took out of the resources of a page a name that a Type 3 glyph or a pattern drawn on it
+  borrows, when the page used it too: the glyph lost its graphics state, or its image (0.14.1 too).
+- Redacting text shown by `"` wrote its spacing with four decimals, and text of almost no size
+  whose size a graphics state, or the content drawing a form, had set lost its spacing: the text
+  after the area moved. The second still moves when the resources give its font no name.
+- `glyphs` left out text stroked right after text filled in a form, and placed about an em off the
+  vertical glyphs of a font that a form also writes horizontally.
 - Redaction left in the page what an area covers when it has no surface, such as text or an image a
   matrix flattens, or a path of no height. Lines are now measured as they are drawn: a width set by
   a graphics state (`/LW`) was ignored, and so were a matrix that stretches the line one way, the
@@ -20,8 +36,10 @@ All notable changes to sealwax are recorded here. The format follows
   pattern.
 - `rebuilt_for_redaction` keeps the fonts, colour spaces, graphics states, property lists, forms and
   images that contents name, and no other. Copies made before are worth making again.
-- A page that names no `/Parent`, or one that does not exist, kept its size and lost the resources it
-  inherits once saved, copied or converted to PDF/A: they come from the node that names it.
+- A page kept its size and lost the resources it inherits once saved, copied, merged or converted
+  to PDF/A when it names no `/Parent`, one that does not exist, one outside the page tree or an
+  object that is no node, or when the node above it is written in the `/Kids` of another: what it
+  inherits comes from the node that lists it, as hayro reads it (0.14.1 too).
 - Resources written in the page tree, and inherited by several pages, are written once when the
   document is saved or its pages are copied. Each page had its own: a file of 233 KB became one of
   8.9 MB, and is now one of 32 KB.
@@ -31,11 +49,17 @@ All notable changes to sealwax are recorded here. The format follows
 - The deadline is looked at while a page is read, and not only between pages: 16 seconds past it
   for a small file of nested forms. A page is not rendered when the time left is too short for it.
   In a browser it is still looked at between pages only.
-- Small files that took gigabytes or minutes are refused (`LimitExceeded`): page trees read again and
-  again (`page tree`), the object streams of encrypted documents, JBIG2 images made of many regions
-  (`max_image_pixels`), an image drawn many times, the colour spaces and layers hayro reads again
-  each time something is drawn (`max_page_cost`), and contents read again for each page to make a
-  redacted copy (`contents`).
+- Small files that took gigabytes or minutes are refused (`LimitExceeded`): page trees read again
+  and again (`page tree`), the object streams of encrypted documents, JBIG2 images made of many
+  regions (`max_image_pixels`), an image drawn many times, the colour spaces and layers hayro reads
+  again each time something is drawn, a font too long for hayro to keep set again and again
+  (`max_page_cost`), and contents read again for each page to make a redacted copy (`contents`).
+  The 10,000 pages of a document that FPDF writes, sharing resources that name an image for each,
+  still open, and a tall scan coded with MMR still renders.
+- Rendering a dashed line of a few bytes took gigabytes: the renderer cuts all of it into dashes,
+  on the page or off it, and holds them all. The dashes count for `max_render_bytes` and
+  `max_page_cost`. A dash of negative length, which made rendering run forever (0.14.1 too), is
+  refused (`Unsupported`).
 - A JPEG 2000 image of 255 colours and an opacity is refused (`image components`): it made hayro
   panic, which ends the program in a browser.
 - A damaged file with an attached text of long lines full of percentages opens again, up to lines
@@ -47,6 +71,7 @@ All notable changes to sealwax are recorded here. The format follows
   name what no other content draws: what was redacted could not be told from what is still drawn,
   and came along. Of 1,123 documents, one is refused, made by a fuzzer.
 - A redacted copy of a document of many photos without a lossy compression is made twice as fast.
+- Opening a document goes down its whole page tree, as hayro does: 170 ms more for 200,000 pages.
 
 ## [0.14.1] - 2026-12-08
 
