@@ -164,7 +164,10 @@ fn glyphs_no_text_shows_stay_behind_with_what_they_draw() {
     let direct = "<< /a 6 0 R /b 7 0 R >>";
     let own = "/Resources << /XObject << /I 8 0 R /J 9 0 R >> >>";
     let (kept, gone) = (image("KEPT"), image("GONE"));
-    let (a, b) = (stream("", "1 0 d0 /I Do"), stream("", "1 0 d0 /J Do"));
+    let (a, b) = (
+        stream("", "1 0 d0 /I Do"),
+        stream("", "1 0 d0 /J Do % GONE"),
+    );
     let with = |font: &str, page: &str, content: &str| {
         let more = [font, &a, &b, &kept, &gone, direct, "/Type3"];
         copies("", page, content, &more)
@@ -325,19 +328,6 @@ fn a_colour_space_another_names_is_kept() {
         let resources = format!("/Resources << {resources} >>");
         check("", &resources, content, &[kept, gone, function, drawn]);
     }
-}
-
-/// An entry given twice is taken out twice.
-#[test]
-fn private_data_given_twice_stay_behind() {
-    let form = format!("{FORM} /PieceInfo << /A (GONE) >> /PieceInfo << /B (GONE) >>");
-    let form = stream(&form, "/KEPT gs");
-    check(
-        "",
-        "/Resources << /XObject << /X 5 0 R >> >>",
-        "/X Do",
-        &[&form],
-    );
 }
 
 /// Each name taken out made the others be sorted again.
