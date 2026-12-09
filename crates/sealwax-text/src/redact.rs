@@ -43,9 +43,10 @@ use hayro_interpret::{
 };
 use sealwax_core::{Dict, Document, Limits, Name, ObjId, Object, Rect, Stream};
 
-use crate::area::{covered, has_surface, line_reach, meets};
+use crate::area::{covered, has_surface, meets};
 use crate::coded::CodedImage;
 use crate::images::stream_of;
+use crate::outline::{Outline, Pen};
 use crate::scan::{Op, Operand, dict_entries, object_end, operands, operator, operators};
 use crate::timed::Timed;
 
@@ -440,7 +441,7 @@ struct Blanked {
 #[derive(Clone)]
 struct State<'a> {
     ctm: Affine,
-    line_width: f64,
+    pen: Pen,
     font: Option<Font<'a>>,
     size: f64,
     char_space: f64,
@@ -471,7 +472,7 @@ impl Default for State<'_> {
     fn default() -> Self {
         Self {
             ctm: Affine::IDENTITY,
-            line_width: 1.0,
+            pen: Pen::default(),
             font: None,
             // hayro's, when no font size is set.
             size: 1.0,
@@ -573,6 +574,20 @@ impl<'a> Walker<'a, '_> {
         )
     }
 
+    /// The font graphics state `graphics` sets, if it sets one.
+    fn set_font_from(&self, graphics: &HayroDict<'a>, state: &mut State<'a>) {
+        let Some(font) = graphics.get::<Array<'a>>(b"Font") else {
+            return;
+        };
+        let mut items = font.iter::<hayro_interpret::hayro_syntax::object::Object<'a>>();
+        let dict = items.next().and_then(|o| o.into_dict());
+        let size = items.next().and_then(|o| o.into_f32()).map(f64::from);
+        if let (Some(dict), Some(size)) = (dict, size) {
+            state.size = size;
+            state.font = self.font(&dict);
+        }
+    }
+
     /// The font hayro draws with when none is set, or the one set cannot be read: Helvetica.
     fn fallback(&self) -> Option<Font<'a>> {
         self.fonts.standard_font(
@@ -593,9 +608,8 @@ impl<'a> Walker<'a, '_> {
         let mut state = initial;
         let mut stack: Vec<State<'a>> = Vec::new();
         // The path being built: its operators (another may come between them, a text object
-        // drawn in the middle of a path), the box of its points in user space, and whether it
-        // clips.
-        let mut path: Option<(Vec<Range<usize>>, Option<KurboRect>)> = None;
+        // drawn in the middle of a path), what it covers, and whether it clips.
+        let mut path: Option<(Vec<Range<usize>>, Outline)> = None;
         let mut clips = false;
         // The sequences open when this content starts are its drawing's; those it leaves open
         // close with it.
@@ -609,34 +623,11 @@ impl<'a> Walker<'a, '_> {
                     _ => None,
                 }
             };
-            let points: Vec<(f64, f64)> = match operator {
-                b"m" | b"l" | b"c" | b"v" | b"y" => {
-                    let values: Vec<f64> = (0..args.len()).filter_map(number).collect();
-                    values
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|[x, y]| (*x, *y))
-                        .collect()
-                }
-                b"re" => match [0, 1, 2, 3].map(number) {
-                    [Some(x), Some(y), Some(w), Some(h)] => {
-                        vec![(x, y), (x + w, y), (x, y + h), (x + w, y + h)]
-                    }
-                    _ => Vec::new(),
-                },
-                _ => Vec::new(),
-            };
             if matches!(operator, b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h") {
-                let (ops, bounds) = path.get_or_insert((Vec::new(), None));
+                let (ops, outline) = path.get_or_insert_default();
                 ops.push(op.start..op.end);
-                for (x, y) in points {
-                    let p = state.ctm * Point::new(x, y);
-                    if p.x.is_finite() && p.y.is_finite() {
-                        let point = KurboRect::from_points(p, p);
-                        *bounds = Some(bounds.map_or(point, |b| b.union(point)));
-                    }
-                }
+                let numbers: Vec<f64> = (0..args.len()).filter_map(number).collect();
+                outline.add(operator, &numbers, state.ctm);
                 continue;
             }
             match operator {
@@ -655,17 +646,16 @@ impl<'a> Walker<'a, '_> {
                     // under an area whatever `paths` asks, so that none of it shows there.
                     let tiled = used.iter().any(|colour| colour.tiled);
                     let before = self.taken;
-                    if let Some((built, bounds)) = path.take()
+                    if let Some((built, mut outline)) = path.take()
                         && operator != b"n"
                         && (tiled || self.options.paths != PathRedaction::Keep)
-                        && let Some(bounds) = bounds
+                        && let Some(painted) = {
+                            if matches!(operator, b"s" | b"b" | b"b*") {
+                                outline.close();
+                            }
+                            outline.painted(stroked.then_some(&state.pen), state.ctm)
+                        }
                     {
-                        let reach = if stroked {
-                            line_reach(state.line_width, state.ctm)
-                        } else {
-                            Vec2::ZERO
-                        };
-                        let painted = bounds.inflate(reach.x, reach.y);
                         let taken = self.areas.iter().any(|area| {
                             if !tiled && self.options.paths == PathRedaction::Covered {
                                 area.contains_rect(painted)
@@ -731,7 +721,7 @@ impl<'a> Walker<'a, '_> {
                 }
                 b"sc" | b"cs" | b"g" | b"rg" | b"k" => state.fill_pattern = None,
                 b"SC" | b"CS" | b"G" | b"RG" | b"K" => state.stroke_pattern = None,
-                b"w" => state.line_width = number(0).unwrap_or(state.line_width),
+                b"w" | b"J" | b"j" | b"M" => state.pen.set(operator, number(0)),
                 b"BMC" => self.marked.push(None),
                 b"BDC" => {
                     // After the tag; `/Span /P 7 BDC` still names the texts of `/P`.
@@ -831,16 +821,9 @@ impl<'a> Walker<'a, '_> {
                     if let Some(Operand::Name(name)) = args.first()
                         && let Some(graphics) =
                             resources.ext_g_states.get::<HayroDict<'a>>(name.as_slice())
-                        && let Some(font) = graphics.get::<Array<'a>>(b"Font")
                     {
-                        let mut items =
-                            font.iter::<hayro_interpret::hayro_syntax::object::Object<'a>>();
-                        let dict = items.next().and_then(|o| o.into_dict());
-                        let size = items.next().and_then(|o| o.into_f32()).map(f64::from);
-                        if let (Some(dict), Some(size)) = (dict, size) {
-                            state.size = size;
-                            state.font = self.font(&dict);
-                        }
+                        state.pen.set_from(&graphics);
+                        self.set_font_from(&graphics, &mut state);
                     }
                 }
                 b"Tj" | b"TJ" | b"'" | b"\"" => {

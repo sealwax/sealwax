@@ -461,6 +461,31 @@ fn paths_painted_over_an_area_go_and_a_clip_keeps_clipping() {
     );
 }
 
+/// The area is 10 above a line 2 wide, and 4 above the end of two that make a point.
+#[test]
+fn a_line_goes_when_its_width_or_its_point_reaches_an_area() {
+    let states = "/ExtGState << /Wide << /LW 30 >> /Thin << /LW 2 >> /Blunt << /LJ 2 >> >>";
+    let line = "100 100 m 300 100 l S";
+    let point = "180 50 m 200 106 l 220 50 l S";
+    let area = Rect::from_corners(90.0, 110.0, 310.0, 200.0);
+    for (content, taken) in [
+        (format!("2 w {line}"), false),
+        (format!("30 w {line}"), true),
+        (format!("/Wide gs {line}"), true),
+        (format!("30 w /Thin gs {line}"), false),
+        (format!("/Wide gs q /Thin gs Q {line}"), true),
+        (format!("4 w {point}"), true),
+        (format!("4 w 2 j {point}"), false),
+        (format!("4 w /Blunt gs {point}"), false),
+        (format!("4 w 2 M {point}"), false),
+        (format!("4 w /Blunt gs 0 j {point}"), true),
+    ] {
+        let mut doc = page(&content, states, &[]);
+        let done = redact(&mut doc, 0, &[area], &RedactOptions::default()).unwrap();
+        assert_eq!(done.paths, usize::from(taken), "{content}");
+    }
+}
+
 /// A 4 x 2 RGB image, red, with a soft mask opaque everywhere; and a 8 x 2 stencil, all painted.
 fn picture_objects() -> Vec<String> {
     vec![

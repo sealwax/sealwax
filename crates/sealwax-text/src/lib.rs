@@ -28,6 +28,7 @@ mod jbig2;
 mod layout;
 mod lines;
 mod metrics;
+mod outline;
 mod redact;
 mod scan;
 mod timed;
