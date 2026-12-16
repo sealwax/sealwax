@@ -42,7 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         target:
-          [open, save, text, pdfa, annots, fields, xfdf, photos, compose, convert, structure, merge, raster, timestamp, revocation, verify]
+          [open, save, text, pdfa, annots, fields, xfdf, photos, compose, convert, html, structure, merge, raster, timestamp, revocation, verify]
         include:
           # The test photos seed the photos target; new inputs go to its own corpus.
           - target: photos
@@ -53,6 +53,8 @@ jobs:
           # The test document seeds the convert target.
           - target: convert
             seeds: ../crates/sealwax-convert/tests/data
+          - target: html
+            seeds: ../crates/sealwax-html/tests/data
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

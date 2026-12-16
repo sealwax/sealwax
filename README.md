@@ -32,6 +32,7 @@ worker.
 | **Building** | A new document from nothing, as test fixtures are: pages of a given size, crop box and user unit, text in the standard fonts (turned and painted through when asked, as a watermark is), lines, rectangles, links, fields, outline, information and XMP. JPEG and PNG images drawn in a rectangle on an existing page or fitted to new photo pages |
 | **Composition** | A new document written from pages another engine laid out: glyphs placed one by one, paths, clips, gradients, pictures, links; fonts (TrueType or CFF, from a file or a collection) embedded as subsets whose text reads back; tagged content and its structure tree, bookmarks |
 | **Conversion** | Word documents (DOCX) converted to PDF, in the Python package (`docx_to_pdf`): laid out by [docxide-pdf](https://github.com/sverrejb/docxide-pdf), written by the composition above with Word's structure tagged and its fonts embedded as subsets; what the PDF could not hold, and what the layout drew that sealwax does not take yet, counted; the fonts the document asks for that no face provides listed, and fonts can be supplied as file contents, the system's left out. The older binary `.doc` format is not read: save it as DOCX first. Convert documents you do not trust with `sealwax.isolated` |
+| **HTML to PDF** | `html_to_pdf` converts static HTML with print CSS, including page counters, searchable text, paths, embedded images, bookmarks and links. [Umbruch](https://github.com/manuel-rhdt/umbruch) lays out the pages and `sealwax-compose` writes them. Use data URIs for images. See [Python usage and limits](crates/sealwax-py/README.md#html-to-pdf) |
 | **Python** | Bindings for all of the above (Python 3.12+, `abi3`). The interpreter lock is released while sealwax works. An `isolated` helper runs an operation in a process of its own |
 | **WebAssembly** | The npm package `sealwax`, for browsers, web views, workers and Node: forms, annotations, rendering, text and drawings, redaction, pages, photos made PDF. It works on bytes in memory and never reaches the network ([its README](crates/sealwax-wasm/README.md)) |
 
@@ -109,6 +110,7 @@ pages = sealwax.read_geometry(data, max_pages=1000, limits=limits)
 archived, report = sealwax.pdfa_convert(data, level="3a", limits=limits)
 flattened = sealwax.flatten_bytes(data, limits=limits)
 converted, left_out = sealwax.docx_to_pdf(open("in.docx", "rb").read(), limits=limits)
+pdf, report = sealwax.html_to_pdf("<h1>Report</h1>", css="@page { size: A4 }", limits=limits)
 
 document = sealwax.Document.from_bytes(data, limits=limits)
 image = document.render_png(0, scale=150 / 72)  # PNG bytes, 150 dpi
@@ -185,6 +187,7 @@ sealwax glyphs in.pdf --out glyphs.jsonl
 | `crates/sealwax` | The facade crate: the document model, with `annots`, `compose`, `pdfa`, `raster`, `sign` and `text` modules |
 | `crates/sealwax-*` | One crate per area. `sealwax-cli` is the command line, `sealwax-py` the Python bindings, `sealwax-wasm` the npm package |
 | `crates/sealwax-convert` | Other formats converted to PDF: DOCX laid out by [docxide-pdf](https://github.com/sverrejb/docxide-pdf), written by `sealwax-compose`. On crates.io, and shipped in the Python package (`docx_to_pdf`). Its layout reads the documents' fonts with ttf-parser, which is no longer maintained, and its time is not bounded: convert documents you do not trust with `sealwax.isolated`. Needs Rust 1.97 |
+| `crates/sealwax-html` | Rust adapter for `html_to_pdf`, included in the Python build. Requires Rust 1.97. This crate is workspace-only while [Umbruch 0.9.1 is a Git dependency](https://github.com/manuel-rhdt/umbruch/issues/337) |
 | `fuzz/` | `cargo-fuzz` targets, one per entry point |
 | `benchmark/` | Hostile-input bench, and judges that check outputs with veraPDF, pyHanko, PDFium and qpdf |
 

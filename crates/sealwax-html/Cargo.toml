@@ -1,0 +1,31 @@
+[package]
+name = "sealwax-html"
+description = "Static HTML and print CSS laid out by Umbruch, written by sealwax-compose."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.97"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme.workspace = true
+# Umbruch 0.9.1 is not yet on crates.io. Keep sealwax-convert publishable independently.
+publish = false
+
+[dependencies]
+sealwax-core.workspace = true
+sealwax-compose.workspace = true
+# v0.9.1. No fontconfig or raster backend. AnyRender exposes the actual font programs.
+umbruch = { git = "https://github.com/manuel-rhdt/umbruch", rev = "834af439f219a81342b7b5bfd6cc98b4c6f53229", default-features = false, features = ["anyrender"] }
+anyrender = "0.15.1"
+kurbo = "0.13.1"
+peniko = "0.6"
+# Already used by sealwax-compose to compress PDF streams.
+flate2 = "1"
+# Umbruch uses HashMap::new even when its default features are disabled.
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
+
+[dev-dependencies]
+sealwax-text.workspace = true
+
+[lints]
+workspace = true
