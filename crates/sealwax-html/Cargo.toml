@@ -1,0 +1,29 @@
+[package]
+name = "sealwax-html"
+description = "Static HTML and print CSS laid out by Umbruch, written by sealwax-compose."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.97"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme.workspace = true
+keywords = ["pdf", "html", "css", "converter"]
+categories = ["text-processing", "rendering"]
+
+[dependencies]
+sealwax-core.workspace = true
+sealwax-compose.workspace = true
+# Pin the layout API until it stabilizes. AnyRender exposes the shaped glyphs and font data.
+umbruch = { version = "=0.9.2", default-features = false, features = ["anyrender"] }
+anyrender = "0.16.0"
+kurbo = "0.13.1"
+peniko = "0.6"
+# Already used by sealwax-compose to compress PDF streams.
+flate2 = "1"
+
+[dev-dependencies]
+sealwax-text.workspace = true
+
+[lints]
+workspace = true

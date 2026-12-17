@@ -6,6 +6,13 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Convert static HTML with print CSS using `sealwax.html_to_pdf` in Python and
+  `sealwax_html::html_to_pdf` in Rust. Umbruch 0.9.2 lays out the pages.
+  Sealwax writes searchable text, vector graphics, embedded images, bookmarks and links,
+  and reports missing glyphs and omitted items.
+
 ## [0.15.0] - 2026-12-09
 
 ### Fixed
