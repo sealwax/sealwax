@@ -17,8 +17,7 @@ capabilities are all welcome.
 You need:
 
 - Rust 1.97 or later (`rustup` installs it), with `clippy` and `rustfmt`. The core and CLI
-  build with 1.92. The conversion crates and Python bindings require 1.97. Cargo fetches the
-  pinned Umbruch source from GitHub for HTML conversion.
+  build with 1.92. The conversion crates and Python bindings require 1.97.
 - for the fuzz targets, a nightly toolchain and `cargo-fuzz`;
 - for the Python bindings, Python 3.12 or later and [uv](https://docs.astral.sh/uv/) (or pip and
   maturin).

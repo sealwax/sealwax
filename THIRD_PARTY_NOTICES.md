@@ -26,7 +26,7 @@ Format of an entry:
 ## Fonts embedded by Umbruch
 
 The Python module includes the fallback fonts built into
-[Umbruch 0.9.1](https://github.com/manuel-rhdt/umbruch/tree/834af439f219a81342b7b5bfd6cc98b4c6f53229/resources/fonts).
+[Umbruch 0.9.2](https://github.com/manuel-rhdt/umbruch/tree/0df4b59efeeb716b18457f2cee0a0fc918ee81b5/resources/fonts).
 The font data comes from the Rust dependency. The Python distribution includes these upstream
 licence texts in `crates/sealwax-py/licenses/` alongside the crate licences.
 

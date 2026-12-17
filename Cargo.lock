@@ -128,9 +128,9 @@ dependencies = [
 
 [[package]]
 name = "anyrender"
-version = "0.15.1"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47168b0b0e956ae636a62e1637622d425a846b24dfa941d36e93332e335fadf9"
+checksum = "ead7ef659da41a3b57213b8600e3761ab8f92a009111e1178702ce8671d812fe"
 dependencies = [
  "image_filters_types",
  "kurbo",
@@ -2189,7 +2189,6 @@ version = "0.15.0"
 dependencies = [
  "anyrender",
  "flate2",
- "hashbrown",
  "kurbo",
  "peniko",
  "sealwax-compose",
@@ -2790,8 +2789,9 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "umbruch"
-version = "0.9.1"
-source = "git+https://github.com/manuel-rhdt/umbruch?rev=834af439f219a81342b7b5bfd6cc98b4c6f53229#834af439f219a81342b7b5bfd6cc98b4c6f53229"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4d05b88e4c7f51a276ae9aca58903556973410f9f2623bb460fb0fa99f92dac"
 dependencies = [
  "anyrender",
  "clap",
@@ -2840,8 +2840,9 @@ dependencies = [
 
 [[package]]
 name = "umbruch_derive"
-version = "0.1.0"
-source = "git+https://github.com/manuel-rhdt/umbruch?rev=834af439f219a81342b7b5bfd6cc98b4c6f53229#834af439f219a81342b7b5bfd6cc98b4c6f53229"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9dc0712ac191050348e2a848865e748077d2972263979a5bb85b56c12fea04f2"
 dependencies = [
  "Inflector",
  "proc-macro2",
@@ -2851,8 +2852,9 @@ dependencies = [
 
 [[package]]
 name = "umbruch_paginate"
-version = "0.1.0"
-source = "git+https://github.com/manuel-rhdt/umbruch?rev=834af439f219a81342b7b5bfd6cc98b4c6f53229#834af439f219a81342b7b5bfd6cc98b4c6f53229"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab4e4b8226d00660f61fb1e3d64b8582334df08b3b7e30c06a70701b4e62f0f3"
 dependencies = [
  "hashbrown",
  "rustc-hash",
@@ -2861,7 +2863,8 @@ dependencies = [
 [[package]]
 name = "umbruch_usvg"
 version = "0.50.0"
-source = "git+https://github.com/manuel-rhdt/umbruch?rev=834af439f219a81342b7b5bfd6cc98b4c6f53229#834af439f219a81342b7b5bfd6cc98b4c6f53229"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0c26cd72259b8b1f82a198689b8dd39b72b3549261ebdb7f9fda973fff83dfc"
 dependencies = [
  "data-url",
  "flate2",

@@ -187,7 +187,7 @@ sealwax glyphs in.pdf --out glyphs.jsonl
 | `crates/sealwax` | The facade crate: the document model, with `annots`, `compose`, `pdfa`, `raster`, `sign` and `text` modules |
 | `crates/sealwax-*` | One crate per area. `sealwax-cli` is the command line, `sealwax-py` the Python bindings, `sealwax-wasm` the npm package |
 | `crates/sealwax-convert` | Other formats converted to PDF: DOCX laid out by [docxide-pdf](https://github.com/sverrejb/docxide-pdf), written by `sealwax-compose`. On crates.io, and shipped in the Python package (`docx_to_pdf`). Its layout reads the documents' fonts with ttf-parser, which is no longer maintained, and its time is not bounded: convert documents you do not trust with `sealwax.isolated`. Needs Rust 1.97 |
-| `crates/sealwax-html` | Rust adapter for `html_to_pdf`, included in the Python build. Requires Rust 1.97. This crate is workspace-only while [Umbruch 0.9.1 is a Git dependency](https://github.com/manuel-rhdt/umbruch/issues/337) |
+| `crates/sealwax-html` | Static HTML and print CSS laid out by [Umbruch](https://crates.io/crates/umbruch), written by `sealwax-compose`. Also available in Python as `html_to_pdf`. Needs Rust 1.97 |
 | `fuzz/` | `cargo-fuzz` targets, one per entry point |
 | `benchmark/` | Hostile-input bench, and judges that check outputs with veraPDF, pyHanko, PDFium and qpdf |
 
