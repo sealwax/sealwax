@@ -102,7 +102,8 @@ impl Document {
         self.inner.is_modified()
     }
 
-    /// The document saved in full: every reachable object rewritten, decrypted and renumbered.
+    /// The document saved in full: every reachable object rewritten and renumbered, decrypted
+    /// unless `encryption` says otherwise.
     ///
     /// `xref` is "stream" (cross-reference stream and object streams, the default) or "table".
     /// With `encryption` ("rc4-128", "aes-128" or "aes-256"), it is saved encrypted with the
@@ -113,6 +114,12 @@ impl Document {
     /// annotate, 256 fill forms, 512 extract for accessibility, 1024 assemble, 2048 print in
     /// high quality; all by default). `ValueError` for an encryption, a password or permissions
     /// it cannot take.
+    ///
+    /// With `encryption` "keep", it is saved with the encryption it came with, its passwords and
+    /// what its issuer allows unchanged. One that was not encrypted is saved so, and that is what
+    /// the bytes of `arrange` and `rebuilt_for_redaction` are, even made from an encrypted one.
+    /// PdfEncryptionNotKeptError when it asks for a password to open, even if it was given, or is
+    /// not encrypted, all of it, with RC4, AES-128 or AES-256.
     #[pyo3(signature = (*, xref="stream", encryption=None, owner_password=None, user_password="", permissions=None))]
     fn save<'py>(
         &self,
@@ -132,39 +139,33 @@ impl Document {
                 ));
             }
         };
-        let mut options = pdf::SaveOptions::default().xref(format);
-        if let Some(encryption) = encryption {
-            let cipher = match encryption {
-                "rc4-128" => pdf::Cipher::Rc4,
-                "aes-128" => pdf::Cipher::Aes128,
-                "aes-256" => pdf::Cipher::Aes256,
-                _ => {
-                    return Err(PyValueError::new_err(
-                        "encryption must be \"rc4-128\", \"aes-128\" or \"aes-256\"",
-                    ));
-                }
-            };
-            let owner_password = owner_password
-                .filter(|password| !password.is_empty())
-                .ok_or_else(|| {
-                    PyValueError::new_err("an encrypted save needs an owner password")
-                })?;
-            // The file key, salts and initialization vectors are drawn from the system's source.
-            let random: Vec<u8> = py.import("os")?.call_method1("urandom", (32,))?.extract()?;
-            let mut seed = [0u8; 32];
-            seed.copy_from_slice(&random[..32]);
-            options = options.encrypt(pdf::Encrypt {
-                cipher,
-                owner_password,
+        let options = pdf::SaveOptions::default().xref(format);
+        let anew = owner_password.is_some() || !user_password.is_empty() || permissions.is_some();
+        let options = match encryption {
+            Some("keep") if anew => {
+                return Err(PyValueError::new_err(
+                    "a document that keeps its encryption keeps its passwords and permissions",
+                ));
+            }
+            Some("keep") => options.keep_encryption(random_seed(py)?),
+            Some(name) => options.encrypt(pdf::Encrypt {
+                cipher: cipher(name)?,
+                owner_password: owner_password
+                    .filter(|password| !password.is_empty())
+                    .ok_or_else(|| {
+                        PyValueError::new_err("an encrypted save needs an owner password")
+                    })?,
                 user_password: user_password.to_owned(),
                 permissions: permissions.unwrap_or(pdf::PERMISSIONS),
-                seed,
-            });
-        } else if owner_password.is_some() || !user_password.is_empty() || permissions.is_some() {
-            return Err(PyValueError::new_err(
-                "passwords and permissions go with an encryption",
-            ));
-        }
+                seed: random_seed(py)?,
+            }),
+            None if anew => {
+                return Err(PyValueError::new_err(
+                    "passwords and permissions go with an encryption",
+                ));
+            }
+            None => options,
+        };
         let inner = &self.inner;
         let saved = run(py, || Ok(inner.save(&options)?))?;
         Ok(PyBytes::new(py, &saved))
@@ -190,6 +191,23 @@ impl Document {
     fn __repr__(&self) -> String {
         format!("Document(page_count={})", self.inner.page_count())
     }
+}
+
+/// The cipher `name` is that of.
+fn cipher(name: &str) -> PyResult<pdf::Cipher> {
+    match name {
+        "rc4-128" => Ok(pdf::Cipher::Rc4),
+        "aes-128" => Ok(pdf::Cipher::Aes128),
+        "aes-256" => Ok(pdf::Cipher::Aes256),
+        _ => Err(PyValueError::new_err(
+            "encryption must be \"keep\", \"rc4-128\", \"aes-128\" or \"aes-256\"",
+        )),
+    }
+}
+
+/// Bytes from the system's source: file keys, salts and initialization vectors are drawn from them.
+fn random_seed(py: Python<'_>) -> PyResult<[u8; 32]> {
+    py.import("os")?.call_method1("urandom", (32,))?.extract()
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

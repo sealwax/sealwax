@@ -638,6 +638,32 @@ test("links say where they lead, and pages their labels", () => {
   assert.throws(() => doc.links(2), RangeError);
 });
 
+test("a document filled keeps the encryption it came with, when asked", () => {
+  const issued = (name) => {
+    const url = new URL(`../../sealwax-core/tests/data/${name}.pdf`, import.meta.url);
+    return Document.fromBytes(new Uint8Array(readFileSync(url)));
+  };
+  for (const name of ["encrypted-rc4-40", "encrypted-rc4-128", "owner-protected", "encrypted-aes-256"]) {
+    const doc = issued(name);
+    const { encryption, permissions } = doc.metadata();
+    doc.addField({ name: "name", kind: "text", pageIndex: 0, rect: [10, 10, 200, 30] });
+    doc.fillFields({ name: "Été" });
+    for (const xref of ["stream", "table"]) {
+      const kept = Document.fromBytes(doc.save({ xref, encryption: "keep" }));
+      assert.equal(kept.metadata().encryption, encryption);
+      assert.deepEqual(kept.metadata().permissions, permissions);
+      assert.deepEqual(kept.fieldValues(), { name: ["Été"] });
+    }
+    assert.equal(Document.fromBytes(doc.save()).metadata().encryption, null);
+  }
+  // Each save draws its own vectors.
+  const doc = issued("encrypted-aes-256");
+  assert.notDeepEqual(doc.save({ encryption: "keep" }), doc.save({ encryption: "keep" }));
+  assert.throws(() => doc.save({ encryption: "aes-256" }), RangeError);
+  const plain = Document.fromBytes(form());
+  assert.deepEqual(plain.save({ encryption: "keep" }), plain.save());
+});
+
 test("an encrypted document is refused when asked, its sources too", () => {
   const protectedPdf = new Uint8Array(
     readFileSync(new URL("../../sealwax-core/tests/data/owner-protected.pdf", import.meta.url)),

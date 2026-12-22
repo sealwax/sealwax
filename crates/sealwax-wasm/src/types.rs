@@ -39,6 +39,13 @@ export interface OpenOptions {
 export interface SaveOptions {
   /** "stream" (cross-reference stream and object streams, the default) or "table". */
   xref?: "stream" | "table";
+  /**
+   * "keep": saved with the encryption the document came with, its passwords and what its issuer
+   * allows unchanged; one that was not encrypted is saved so. A `PdfEncryptionNotKeptError` when
+   * the document asks for a password to open, or is not encrypted, all of it, with RC4, AES-128 or
+   * AES-256. Left out, the document is saved without encryption.
+   */
+  encryption?: "keep";
 }
 
 /** x1, y1, x2, y2 in the page's default user space (points, y up). */

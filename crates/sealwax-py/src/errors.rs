@@ -62,6 +62,13 @@ create_exception!(
 
 create_exception!(
     sealwax,
+    PdfEncryptionNotKeptError,
+    PdfError,
+    "The PDF cannot be saved with the encryption it came with (`encryption=\"keep\"`)."
+);
+
+create_exception!(
+    sealwax,
     FieldNameTakenError,
     PdfError,
     "A field to create is named as one the form already has."
@@ -124,6 +131,7 @@ pub(crate) fn pdf_error(py: Python<'_>, error: &pdf::Error) -> PyErr {
     match error {
         pdf::Error::PasswordRequired => PdfPasswordError::new_err(message),
         pdf::Error::Encrypted => PdfEncryptedError::new_err(message),
+        pdf::Error::EncryptionNotKept { .. } => PdfEncryptionNotKeptError::new_err(message),
         pdf::Error::Malformed
         | pdf::Error::PagesMissing { .. }
         | pdf::Error::PageCountOutOfRange { .. }
@@ -206,6 +214,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("PdfReadError", py.get_type::<PdfReadError>())?;
     m.add("PdfPasswordError", py.get_type::<PdfPasswordError>())?;
     m.add("PdfEncryptedError", py.get_type::<PdfEncryptedError>())?;
+    m.add(
+        "PdfEncryptionNotKeptError",
+        py.get_type::<PdfEncryptionNotKeptError>(),
+    )?;
     m.add("PdfLimitError", py.get_type::<PdfLimitError>())?;
     m.add("PdfTimeoutError", py.get_type::<PdfTimeoutError>())?;
     m.add("XfdfError", py.get_type::<XfdfError>())?;
