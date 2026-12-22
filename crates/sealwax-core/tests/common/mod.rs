@@ -44,3 +44,11 @@ pub fn pdf_bytes(objects: &[(u32, Vec<u8>)], break_xref: bool, trailer: &str) ->
     );
     out
 }
+
+/// `data` with its last `startxref` leading nowhere: the file is to repair.
+pub fn damaged(data: &[u8]) -> Vec<u8> {
+    let at = data.windows(9).rposition(|it| it == b"startxref");
+    let mut data = data[..at.expect("a PDF ends with startxref")].to_vec();
+    data.extend(b"startxref\n7\n%%EOF\n");
+    data
+}

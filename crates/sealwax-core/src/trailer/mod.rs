@@ -4,17 +4,19 @@
 //! needs where the last cross-reference section starts (its `/Prev`) and its kind, since an
 //! update is written in the same kind as the section it follows.
 
+mod section;
+
 use std::collections::HashSet;
 
 use hayro_syntax::Pdf;
 use hayro_syntax::object::{Dict as HayroDict, Stream as HayroStream};
-use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 
-use crate::limits::Limits;
-use crate::object::{Converter, Dict, ObjId, Object, StreamData};
+use crate::limits::{Limits, last_section, last_trailer};
+use crate::object::{Dict, ObjId, Object};
 
-/// How many bytes from the end `startxref` is looked for in.
-const STARTXREF_WINDOW: usize = 4096;
+use section::{
+    after_last_keyword, converted, names, read_dict, read_section, section_at, startxref,
+};
 
 /// Entries of one section checked at most before an incremental save; beyond, the section is
 /// not trusted.
@@ -35,39 +37,55 @@ pub(crate) enum XrefKind {
 /// The trailer of the last cross-reference section of the input.
 #[derive(Debug, Clone)]
 pub(crate) struct BaseTrailer {
-    /// Offset of the last section, when `startxref` points at one that reads and that names the
-    /// catalog hayro opened. `None` means the cross-reference had to be repaired. Its entries
-    /// are only checked by [`BaseTrailer::is_sound`].
+    /// Offset of the last section, when it has [`BaseTrailer::dict`]. `None` when that is of
+    /// another, the cross-reference having to be repaired, and when `startxref` is too far from the
+    /// end for others to find it. Its entries are only checked by [`BaseTrailer::is_sound`].
     pub(crate) startxref: Option<usize>,
     pub(crate) kind: XrefKind,
     /// The trailer dictionary (of the cross-reference stream, for that kind). Empty when none
-    /// matching the catalog was found.
+    /// matching the catalog was found, or it cannot be read.
     pub(crate) dict: Dict,
 }
 
 impl BaseTrailer {
-    pub(crate) fn read(data: &[u8], root: ObjId) -> Self {
-        let names_root = |dict: &Dict| dict.get(b"Root").and_then(Object::as_ref_id) == Some(root);
-        if let Some(offset) = startxref(data)
-            && let Some((kind, dict)) = section_at(data, offset)
-            && names_root(&dict)
-        {
-            return Self {
-                startxref: Some(offset),
-                kind,
-                dict,
-            };
-        }
-        // Repaired file: the last `trailer` keyword, if it names the same catalog.
-        let dict = rfind(data, b"trailer", data.len())
-            .and_then(|at| dict_at(data, at + b"trailer".len()))
-            .filter(names_root)
-            .unwrap_or_default();
-        Self {
-            startxref: None,
-            kind: XrefKind::Table,
-            dict,
-        }
+    /// The trailer hayro opened `pdf` with, its catalog being `root`: that of the last section when
+    /// it surely reads the document from there (`is_sound`). Otherwise it may have taken the last
+    /// of the file that leads to that catalog, be it that of a table or of a stream: of the two,
+    /// the one that says the document is encrypted counts.
+    ///
+    /// # Errors
+    /// As reading the file from start to end, when its cross-reference had to be repaired, and
+    /// [`crate::Error::LimitExceeded`] when that of an encrypted document nests deeper than sealwax
+    /// accepts: passing over it, the document would seem not to be encrypted.
+    pub(crate) fn read(pdf: &Pdf, is_sound: bool, limits: &Limits) -> crate::Result<Self> {
+        let (data, root) = (pdf.data().as_ref(), pdf.xref().root_id());
+        let encrypted = |dict: &HayroDict<'_>| dict.contains_key(b"Encrypt");
+        // hayro looks for `startxref` in the whole file.
+        let section = last_section(data).and_then(|at| read_section(data, at));
+        let section = section.filter(|(_, dict)| names(dict, root));
+        let of_section = section.as_ref().map(|(_, dict)| dict.clone());
+        let found = match of_section {
+            Some(dict) if is_sound || encrypted(&dict) => Some(dict),
+            of_section => {
+                let last = last_trailer(data, root, limits)?;
+                let last = last.and_then(|at| read_dict(data, at));
+                let of_section = of_section.filter(|_| !last.as_ref().is_some_and(encrypted));
+                of_section
+                    .or(last)
+                    .or_else(|| after_last_keyword(data, root))
+            }
+        };
+        // An update can follow the last section when it is what the document was read with, and is
+        // near the end, where others look for it.
+        let last = section.filter(|(_, dict)| found.as_ref() == Some(dict));
+        Ok(Self {
+            startxref: last.as_ref().and_then(|_| startxref(data)),
+            kind: last.map_or(XrefKind::Table, |(kind, _)| kind),
+            dict: match found.map(|dict| (encrypted(&dict), converted(&dict))) {
+                None | Some((false, Err(_))) => Dict::default(),
+                Some((_, dict)) => dict?,
+            },
+        })
     }
 
     pub(crate) fn revisions_after(
@@ -325,59 +343,4 @@ fn read_unsigned(data: &[u8], at: &mut usize) -> Option<u64> {
         *at += 1;
     }
     (*at > start).then_some(value)
-}
-
-/// The offset `startxref` gives, if it is inside the file.
-fn startxref(data: &[u8]) -> Option<usize> {
-    let at = rfind(data, b"startxref", STARTXREF_WINDOW)?;
-    let mut reader = Reader::new(data.get(at + b"startxref".len()..)?);
-    reader.skip_white_spaces_and_comments();
-    let offset = usize::try_from(reader.read_without_context::<i64>()?).ok()?;
-    (offset < data.len()).then_some(offset)
-}
-
-/// The cross-reference section at `offset`: a table and its trailer, or a stream's dictionary.
-fn section_at(data: &[u8], offset: usize) -> Option<(XrefKind, Dict)> {
-    let mut reader = Reader::new(data.get(offset..)?);
-    reader.skip_white_spaces_and_comments();
-    let start = offset + reader.offset();
-    if data.get(start..)?.starts_with(b"xref") {
-        let trailer = find(data, b"trailer", start)?;
-        return Some((XrefKind::Table, dict_at(data, trailer + b"trailer".len())?));
-    }
-    // `N G obj << /Type /XRef ... >> stream`
-    let header = data.get(..data.len().min(start + 64))?;
-    let obj = find(header, b"obj", start)?;
-    let dict = dict_at(data, obj + b"obj".len())?;
-    (dict.get(b"Type").and_then(Object::as_name) == Some(b"XRef"))
-        .then_some((XrefKind::Stream, dict))
-}
-
-/// The dictionary that starts at `offset`, after white space. References are kept as such.
-fn dict_at(data: &[u8], offset: usize) -> Option<Dict> {
-    let mut reader = Reader::new(data.get(offset..)?);
-    reader.skip_white_spaces_and_comments();
-    let dict = reader.read_with_context::<HayroDict<'_>>(&ReaderContext::dummy())?;
-    let converter = Converter {
-        decrypted: false,
-        stream_data: StreamData::Skip,
-    };
-    converter.dict_of(&dict).ok()
-}
-
-/// Last occurrence of `needle` within the `window` last bytes.
-fn rfind(data: &[u8], needle: &[u8], window: usize) -> Option<usize> {
-    let start = data.len().saturating_sub(window);
-    data.get(start..)?
-        .windows(needle.len())
-        .rposition(|w| w == needle)
-        .map(|at| start + at)
-}
-
-/// First occurrence of `needle` at or after `from`.
-fn find(data: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    data.get(from..)?
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .map(|at| from + at)
 }

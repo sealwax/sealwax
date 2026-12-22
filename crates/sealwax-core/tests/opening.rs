@@ -88,15 +88,6 @@ fn encrypted(cipher: Cipher, user: &str) -> Vec<u8> {
     saved
 }
 
-/// `data` with its last `startxref` leading nowhere.
-fn damaged(data: &[u8]) -> Vec<u8> {
-    let mut data = data.to_vec();
-    let at = data.windows(9).rposition(|it| it == b"startxref").unwrap();
-    data.truncate(at);
-    data.extend(b"startxref\n7\n%%EOF\n");
-    data
-}
-
 #[test]
 fn the_object_streams_of_an_encrypted_document_are_bounded() {
     let mut small = Limits::default();
@@ -104,7 +95,10 @@ fn the_object_streams_of_an_encrypted_document_are_bounded() {
     for cipher in [Cipher::Rc4, Cipher::Aes128, Cipher::Aes256] {
         for user in ["", "user"] {
             let whole = encrypted(cipher, user);
-            for (state, data) in [("whole", whole.clone()), ("damaged", damaged(&whole))] {
+            for (state, data) in [
+                ("whole", whole.clone()),
+                ("damaged", common::damaged(&whole)),
+            ] {
                 let case = format!("{cipher:?} {user:?} {state}");
                 let with = OpenOptions::default().password(user);
                 assert_eq!(opened(&data, &with), Ok(1), "{case}");

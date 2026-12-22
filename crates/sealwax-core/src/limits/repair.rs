@@ -6,9 +6,9 @@ use std::ops::Range;
 use hayro_syntax::object::{Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt as _};
 
-use super::exceeded;
 use super::opening::Encryption;
 use super::work::{Work, read_in_vain};
+use super::{Limits, exceeded};
 use crate::error::Result;
 
 /// How many ways a document may be said to be encrypted: its revisions keep one.
@@ -29,10 +29,27 @@ pub(super) struct Found {
     pub(super) typed: Vec<(usize, Option<u32>)>,
     /// The catalogs, with how many trailers name each.
     pub(super) catalogs: HashMap<ObjectIdentifier, u64>,
+    /// Where the last trailer that names each catalog starts.
+    trailers: HashMap<ObjectIdentifier, usize>,
     /// The last dictionary that says it is a catalog, when no trailer leads to one.
     pub(super) last_catalog: Option<u32>,
     /// How the trailers say the document is encrypted.
     pub(super) encryptions: Vec<Encryption>,
+}
+
+/// Where the trailer of a file to repair starts in `data`: hayro takes the last dictionary that
+/// names a catalog it can use, `catalog`, be it that of a table or of a cross-reference stream.
+///
+/// # Errors
+/// [`crate::Error::LimitExceeded`] when that takes reading the file too many times over, and
+/// [`crate::Error::Timeout`].
+pub(crate) fn last_trailer(
+    data: &[u8],
+    catalog: ObjectIdentifier,
+    limits: &Limits,
+) -> Result<Option<usize>> {
+    let found = scan(data, &mut Work::new(data.len(), limits))?;
+    Ok(found.trailers.get(&catalog).copied())
 }
 
 struct Scan<'d, 'w> {
@@ -99,6 +116,7 @@ impl Scan<'_, '_> {
         self.work.read(self.reader.offset() - start)?;
         if let Some(MaybeRef::Ref(catalog)) = dict.get_raw::<Object<'_>>(b"Root") {
             *self.found.catalogs.entry(catalog.into()).or_default() += 1;
+            self.found.trailers.insert(catalog.into(), start);
             self.encryption(&dict)?;
         }
         if dict.get::<Name<'_>>(b"Type").as_deref() == Some(b"Catalog") {
@@ -119,7 +137,7 @@ impl Scan<'_, '_> {
             && !self.found.encryptions.contains(&encryption)
         {
             self.found.encryptions.push(encryption);
-            if self.found.encryptions.len() > MAX_ENCRYPTIONS {
+            if self.found.encryptions.len() > MAX_ENCRYPTIONS && self.work.is_bounded() {
                 return Err(exceeded("trailers"));
             }
         }

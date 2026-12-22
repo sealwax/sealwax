@@ -15,17 +15,26 @@ use hayro_syntax::{LoadPdfError, Pdf};
 use super::cross_reference::Objects;
 use super::named::written;
 use super::page_tree;
-use super::structure::{Facts, check_structure_streams};
+use super::structure::{Facts, check_structure_streams, starts_from_last_section};
 use super::{Limits, exceeded};
 use crate::error::{Error, Result};
 
 /// The number of the catalog written after the document; its pages have the next one.
 const CATALOG: u32 = 2_000_000_000;
 
+/// A document checked.
+pub(crate) struct Checked {
+    pub(crate) data: Vec<u8>,
+    /// Whether hayro surely reads it from its last cross-reference section. Otherwise it may look
+    /// for a trailer in the whole file.
+    pub(crate) is_sound: bool,
+}
+
 /// Check what hayro reads to open the document in `data`, and give it back.
-pub(crate) fn check_opening(data: Vec<u8>, password: &str, limits: &Limits) -> Result<Vec<u8>> {
+pub(crate) fn check_opening(data: Vec<u8>, password: &str, limits: &Limits) -> Result<Checked> {
     let Some(facts) = check_structure_streams(&data, limits)? else {
-        return Ok(data);
+        let is_sound = starts_from_last_section(&data, limits)?;
+        return Ok(Checked { data, is_sound });
     };
     let mut data = data;
     let mut encryption = None;
@@ -43,11 +52,13 @@ pub(crate) fn check_opening(data: Vec<u8>, password: &str, limits: &Limits) -> R
         encryption.map_or("", |it| it.entries.as_str()),
         previous.unwrap_or_default()
     );
-    with_own_catalog(data, &[], &trailer, password, |pdf| match pdf {
+    let data = with_own_catalog(data, &[], &trailer, password, |pdf| match pdf {
         Ok(pdf) => page_tree::check(pdf, &facts.catalogs, limits),
         // hayro does not open the document either, or says why.
         Err(_) => Ok(()),
-    })
+    })?;
+    let is_sound = facts.is_sound;
+    Ok(Checked { data, is_sound })
 }
 
 /// How a trailer says a document is encrypted.
