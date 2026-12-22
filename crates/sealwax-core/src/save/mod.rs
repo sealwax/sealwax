@@ -1,8 +1,9 @@
 //! Saving a document: in full, or as an incremental update.
 //!
 //! - **Full:** every object reachable from the trailer (`/Root`, `/Info`), renumbered from 1
-//!   in breadth-first order, decrypted, stream data copied as is (still encoded). Unreachable
-//!   objects are dropped and references to missing objects become `null`.
+//!   in breadth-first order, decrypted, or encrypted as the options say, stream data copied as is
+//!   (still encoded). Unreachable objects are dropped and references to missing objects become
+//!   `null`.
 //! - **Incremental:** the input bytes untouched, then the modified and added objects, then a
 //!   cross-reference section of the same kind as the last one, whose `/Prev` points to it.
 
@@ -106,7 +107,7 @@ pub(crate) fn full(doc: &Document, options: &SaveOptions) -> Result<Vec<u8>> {
     let new_catalog = refs.map(catalog).ok_or(Error::Malformed)?;
 
     let known_id = doc.base_trailer().id().map(|(first, _)| first);
-    let mut encrypted = Encrypted::of(options, known_id.as_deref(), count + 1)?;
+    let mut encrypted = Encrypted::of(options, &source, &refs, known_id.as_deref(), count + 1)?;
     let first_object_stream = count + 1 + u32::from(encrypted.is_some());
 
     let mut out = HEADER.to_vec();
@@ -118,8 +119,9 @@ pub(crate) fn full(doc: &Document, options: &SaveOptions) -> Result<Vec<u8>> {
         }
         // Every object of `order` was read in the first pass.
         let object = source.load(*old)?.unwrap_or(Object::Null);
+        let encrypted_catalog = encrypted.is_some() && *old == catalog;
         let security = encrypted.as_mut().map(|encrypted| &mut encrypted.security);
-        if packs(options, &object, *old == catalog) {
+        if packs(options, &object, encrypted_catalog) {
             // Its strings are encrypted with the object stream it goes in.
             packer.push(number, &object, &refs, &mut out, &mut entries, security);
         } else {
@@ -161,8 +163,7 @@ pub(crate) fn full(doc: &Document, options: &SaveOptions) -> Result<Vec<u8>> {
     let size = xref_number.unwrap_or(packer.next_number - 1) + 1;
     trailer.insert("Size", size);
     finish(&mut out, kind, entries, trailer, xref_number);
-    let password = options.encrypt.as_ref().map(|e| e.user_password.as_str());
-    check(doc, &out, false, password)?;
+    check(doc, &out, false, options.password())?;
     Ok(out)
 }
 
@@ -215,14 +216,12 @@ pub(crate) fn keeping_numbers(doc: &Document) -> Result<Vec<u8>> {
 ///
 /// The document's deadline holds for this reading too, and is checked once more before the save
 /// is returned.
-fn check(doc: &Document, out: &[u8], incremental: bool, password: Option<&str>) -> Result<()> {
-    let mut options = OpenOptions::default().limits(Limits {
+fn check(doc: &Document, out: &[u8], incremental: bool, password: &str) -> Result<()> {
+    let limits = Limits {
         deadline: doc.limits().deadline,
         ..Limits::default()
-    });
-    if let Some(password) = password {
-        options = options.password(password.to_owned());
-    }
+    };
+    let options = OpenOptions::default().limits(limits).password(password);
     let saved = Document::open(out.to_vec(), &options).map_err(|error| match error {
         Error::Timeout => Error::Timeout,
         _ => Error::SaveCheck {
@@ -283,7 +282,6 @@ pub(crate) fn visit_refs(object: &Object, found: &mut impl FnMut(ObjId)) {
 ///
 /// The catalog of an encrypted save stays out: readers exist that do not open an encrypted file
 /// whose catalog is in an object stream (qpdf keeps it out too, for Adobe Reader 8.0.0).
-fn packs(options: &SaveOptions, object: &Object, is_catalog: bool) -> bool {
-    let encrypted_catalog = is_catalog && options.encrypt.is_some();
+fn packs(options: &SaveOptions, object: &Object, encrypted_catalog: bool) -> bool {
     options.xref == XrefFormat::Stream && !matches!(object, Object::Stream(_)) && !encrypted_catalog
 }

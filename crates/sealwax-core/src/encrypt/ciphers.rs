@@ -1,11 +1,11 @@
 //! What the standard security handler is made of (ISO 32000-2, 7.6.4): its ciphers, its hash, the
 //! passwords as it takes them, and the random bytes it is given.
 
-use aes::cipher::{BlockCipherEncrypt, KeyInit};
+use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes256};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
-/// The padding a password of revisions 3 and 4 is completed with (ISO 32000-2, 7.6.4.3.2).
+/// The padding a password of revisions 2 to 4 is completed with (ISO 32000-2, 7.6.4.3.2).
 pub(super) const PADDING: [u8; 32] = [
     0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
     0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
@@ -84,6 +84,26 @@ pub(super) fn aes_cbc(key: &[u8], iv: [u8; 16], data: &[u8], padded: bool) -> Ve
         out.extend_from_slice(block.as_slice());
     }
     out
+}
+
+/// `data`, whole blocks, decrypted with AES-256 in CBC mode, with neither vector nor padding.
+pub(super) fn aes256_cbc_open(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    let cipher = Aes256::new_from_slice(key).ok()?;
+    let mut out = Vec::with_capacity(data.len());
+    let mut previous = [0u8; 16];
+    for chunk in data.as_chunks::<16>().0 {
+        let mut block = aes::Block::default();
+        block.copy_from_slice(chunk);
+        cipher.decrypt_block(&mut block);
+        out.extend(
+            block
+                .iter()
+                .zip(previous)
+                .map(|(byte, before)| byte ^ before),
+        );
+        previous = *chunk;
+    }
+    Some(out)
 }
 
 /// A password of revisions 3 and 4: its characters as bytes (`?` past Latin-1), cut or padded

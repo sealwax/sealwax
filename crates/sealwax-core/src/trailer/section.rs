@@ -1,6 +1,8 @@
 //! Where the last cross-reference section of a file is, and its trailer, read from its bytes.
 
-use hayro_syntax::object::{Dict as HayroDict, Name as HayroName, ObjectIdentifier};
+use hayro_syntax::object::{
+    Dict as HayroDict, Name as HayroName, ObjectIdentifier, String as HayroString,
+};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 
 use super::XrefKind;
@@ -64,6 +66,14 @@ pub(super) fn read_dict(data: &[u8], offset: usize) -> Option<HayroDict<'_>> {
     let mut reader = Reader::new(data.get(offset..)?);
     reader.skip_white_spaces_and_comments();
     reader.read_with_context::<HayroDict<'_>>(&ReaderContext::dummy())
+}
+
+/// The string `data` starts with, as it is written.
+pub(super) fn string_at_start(data: &[u8]) -> Option<Vec<u8>> {
+    let mut reader = Reader::new(data);
+    reader.skip_white_spaces_and_comments();
+    let string = reader.read_with_context::<HayroString<'_>>(&ReaderContext::dummy())?;
+    Some(string.as_bytes().to_vec())
 }
 
 /// `dict`, its references kept as such.

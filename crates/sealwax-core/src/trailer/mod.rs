@@ -9,13 +9,14 @@ mod section;
 use std::collections::HashSet;
 
 use hayro_syntax::Pdf;
-use hayro_syntax::object::{Dict as HayroDict, Stream as HayroStream};
+use hayro_syntax::object::{Array as HayroArray, Dict as HayroDict, Stream as HayroStream};
 
 use crate::limits::{Limits, last_section, last_trailer};
 use crate::object::{Dict, ObjId, Object};
 
 use section::{
     after_last_keyword, converted, names, read_dict, read_section, section_at, startxref,
+    string_at_start,
 };
 
 /// Entries of one section checked at most before an incremental save; beyond, the section is
@@ -127,6 +128,22 @@ impl BaseTrailer {
         }
     }
 
+    /// The first identifier as the key of an encrypted document is derived from it: empty when there
+    /// is none, whatever the second one is.
+    pub(crate) fn key_id(&self, pdf: &Pdf) -> Vec<u8> {
+        let first = |items: &[Object]| items.first()?.as_string().map(<[u8]>::to_vec);
+        let id = match self.dict.get(b"ID") {
+            Some(Object::Array(items)) => first(items),
+            // As any other object, it would come decrypted.
+            Some(Object::Ref(id)) => {
+                let items = pdf.xref().get::<HayroArray<'_>>(id.to_hayro());
+                items.and_then(|items| string_at_start(items.data()))
+            }
+            _ => None,
+        };
+        id.unwrap_or_default()
+    }
+
     /// `/Size`: one more than the highest object number of the file.
     pub(crate) fn size(&self) -> Option<u32> {
         self.dict
@@ -142,6 +159,19 @@ impl BaseTrailer {
     /// `/Encrypt`, as written: a reference, most often.
     pub(crate) fn encrypt(&self) -> Option<&Object> {
         self.dict.get(b"Encrypt")
+    }
+
+    /// The `/Encrypt` dictionary as the file writes it. Read as any other object of `pdf`, its
+    /// strings would come decrypted, and they never were encrypted.
+    pub(crate) fn encrypt_as_written(&self, pdf: &Pdf) -> Option<Dict> {
+        match self.encrypt()? {
+            Object::Dict(dict) => Some(dict.clone()),
+            Object::Ref(id) => {
+                let dict = pdf.xref().get::<HayroDict<'_>>(id.to_hayro())?;
+                converted(&read_dict(dict.data(), 0)?).ok()
+            }
+            _ => None,
+        }
     }
 
     /// Whether every object the last section says is in use starts where it says. A section

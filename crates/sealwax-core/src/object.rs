@@ -14,6 +14,9 @@ use crate::error::{Error, Result};
 /// already; this keeps the conversion's recursion bounded whatever the source.
 const MAX_NESTING: usize = 256;
 
+/// How long the filters of a stream and their parameters may be to be copied into it.
+const MAX_FILTER_BYTES: usize = 1024;
+
 /// The number and generation of an indirect object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjId {
@@ -486,10 +489,44 @@ impl Converter {
             .map(Dict::from_entries)
     }
 
+    /// Write in `dict`, copied from that of `stream`, its filters when they are in another object
+    /// and the first one is `/Crypt`, and their parameters: [`drop_crypt_filter`] takes them out.
+    fn bring_crypt_filter(&self, stream: &hayro::Stream<'_>, dict: &mut Dict) -> Result<()> {
+        let crypt = || Object::Name(Name::from("Crypt"));
+        let is_crypt = |name: Option<hayro::Name<'_>>| name.as_deref() == Some(b"Crypt");
+        let (filters, parameters) = (&b"Filter"[..], &b"DecodeParms"[..]);
+        match stream.dict().get::<hayro::Object<'_>>(filters) {
+            Some(hayro::Object::Name(name)) if is_crypt(Some(name.clone())) => {
+                dict.insert(filters, crypt());
+            }
+            Some(hayro::Object::Array(names)) if is_crypt(names.iter().next()) => {
+                let given = stream.dict().get::<hayro::Array<'_>>(parameters);
+                let length = given.as_ref().map_or(0, |given| given.data().len());
+                // Many streams may refer to the same ones, and each gets a copy.
+                if names.data().len() + length > MAX_FILTER_BYTES {
+                    return Ok(());
+                }
+                let after_first = |first, items: &hayro::Array<'_>| {
+                    let others = items.raw_iter().skip(1);
+                    let others = others.map(|item| self.maybe_ref(item, 1));
+                    let items = std::iter::once(Ok(first)).chain(others);
+                    items.collect::<Result<_>>().map(Object::Array)
+                };
+                dict.insert(filters, after_first(crypt(), &names)?);
+                if let Some(given) = given {
+                    dict.insert(parameters, after_first(Object::Null, &given)?);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn stream(&self, stream: &hayro::Stream<'_>) -> Result<Stream> {
         let mut dict = self.dict(stream.dict(), 1)?;
         dict.remove(b"Length");
         if self.decrypted {
+            self.bring_crypt_filter(stream, &mut dict)?;
             drop_crypt_filter(&mut dict);
         }
         let data = match self.stream_data {
@@ -514,9 +551,9 @@ fn number_of(number: hayro::Number) -> Object {
     }
 }
 
-/// Once the data is decrypted, a leading `/Crypt` filter (ISO 32000-1, 7.4.10) and its
-/// parameters no longer apply.
-fn drop_crypt_filter(dict: &mut Dict) {
+/// Once the data is decrypted, or is to be encrypted as the rest of a document, a leading `/Crypt`
+/// filter (ISO 32000-1, 7.4.10) and its parameters no longer apply.
+pub(crate) fn drop_crypt_filter(dict: &mut Dict) {
     let leading_crypt = match dict.get(b"Filter") {
         Some(Object::Name(name)) => name.0 == b"Crypt",
         Some(Object::Array(filters)) => filters.first().and_then(Object::as_name) == Some(b"Crypt"),

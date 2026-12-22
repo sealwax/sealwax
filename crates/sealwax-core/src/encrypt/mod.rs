@@ -1,19 +1,25 @@
 //! Saving encrypted with the standard security handler (ISO 32000-2, 7.6.4): RC4 with a 128-bit
 //! key (revision 3), AES-128 (revision 4) or AES-256 (revision 6), an owner password and a user
-//! password (empty: the document opens without one), and the permissions granted.
+//! password (empty: the document opens without one), and the permissions granted. Or with the
+//! encryption the document came with ([`crate::SaveOptions::keep_encryption`]): its `/Encrypt`
+//! dictionary as its file writes it, so its passwords and what it allows, and its file key.
 //!
 //! The randomness the AES-256 file key, the salts and the initialization vectors take is drawn
 //! from 32 bytes the caller gives ([`Encrypt::seed`]): this crate reads no source of its own.
 
 mod ciphers;
+mod md5_key;
+mod written;
 
 use std::fmt;
 
 use md5::{Digest, Md5};
 
-use self::ciphers::{Draw, PADDING, aes_cbc, hash_r6, padded, rc4, utf8_password};
+use self::ciphers::{Draw, aes_cbc, hash_r6, padded, rc4, utf8_password};
+use self::md5_key::Md5Key;
+use self::written::Written;
 use crate::error::{Error, Result};
-use crate::object::{Dict, Name, Object, Stream};
+use crate::object::{Dict, Name, Object, Stream, drop_crypt_filter};
 
 /// The permission bits a document may grant (ISO 32000-2, table 22): print, modify, copy,
 /// annotate, fill forms, extract for accessibility, assemble, print in high quality.
@@ -63,8 +69,18 @@ pub(crate) struct Security {
     cipher: Cipher,
     key: Vec<u8>,
     draw: Draw,
+    /// The metadata stream, when it is left in the clear.
+    clear: Option<Clear>,
     /// The `/Encrypt` dictionary.
     pub(crate) dict: Dict,
+}
+
+/// A stream left in the clear.
+pub(crate) struct Clear {
+    /// Its number once saved.
+    pub(crate) number: u32,
+    /// The entries that say so, in the place of those of its dictionary.
+    pub(crate) entries: Dict,
 }
 
 impl Security {
@@ -96,6 +112,34 @@ impl Security {
             cipher: encrypt.cipher,
             key,
             draw,
+            clear: None,
+            dict,
+        })
+    }
+
+    /// The encryption a document came with: `dict` is its `/Encrypt` dictionary as its file writes
+    /// it, `id` its first identifier, and `metadata` its metadata, in case it is left in the clear.
+    ///
+    /// # Errors
+    /// [`Error::EncryptionNotKept`] when the document asks for a password, or is not encrypted,
+    /// all of it, as [`Security::new`] can.
+    pub(crate) fn kept(
+        dict: Dict,
+        id: &[u8],
+        metadata: Option<Clear>,
+        seed: [u8; 32],
+    ) -> Result<Self> {
+        let written = Written::read(&dict).ok_or(Error::EncryptionNotKept {
+            what: "its strings and streams are not all encrypted with RC4, AES-128 or AES-256",
+        })?;
+        let key = written.file_key(id).ok_or(Error::EncryptionNotKept {
+            what: "its user password is not empty",
+        })?;
+        Ok(Self {
+            cipher: written.cipher,
+            key,
+            draw: Draw::new(seed),
+            clear: metadata.filter(|_| written.leaves_metadata_clear()),
             dict,
         })
     }
@@ -110,7 +154,8 @@ impl Security {
             if aes {
                 hasher.update(b"sAlT");
             }
-            hasher.finalize()[..16].to_vec()
+            // Five bytes more than the file key, 16 at most (ISO 32000-2, algorithm 1).
+            hasher.finalize()[..(self.key.len() + 5).min(16)].to_vec()
         };
         match self.cipher {
             Cipher::Rc4 => rc4(&object_key(false), data),
@@ -138,10 +183,20 @@ impl Security {
                 Object::Array(items.iter().map(|item| self.object(number, item)).collect())
             }
             Object::Dict(dict) => Object::Dict(self.dict_of(number, dict)),
-            Object::Stream(stream) => Object::Stream(Stream {
-                dict: self.dict_of(number, &stream.dict),
-                data: self.bytes(number, &stream.data),
-            }),
+            Object::Stream(stream) => {
+                let mut dict = self.dict_of(number, &stream.dict);
+                let clear = self.clear.as_ref().filter(|clear| clear.number == number);
+                let data = if let Some(clear) = clear {
+                    for (key, value) in clear.entries.iter() {
+                        dict.insert(key.clone(), value.clone());
+                    }
+                    stream.data.clone()
+                } else {
+                    drop_crypt_filter(&mut dict);
+                    self.bytes(number, &stream.data)
+                };
+                Object::Stream(Stream { dict, data })
+            }
             other => other.clone(),
         }
     }
@@ -184,27 +239,17 @@ fn revision_3_or_4(
         let key: Vec<u8> = owner_key[..16].iter().map(|b| b ^ i).collect();
         o = rc4(&key, &o);
     }
-    // Algorithm 2: the file key.
-    let mut file_key = Md5::new()
-        .chain_update(padded(&encrypt.user_password))
-        .chain_update(&o)
-        .chain_update(p.to_le_bytes())
-        .chain_update(id)
-        .finalize()
-        .to_vec();
-    for _ in 0..50 {
-        file_key = Md5::digest(&file_key[..16]).to_vec();
-    }
-    file_key.truncate(16);
-    // Algorithm 5: the user entry, 16 bytes completed with any 16.
-    let mut u = rc4(
-        &file_key,
-        &Md5::new().chain_update(PADDING).chain_update(id).finalize(),
-    );
-    for i in 1..=19u8 {
-        let key: Vec<u8> = file_key.iter().map(|b| b ^ i).collect();
-        u = rc4(&key, &u);
-    }
+    let from = Md5Key {
+        revision,
+        length: 16,
+        owner: &o,
+        permissions: p,
+        id,
+        encrypts_metadata: true,
+    };
+    let file_key = from.file_key(&padded(&encrypt.user_password));
+    // 16 bytes, completed with any 16.
+    let mut u = from.user_entry(&file_key);
     u.extend_from_slice(&draw.bytes::<16>());
     dict.insert("V", version);
     dict.insert("R", revision);

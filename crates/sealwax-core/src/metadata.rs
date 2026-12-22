@@ -173,7 +173,7 @@ fn encryption(encrypt: &Dict, resolve: &dyn Fn(&Object) -> Option<Object>) -> En
 /// `/P` as the signed integer of 32 bits it is: the low 32 bits of the number the file gives,
 /// which some writers write unsigned, wider, or as a real number. A reader deciphering the
 /// document takes the same bits.
-fn permission_bits(value: Object) -> Option<i32> {
+pub(crate) fn permission_bits(value: Object) -> Option<i32> {
     #[allow(clippy::cast_possible_truncation)]
     let number = value.as_i64().or_else(|| {
         let real = value.as_f64().filter(|real| real.fract() == 0.0)?;

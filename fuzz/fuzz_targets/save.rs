@@ -23,6 +23,16 @@ fuzz_target!(|data: &[u8]| {
             .unwrap_or_else(|error| panic!("{format:?} save does not reopen: {error}"));
         assert_eq!(reopened.page_count(), pages, "{format:?}");
         assert_eq!(reopened.geometry(), geometry, "{format:?}");
+        // Refused, or kept: never saved in the clear.
+        let kept = SaveOptions::default().xref(format).keep_encryption([7; 32]);
+        let Ok(saved) = document.save(&kept) else {
+            continue;
+        };
+        let reopened = Document::open(saved, &OpenOptions::default())
+            .unwrap_or_else(|error| panic!("{format:?} kept save does not reopen: {error}"));
+        assert_eq!(reopened.page_count(), pages, "{format:?} kept");
+        assert_eq!(reopened.geometry(), geometry, "{format:?} kept");
+        assert_eq!(reopened.is_encrypted(), document.is_encrypted());
     }
     let catalog = document.catalog_id();
     if let Ok(Some(object)) = document.object(catalog) {
