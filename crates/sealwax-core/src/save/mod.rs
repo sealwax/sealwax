@@ -6,24 +6,25 @@
 //! - **Incremental:** the input bytes untouched, then the modified and added objects, then a
 //!   cross-reference section of the same kind as the last one, whose `/Prev` points to it.
 
+mod encrypted;
 mod incremental;
+mod options;
 mod pages;
 mod xref;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use sha2::{Digest, Sha256};
-
 use crate::document::{Document, OpenOptions};
-use crate::encrypt::{Encrypt, Security};
 use crate::error::{Error, Result};
 use crate::limits::Limits;
 use crate::object::{Dict, ObjId, Object, StreamData};
 use crate::serialize::{self, Refs, SameRefs};
 use crate::trailer::XrefKind;
 
+use encrypted::Encrypted;
 pub(crate) use incremental::incremental;
+pub use options::{SaveOptions, XrefFormat};
 use pages::page_patches;
 use xref::{Entry, Packer, digest, finish};
 
@@ -31,42 +32,20 @@ use xref::{Entry, Packer, digest, finish};
 /// the file reads as binary (ISO 19005-2, 6.1.2).
 const HEADER: &[u8] = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n";
 
-/// How a full save writes its cross-reference information.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum XrefFormat {
-    /// A compressed cross-reference stream, every object that is not a stream packed into
-    /// compressed object streams (PDF 1.5, allowed by PDF/A-2 and PDF/A-3). An encrypted save
-    /// leaves the catalog out of them.
-    #[default]
-    Stream,
-    /// A classic cross-reference table and no object stream: readable by every PDF reader.
-    Table,
-}
-
-/// How to save a document in full.
-#[derive(Debug, Clone, Default)]
-pub struct SaveOptions {
-    xref: XrefFormat,
-    encrypt: Option<Encrypt>,
-}
-
-impl SaveOptions {
-    /// The cross-reference format. Default: [`XrefFormat::Stream`].
-    pub fn xref(mut self, format: XrefFormat) -> Self {
-        self.xref = format;
-        self
-    }
-
-    /// Save encrypted ([`Encrypt`]). Default: not encrypted, whether the input was or not.
-    pub fn encrypt(mut self, encrypt: Encrypt) -> Self {
-        self.encrypt = Some(encrypt);
-        self
-    }
-}
-
 /// Old identifier to new one, for the objects a full save writes.
 struct Renumbered(HashMap<ObjId, ObjId>);
+
+impl Renumbered {
+    /// The objects of `order` numbered from 1, and how many there are.
+    fn of(order: &[ObjId]) -> Result<(Self, u32)> {
+        let count = u32::try_from(order.len()).map_err(|_| Error::LimitExceeded {
+            what: "object_count",
+        })?;
+        let numbers = order.iter().zip(1..=count);
+        let numbers = numbers.map(|(old, number)| (*old, ObjId::new(number)));
+        Ok((Self(numbers.collect()), count))
+    }
+}
 
 impl Refs for Renumbered {
     fn map(&self, id: ObjId) -> Option<ObjId> {
@@ -107,7 +86,6 @@ impl<'a> Source<'a> {
     }
 }
 
-#[expect(clippy::too_many_lines)]
 pub(crate) fn full(doc: &Document, options: &SaveOptions) -> Result<Vec<u8>> {
     doc.check_time()?;
     // Readers refuse a file without pages, hayro included: it could not be read back.
@@ -124,34 +102,12 @@ pub(crate) fn full(doc: &Document, options: &SaveOptions) -> Result<Vec<u8>> {
         .flatten()
         .collect();
     let order = reachable(&source, &roots)?;
-    let count = u32::try_from(order.len()).map_err(|_| Error::LimitExceeded {
-        what: "object_count",
-    })?;
-    let refs = Renumbered(
-        order
-            .iter()
-            .zip(1..=count)
-            .map(|(old, number)| (*old, ObjId::new(number)))
-            .collect(),
-    );
+    let (refs, count) = Renumbered::of(&order)?;
     let new_catalog = refs.map(catalog).ok_or(Error::Malformed)?;
 
-    // Encrypted, the first identifier is known first: the key of revisions 3 and 4 comes from it.
     let known_id = doc.base_trailer().id().map(|(first, _)| first);
-    let mut security = match &options.encrypt {
-        Some(encrypt) => {
-            let id = known_id.clone().unwrap_or_else(|| {
-                Sha256::new()
-                    .chain_update(encrypt.seed)
-                    .chain_update(b"ID")
-                    .finalize()[..16]
-                    .to_vec()
-            });
-            Some((Security::new(encrypt, &id)?, id, count + 1))
-        }
-        None => None,
-    };
-    let first_object_stream = count + 1 + u32::from(security.is_some());
+    let mut encrypted = Encrypted::of(options, known_id.as_deref(), count + 1)?;
+    let first_object_stream = count + 1 + u32::from(encrypted.is_some());
 
     let mut out = HEADER.to_vec();
     let mut entries: Vec<(u32, Entry)> = vec![(0, Entry::Free)];
@@ -162,7 +118,7 @@ pub(crate) fn full(doc: &Document, options: &SaveOptions) -> Result<Vec<u8>> {
         }
         // Every object of `order` was read in the first pass.
         let object = source.load(*old)?.unwrap_or(Object::Null);
-        let security = security.as_mut().map(|(security, _, _)| security);
+        let security = encrypted.as_mut().map(|encrypted| &mut encrypted.security);
         if packs(options, &object, *old == catalog) {
             // Its strings are encrypted with the object stream it goes in.
             packer.push(number, &object, &refs, &mut out, &mut entries, security);
@@ -175,31 +131,21 @@ pub(crate) fn full(doc: &Document, options: &SaveOptions) -> Result<Vec<u8>> {
             serialize::indirect(&mut out, ObjId::new(number), &object, &refs);
         }
     }
-    packer.flush(
-        &mut out,
-        &mut entries,
-        security.as_mut().map(|(security, _, _)| security),
-    );
-    // The encryption dictionary, itself never encrypted.
-    if let Some((security, _, number)) = &security {
-        entries.push((*number, Entry::InFile(out.len(), 0)));
-        serialize::indirect(
-            &mut out,
-            ObjId::new(*number),
-            &Object::Dict(security.dict.clone()),
-            &SameRefs,
-        );
+    let security = encrypted.as_mut().map(|encrypted| &mut encrypted.security);
+    packer.flush(&mut out, &mut entries, security);
+    if let Some(encrypted) = &encrypted {
+        encrypted.write_dictionary(&mut out, &mut entries);
     }
 
     let second_id = digest(&out, doc.limits())?;
-    let first_id = match &security {
-        Some((_, id, _)) => id.clone(),
+    let first_id = match &encrypted {
+        Some(encrypted) => encrypted.id.clone(),
         None => known_id.unwrap_or_else(|| second_id.clone()),
     };
     let mut trailer = Dict::new();
     trailer.insert("Root", new_catalog);
-    if let Some((_, _, number)) = &security {
-        trailer.insert("Encrypt", ObjId::new(*number));
+    if let Some(encrypted) = &encrypted {
+        trailer.insert("Encrypt", ObjId::new(encrypted.number));
     }
     if let Some(info) = doc.info_id().and_then(|id| refs.map(id)) {
         trailer.insert("Info", info);
