@@ -9,12 +9,14 @@ mod section;
 use std::collections::HashSet;
 
 use hayro_syntax::Pdf;
-use hayro_syntax::object::Stream as HayroStream;
+use hayro_syntax::object::{Dict as HayroDict, Stream as HayroStream};
 
-use crate::limits::Limits;
+use crate::limits::{Limits, last_section, last_trailer};
 use crate::object::{Dict, ObjId, Object};
 
-use section::{dict_at, rfind, section_at, startxref};
+use section::{
+    after_last_keyword, converted, names, read_dict, read_section, section_at, startxref,
+};
 
 /// Entries of one section checked at most before an incremental save; beyond, the section is
 /// not trusted.
@@ -35,39 +37,55 @@ pub(crate) enum XrefKind {
 /// The trailer of the last cross-reference section of the input.
 #[derive(Debug, Clone)]
 pub(crate) struct BaseTrailer {
-    /// Offset of the last section, when `startxref` points at one that reads and that names the
-    /// catalog hayro opened. `None` means the cross-reference had to be repaired. Its entries
-    /// are only checked by [`BaseTrailer::is_sound`].
+    /// Offset of the last section, when it has [`BaseTrailer::dict`]. `None` when that is of
+    /// another, the cross-reference having to be repaired, and when `startxref` is too far from the
+    /// end for others to find it. Its entries are only checked by [`BaseTrailer::is_sound`].
     pub(crate) startxref: Option<usize>,
     pub(crate) kind: XrefKind,
     /// The trailer dictionary (of the cross-reference stream, for that kind). Empty when none
-    /// matching the catalog was found.
+    /// matching the catalog was found, or it cannot be read.
     pub(crate) dict: Dict,
 }
 
 impl BaseTrailer {
-    pub(crate) fn read(data: &[u8], root: ObjId) -> Self {
-        let names_root = |dict: &Dict| dict.get(b"Root").and_then(Object::as_ref_id) == Some(root);
-        if let Some(offset) = startxref(data)
-            && let Some((kind, dict)) = section_at(data, offset)
-            && names_root(&dict)
-        {
-            return Self {
-                startxref: Some(offset),
-                kind,
-                dict,
-            };
-        }
-        // Repaired file: the last `trailer` keyword, if it names the same catalog.
-        let dict = rfind(data, b"trailer", data.len())
-            .and_then(|at| dict_at(data, at + b"trailer".len()))
-            .filter(names_root)
-            .unwrap_or_default();
-        Self {
-            startxref: None,
-            kind: XrefKind::Table,
-            dict,
-        }
+    /// The trailer hayro opened `pdf` with, its catalog being `root`: that of the last section when
+    /// it surely reads the document from there (`is_sound`). Otherwise it may have taken the last
+    /// of the file that leads to that catalog, be it that of a table or of a stream: of the two,
+    /// the one that says the document is encrypted counts.
+    ///
+    /// # Errors
+    /// As reading the file from start to end, when its cross-reference had to be repaired, and
+    /// [`crate::Error::LimitExceeded`] when that of an encrypted document nests deeper than sealwax
+    /// accepts: passing over it, the document would seem not to be encrypted.
+    pub(crate) fn read(pdf: &Pdf, is_sound: bool, limits: &Limits) -> crate::Result<Self> {
+        let (data, root) = (pdf.data().as_ref(), pdf.xref().root_id());
+        let encrypted = |dict: &HayroDict<'_>| dict.contains_key(b"Encrypt");
+        // hayro looks for `startxref` in the whole file.
+        let section = last_section(data).and_then(|at| read_section(data, at));
+        let section = section.filter(|(_, dict)| names(dict, root));
+        let of_section = section.as_ref().map(|(_, dict)| dict.clone());
+        let found = match of_section {
+            Some(dict) if is_sound || encrypted(&dict) => Some(dict),
+            of_section => {
+                let last = last_trailer(data, root, limits)?;
+                let last = last.and_then(|at| read_dict(data, at));
+                let of_section = of_section.filter(|_| !last.as_ref().is_some_and(encrypted));
+                of_section
+                    .or(last)
+                    .or_else(|| after_last_keyword(data, root))
+            }
+        };
+        // An update can follow the last section when it is what the document was read with, and is
+        // near the end, where others look for it.
+        let last = section.filter(|(_, dict)| found.as_ref() == Some(dict));
+        Ok(Self {
+            startxref: last.as_ref().and_then(|_| startxref(data)),
+            kind: last.map_or(XrefKind::Table, |(kind, _)| kind),
+            dict: match found.map(|dict| (encrypted(&dict), converted(&dict))) {
+                None | Some((false, Err(_))) => Dict::default(),
+                Some((_, dict)) => dict?,
+            },
+        })
     }
 
     pub(crate) fn revisions_after(

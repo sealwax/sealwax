@@ -165,13 +165,15 @@ impl Document {
             });
         }
         // hayro bounds nothing of what it reads as it opens the document.
-        let data = check_opening(data, &options.password, &options.limits)?;
-        let pdf = Pdf::new_with_password(data, &options.password).map_err(|error| match error {
-            LoadPdfError::Decryption(_) => Error::PasswordRequired,
-            LoadPdfError::Invalid => Error::Malformed,
-        })?;
-        let root = document_root(&pdf);
-        let trailer = BaseTrailer::read(pdf.data().as_ref(), root);
+        let checked = check_opening(data, &options.password, &options.limits)?;
+        let pdf =
+            Pdf::new_with_password(checked.data, &options.password).map_err(
+                |error| match error {
+                    LoadPdfError::Decryption(_) => Error::PasswordRequired,
+                    LoadPdfError::Invalid => Error::Malformed,
+                },
+            )?;
+        let trailer = BaseTrailer::read(&pdf, checked.is_sound, &options.limits)?;
         if options.refuse_encrypted && trailer.encrypted() {
             return Err(Error::Encrypted);
         }

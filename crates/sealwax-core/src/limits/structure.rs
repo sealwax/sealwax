@@ -18,7 +18,7 @@ use super::repair::{self, Found};
 use super::sound::reference;
 use super::work::{Work, as_u64, read_in_vain};
 use super::{Limits, exceeded};
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// The sections of a cross-reference hayro follows.
 const MAX_SECTIONS: usize = 256;
@@ -33,18 +33,10 @@ const FEWEST_USES: u64 = 1 << 11;
 /// Those of an encrypted document are read as they are written: [`Facts`] are what decrypting them
 /// takes. None without a bound.
 pub(super) fn check_structure_streams(data: &[u8], limits: &Limits) -> Result<Option<Facts>> {
-    if limits.max_stream_bytes == u64::MAX {
+    if !limits.bound_opening() {
         return Ok(None);
     }
-    let mut structure = Structure {
-        data,
-        limits,
-        work: Work::new(data.len(), limits),
-        total: 0,
-        members: 0,
-        read: HashSet::new(),
-        sizes: HashMap::new(),
-    };
+    let mut structure = Structure::new(data, limits);
     let entries = structure.cross_reference()?;
     let found = if structure.is_sound(&entries)? {
         None
@@ -54,12 +46,28 @@ pub(super) fn check_structure_streams(data: &[u8], limits: &Limits) -> Result<Op
     structure.facts(&entries, found).map(Some)
 }
 
+/// Whether hayro finds all it looks for from the last section of `data`, which nothing bounds: see
+/// [`Facts::is_sound`].
+///
+/// # Errors
+/// [`crate::Error::Timeout`].
+pub(super) fn starts_from_last_section(data: &[u8], limits: &Limits) -> Result<bool> {
+    let mut structure = Structure::new(data, limits);
+    let entries = structure.cross_reference();
+    match entries.and_then(|entries| structure.is_sound(&entries)) {
+        Err(Error::Timeout) => Err(Error::Timeout),
+        is_sound => Ok(is_sound.unwrap_or(false)),
+    }
+}
+
 /// What is known of a document before it is opened.
 pub(super) struct Facts {
     /// The catalogs hayro may start from.
     pub(super) catalogs: Vec<ObjectIdentifier>,
     /// Where its last cross-reference section starts, as it says.
     pub(super) section: Option<usize>,
+    /// Whether hayro finds all it looks for from that section: it repairs the file otherwise.
+    pub(super) is_sound: bool,
     pub(super) encryptions: Vec<Encryption>,
     /// For an encrypted document, where its objects are, those of its object streams, and what says
     /// how long these are.
@@ -83,6 +91,18 @@ pub(super) struct Structure<'d> {
 }
 
 impl<'d> Structure<'d> {
+    fn new(data: &'d [u8], limits: &'d Limits) -> Self {
+        Self {
+            data,
+            limits,
+            work: Work::new(data.len(), limits),
+            total: 0,
+            members: 0,
+            read: HashSet::new(),
+            sizes: HashMap::new(),
+        }
+    }
+
     /// Check the object streams `entries` name, and whether hayro finds all it looks for where they
     /// say.
     fn is_sound(&mut self, entries: &Entries<'d>) -> Result<bool> {
@@ -126,6 +146,7 @@ impl<'d> Structure<'d> {
         let mut facts = Facts {
             catalogs: Vec::new(),
             section: last_section(self.data),
+            is_sound: found.is_none(),
             encryptions: Vec::new(),
             objects: Objects::default(),
             containers: Vec::new(),

@@ -6,6 +6,15 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A document encrypted, written with a cross-reference stream and whose `startxref` is wrong opened
+  as one that is not encrypted: `refuse_encrypted` let it through, and its metadata said nothing of
+  the encryption. A document to repair also keeps its information and its identifier when it is
+  saved, as one with a table does, and when a trailer that names no catalog follows the one that
+  does (a linearized file). An encrypted document whose trailer nests deeper than 256 levels is
+  refused.
+
 ## [0.15.0] - 2026-12-09
 
 ### Fixed

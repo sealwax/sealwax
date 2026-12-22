@@ -271,8 +271,8 @@ fn entry(entry: &[u8]) -> Option<(usize, i32, bool)> {
     Some((at, generation, entry.get(17) == Some(&b'n')))
 }
 
-/// Where the last section is said to start.
-pub(super) fn last_section(data: &[u8]) -> Option<usize> {
+/// Where the last section is said to start, by the last `startxref` of `data`, wherever it is.
+pub(crate) fn last_section(data: &[u8]) -> Option<usize> {
     let keyword = b"startxref";
     let mut reader = Reader::new(data);
     reader.jump(memchr::memmem::rfind(data, keyword)? + keyword.len());

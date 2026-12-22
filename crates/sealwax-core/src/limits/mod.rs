@@ -38,8 +38,10 @@ mod trailers;
 mod walker;
 mod work;
 
+pub(crate) use cross_reference::last_section;
 pub(crate) use drawn::{Drawn, GLYPHS};
 pub(crate) use opening::check_opening;
+pub(crate) use repair::last_trailer;
 pub(crate) use walker::Walker;
 
 /// Bounds on what an operation spends on a document. The defaults are far above what real
@@ -144,6 +146,11 @@ impl Limits {
             max_unpacked_bytes: u64::MAX,
             deadline: None,
         }
+    }
+
+    /// Whether what opening a document takes is bounded ([`Limits::unbounded`]).
+    pub(crate) fn bound_opening(&self) -> bool {
+        self.max_stream_bytes != u64::MAX
     }
 
     /// Give up `after` from now.

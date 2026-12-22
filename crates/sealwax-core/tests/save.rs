@@ -301,6 +301,18 @@ fn an_incremental_save_without_change_is_the_input() {
     assert_eq!(open(base.clone()).save_incremental().unwrap(), base);
 }
 
+/// Others do not find its `startxref`: they repair it, and may read another document.
+#[test]
+fn an_incremental_save_refuses_an_input_followed_by_much_else() {
+    let mut data = sample();
+    data.extend([b' '; 5000]);
+    let mut doc = open(data);
+    assert_eq!(doc.info_id(), Some(ObjId::new(6)));
+    doc.add_object(Object::Null).unwrap();
+    let error = doc.save_incremental().unwrap_err();
+    assert!(matches!(error, Error::Unsupported { .. }), "{error:?}");
+}
+
 #[test]
 fn an_incremental_save_refuses_a_repaired_input() {
     let data = pdf(
@@ -319,6 +331,22 @@ fn an_incremental_save_refuses_a_repaired_input() {
     let mut repaired = open(save(&doc, XrefFormat::Stream));
     repaired.add_object(Object::Name(Name::from("Ok"))).unwrap();
     assert!(repaired.save_incremental().is_ok());
+}
+
+/// The section at the end of a linearized file need not name the catalog.
+#[test]
+fn the_trailer_of_a_document_to_repair_is_the_last_one_that_names_the_catalog() {
+    let mut data = sample();
+    data.extend(b"9 0 obj\n<< /Root (no reference) >>\nendobj\n");
+    data.extend(b"trailer\n<< /Size 10 >>\nstartxref\n7\n%%EOF\n");
+    let doc = open(data);
+    assert_eq!(doc.info_id(), Some(ObjId::new(6)));
+    for format in FORMATS {
+        let saved = open(save(&doc, format));
+        let title = saved.metadata().info.get("Title").cloned();
+        assert_eq!(title, open(sample()).metadata().info.get("Title").cloned());
+        assert!(title.is_some(), "{format:?}");
+    }
 }
 
 #[test]
