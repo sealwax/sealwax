@@ -6,6 +6,16 @@ All notable changes to sealwax are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Saving with the encryption the document came with: `SaveOptions::keep_encryption`,
+  `save({ encryption: "keep" })` in JavaScript, `save(encryption="keep")` in Python. The method, the
+  passwords and what the issuer allows stay, so that a form that may be filled and not modified
+  stays so once filled. A document that asks for a password to open, or whose strings and streams
+  are not all encrypted alike, is refused with an error of its own (`Error::EncryptionNotKept`,
+  `PdfEncryptionNotKeptError`). Without the option nothing changes: the document is saved without
+  encryption.
+
 ### Fixed
 
 - A document encrypted, written with a cross-reference stream and whose `startxref` is wrong opened

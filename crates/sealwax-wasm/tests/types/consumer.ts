@@ -4,6 +4,7 @@
 import init, {
   Document,
   PdfEncryptedError,
+  PdfEncryptionNotKeptError,
   PdfError,
   SealwaxCrashedError,
   isCrashed,
@@ -32,7 +33,8 @@ export async function use(bytes: Uint8Array): Promise<number> {
   const withOptions = Document.fromBytes(bytes, { refuseEncrypted: true, password: "" });
   doc.rotatePages([[0, 1]]);
   const saved: Uint8Array = doc.save();
-  const merged: Uint8Array = mergeBytes([saved, withOptions.save()]);
+  const kept: Uint8Array = doc.save({ xref: "table", encryption: "keep" });
+  const merged: Uint8Array = mergeBytes([saved, kept, withOptions.save()]);
   const fields: Field[] = doc.fields();
   const sizes: number[] = fields.map((field) => field.fontSize);
   if (fields[0]?.kind === "text") doc.setFieldFontSize(fields[0].name, 9);
@@ -69,6 +71,8 @@ export async function use(bytes: Uint8Array): Promise<number> {
   } catch (error) {
     if (error instanceof SealwaxCrashedError || isCrashed()) {
       await reset();
+    } else if (error instanceof PdfEncryptionNotKeptError) {
+      return -2;
     } else if (error instanceof PdfEncryptedError || error instanceof PdfError) {
       return -1;
     }

@@ -17,7 +17,23 @@ fn save_options(options: Option<JsValue>) -> Result<SaveOptions, JsValue> {
             _ => return Err(argument("xref must be \"stream\" or \"table\"")),
         },
     };
-    Ok(SaveOptions::default().xref(format))
+    let save = SaveOptions::default().xref(format);
+    match options.as_ref().and_then(|o| get(o, "encryption")) {
+        None => Ok(save),
+        Some(encryption) if encryption.as_string().as_deref() == Some("keep") => {
+            let mut seed = [0; 32];
+            random_values(&mut seed)?;
+            Ok(save.keep_encryption(seed))
+        }
+        Some(_) => Err(argument("encryption must be \"keep\"")),
+    }
+}
+
+#[wasm_bindgen]
+extern "C" {
+    /// Web Crypto, in a page, a worker and Node: random bytes from a secure source.
+    #[wasm_bindgen(js_namespace = crypto, js_name = getRandomValues, catch)]
+    fn random_values(bytes: &mut [u8]) -> Result<(), JsValue>;
 }
 
 /// An opened PDF document.
@@ -81,10 +97,12 @@ impl Document {
         self.inner.is_modified()
     }
 
-    /// The document saved in full: every reachable object rewritten, decrypted and renumbered.
+    /// The document saved in full: every reachable object rewritten and renumbered, decrypted, or
+    /// encrypted as the document came with `encryption: "keep"`.
     ///
     /// # Errors
-    /// A `PdfError` when it cannot be saved.
+    /// A `PdfError` when it cannot be saved, a `PdfEncryptionNotKeptError` when its encryption
+    /// cannot be kept.
     pub fn save(
         &self,
         #[wasm_bindgen(unchecked_optional_param_type = "SaveOptions")] options: Option<JsValue>,

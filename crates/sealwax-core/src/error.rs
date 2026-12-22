@@ -17,6 +17,14 @@ pub enum Error {
     #[error("PDF is encrypted, and encrypted documents are refused")]
     Encrypted,
 
+    /// The document cannot be saved with the encryption it came with
+    /// ([`crate::SaveOptions::keep_encryption`]).
+    #[error("the encryption of the PDF cannot be kept: {what}")]
+    EncryptionNotKept {
+        /// Why.
+        what: &'static str,
+    },
+
     /// The document has a number of pages outside the range the caller accepts.
     #[error("PDF has {count} pages, accepted: {} to {}", accepted.start(), accepted.end())]
     PageCountOutOfRange {

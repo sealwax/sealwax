@@ -147,6 +147,6 @@ pub(crate) fn incremental(doc: &Document) -> Result<Vec<u8>> {
     .unwrap_or(1);
     trailer.insert("Size", size);
     finish(&mut out, base.kind, entries, trailer, xref_number);
-    check(doc, &out, true, None)?;
+    check(doc, &out, true, "")?;
     Ok(out)
 }
