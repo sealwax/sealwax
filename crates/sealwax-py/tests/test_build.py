@@ -268,9 +268,40 @@ def test_a_document_saved_encrypted_opens_with_its_password(encryption, descript
         document.save(encryption=encryption, owner_password="owner")
 
 
+@pytest.mark.parametrize("encryption", ["rc4-128", "aes-128", "aes-256"])
+def test_a_document_filled_keeps_the_encryption_it_came_with(encryption):
+    document = sealwax.Document.new()
+    document.add_page()
+    document.add_field("name", "text", 0, (100, 100, 280, 120))
+    issued = document.save(encryption=encryption, owner_password="owner", permissions=4 | 256)
+    form = sealwax.Document.from_bytes(issued)
+    form.fill_fields({"name": "Été"})
+    for xref in ("stream", "table"):
+        kept = sealwax.Document.from_bytes(form.save(xref=xref, encryption="keep"))
+        assert kept.field_values() == {"name": ["Été"]}
+        for key in ("encryption", "permissions"):
+            assert kept.metadata()[key] == form.metadata()[key]
+    # Without it, the save is not encrypted; and there may be nothing to keep.
+    assert not sealwax.Document.from_bytes(form.save()).metadata()["encrypted"]
+    assert document.save(encryption="keep") == document.save()
+
+
+def test_the_encryption_of_a_document_that_asks_for_a_password_is_not_kept():
+    document = sealwax.Document.new()
+    document.add_page()
+    locked = document.save(encryption="aes-256", owner_password="owner", user_password="user")
+    opened = sealwax.Document.from_bytes(locked, password="user")
+    with pytest.raises(sealwax.PdfEncryptionNotKeptError, match="user password"):
+        opened.save(encryption="keep")
+    assert issubclass(sealwax.PdfEncryptionNotKeptError, sealwax.PdfError)
+
+
 def test_encryption_options_it_cannot_take_are_refused():
     document = sealwax.Document.new()
     document.add_page()
+    for options in ({"owner_password": "owner"}, {"user_password": "user"}, {"permissions": 4}):
+        with pytest.raises(ValueError):
+            document.save(encryption="keep", **options)
     with pytest.raises(ValueError):
         document.save(encryption="aes-512", owner_password="owner")
     with pytest.raises(ValueError):

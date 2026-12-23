@@ -82,11 +82,15 @@ TS
 # Node's fetch does not read file: URLs: under Node the package reads its module itself, and is
 # ready once imported.
 cat > "$out/node.js" <<JS
+import { webcrypto } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import init, { reset as resetWith } from "./index.js";
 
 export * from "./index.js";
+
+// Not a global before Node 19: \`save({ encryption: "keep" })\` takes its random bytes there.
+globalThis.crypto ??= webcrypto;
 
 const own = async () => ({ module_or_path: await readFile(new URL("./sealwax_bg.wasm", import.meta.url)) });
 

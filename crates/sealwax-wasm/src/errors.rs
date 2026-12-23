@@ -15,6 +15,7 @@ pub(crate) fn core_error(error: &sealwax_core::Error) -> JsValue {
     match error {
         Error::PasswordRequired => make_error("password", &message, None),
         Error::Encrypted => make_error("encrypted", &message, None),
+        Error::EncryptionNotKept { .. } => make_error("kept", &message, None),
         Error::Malformed
         | Error::PagesMissing { .. }
         | Error::PageCountOutOfRange { .. }

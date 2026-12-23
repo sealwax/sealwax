@@ -165,13 +165,15 @@ impl Document {
             });
         }
         // hayro bounds nothing of what it reads as it opens the document.
-        let data = check_opening(data, &options.password, &options.limits)?;
-        let pdf = Pdf::new_with_password(data, &options.password).map_err(|error| match error {
-            LoadPdfError::Decryption(_) => Error::PasswordRequired,
-            LoadPdfError::Invalid => Error::Malformed,
-        })?;
-        let root = document_root(&pdf);
-        let trailer = BaseTrailer::read(pdf.data().as_ref(), root);
+        let checked = check_opening(data, &options.password, &options.limits)?;
+        let pdf =
+            Pdf::new_with_password(checked.data, &options.password).map_err(
+                |error| match error {
+                    LoadPdfError::Decryption(_) => Error::PasswordRequired,
+                    LoadPdfError::Invalid => Error::Malformed,
+                },
+            )?;
+        let trailer = BaseTrailer::read(&pdf, checked.is_sound, &options.limits)?;
         if options.refuse_encrypted && trailer.encrypted() {
             return Err(Error::Encrypted);
         }
@@ -405,12 +407,14 @@ impl Document {
         self.redacted
     }
 
-    /// Save in full: everything reachable is rewritten, decrypted, renumbered.
+    /// Save in full: everything reachable is rewritten and renumbered, decrypted, or encrypted as
+    /// the options say.
     ///
     /// # Errors
     /// [`Error::Unsupported`] for a document without pages, [`Error::Malformed`] when the
     /// catalog cannot be read, [`Error::LimitExceeded`] when an object nests deeper than sealwax
-    /// accepts, [`Error::SaveCheck`] when the output does not read back.
+    /// accepts, [`Error::EncryptionNotKept`] when the options ask for it and it cannot be,
+    /// [`Error::SaveCheck`] when the output does not read back.
     pub fn save(&self, options: &SaveOptions) -> Result<Vec<u8>> {
         save::full(self, options)
     }

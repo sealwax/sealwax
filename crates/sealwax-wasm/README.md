@@ -41,16 +41,25 @@ import { Document, mergeBytes } from "sealwax";
 
 Every failure about a document is an instance of `PdfError`, or of a class under it:
 `PdfReadError` (not a PDF that can be read), `PdfEncryptedError` (under `PdfReadError`: an
-encrypted document refused), `PdfPasswordError`, `PdfLimitError` (its `limit` names the bound
+encrypted document refused), `PdfEncryptionNotKeptError` (`save({ encryption: "keep" })` cannot keep
+it), `PdfPasswordError`, `PdfLimitError` (its `limit` names the bound
 passed), `PdfTimeoutError` (the deadline), `XfdfError`, `FieldNameTakenError`. An argument out of
 range is a `RangeError`. No message quotes a document's content.
 
 ## Encrypted documents
 
 A document protected by an owner password only (its user password empty) opens without one, as in
-every viewer, and sealwax saves documents unencrypted: a copy of it loses its protection. To refuse
-encrypted documents instead, pass `refuseEncrypted: true` to `Document.fromBytes`, `mergeBytes` or
-`insertPages`: they throw `PdfEncryptedError`.
+every viewer, and sealwax saves documents unencrypted: a copy of it loses its protection.
+
+`save({ encryption: "keep" })` keeps it: the same method, passwords and permissions, so that a form
+its issuer allows to fill and not to modify stays so once filled. A document that was not encrypted
+is saved so; `arrange`, `extractPages`, `insertPages`, `mergeBytes` and `rebuiltForRedaction` make a
+new document, without encryption, whatever it is made of. It throws `PdfEncryptionNotKeptError` when
+the document asks for a password to open, even if it was given, or is not encrypted, all of it, with
+RC4, AES-128 or AES-256.
+
+To refuse encrypted documents instead, pass `refuseEncrypted: true` to `Document.fromBytes`,
+`mergeBytes` or `insertPages`: they throw `PdfEncryptedError`.
 
 ## Pages
 

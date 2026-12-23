@@ -3,12 +3,15 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::io::Read as _;
 
 use flate2::read::ZlibDecoder;
 use sealwax_core::{
-    Cipher, Document, Encrypt, Error, Object, OpenOptions, PERMISSIONS, SaveOptions, XrefFormat,
+    Cipher, Document, Encrypt, Error, Limits, Object, OpenOptions, PERMISSIONS, SaveOptions,
+    XrefFormat,
 };
 
 fn document() -> Document {
@@ -207,4 +210,86 @@ fn what_the_issuer_allows_reads_back_as_the_signed_integer_it_is() {
         }
     }
     assert_eq!(document().metadata().encryption, None);
+}
+
+/// The trailer of a file saved with a cross-reference stream is the dictionary of that stream.
+#[test]
+fn a_document_to_repair_is_known_to_be_encrypted() {
+    for cipher in [Cipher::Rc4, Cipher::Aes128, Cipher::Aes256] {
+        for format in [XrefFormat::Stream, XrefFormat::Table] {
+            let case = format!("{cipher:?} {format:?}");
+            let options = SaveOptions::default().xref(format);
+            let whole = document()
+                .save(&options.encrypt(encrypt(cipher, "")))
+                .unwrap();
+            let damaged = common::damaged(&whole);
+            let doc = open(&damaged, None).unwrap();
+            assert!(doc.is_encrypted(), "{case}");
+            let expected = open(&whole, None).unwrap();
+            assert_eq!(doc.metadata().encryption, expected.metadata().encryption);
+            let refusing = OpenOptions::default().refuse_encrypted(true);
+            let refused = Document::open(damaged.clone(), &refusing);
+            assert!(matches!(refused, Err(Error::Encrypted)), "{case}");
+            // What its trailer names besides, its information and identifier, is saved too.
+            let save = |doc: &Document| doc.save(&SaveOptions::default()).unwrap();
+            assert_eq!(save(&doc), save(&expected), "{case}");
+        }
+    }
+}
+
+/// hayro reads the encryption all the same: a document that seems to have none would be let through,
+/// and saved without the protection it has.
+#[test]
+fn a_trailer_is_never_passed_over() {
+    let options = SaveOptions::default().xref(XrefFormat::Table);
+    let whole = document()
+        .save(&options.encrypt(encrypt(Cipher::Aes256, "")))
+        .unwrap();
+    // `startxref` further from the end than most look for it, and a trailer after it.
+    let mut followed = whole.clone();
+    followed.extend(b"\n<< /Root 1 0 R >>".iter().chain([b' '; 5000].iter()));
+    assert!(open(&followed, None).unwrap().is_encrypted());
+    // Its keyword glued to it, which hayro does not see: it does not decrypt the document either.
+    let at = whole
+        .windows(10)
+        .position(|it| it == b"trailer\n<<")
+        .unwrap();
+    let glued = [&whole[..at + 7], &whole[at + 8..]].concat();
+    assert!(open(&common::damaged(&glued), None).unwrap().is_encrypted());
+    // Too deep to be read, at the end or before it.
+    let deep = format!("trailer\n<<\n/Deep {}{}", "[".repeat(300), "]".repeat(300));
+    let (before, after) = whole.split_at(at);
+    let whole = [before, deep.as_bytes(), &after[10..]].concat();
+    for data in [common::damaged(&whole), whole] {
+        let refused = open(&data, None);
+        assert!(matches!(refused, Err(Error::LimitExceeded { .. })));
+    }
+}
+
+/// hayro repairs a document one entry of whose table does not read, or whose catalog its table does
+/// not name, whatever its trailer says. It then takes the last trailer.
+#[test]
+fn the_trailer_is_the_one_the_document_is_read_with() {
+    let options = SaveOptions::default().xref(XrefFormat::Table);
+    let whole = document()
+        .save(&options.encrypt(encrypt(Cipher::Aes256, "")))
+        .unwrap();
+    let at = whole.windows(5).position(|it| it == b"xref\n").unwrap();
+    let (objects, table) = whole.split_at(at);
+    let table = &table[..table.windows(9).position(|it| it == b"startxref").unwrap()];
+    let end = format!("startxref\n{at}\n%%EOF\n");
+    let entries = [
+        "0 1\nnot one, of course ",
+        "0 1\n0000000000 65535 f ",
+        "1 1\n0000000003 00000 n ",
+    ];
+    for entry in entries {
+        let read_first = format!("xref\n{entry}\ntrailer\n<< /Root 1 0 R /Size 99 >>\n");
+        let data = [objects, read_first.as_bytes(), table, end.as_bytes()].concat();
+        for limits in [Limits::default(), Limits::unbounded()] {
+            let options = OpenOptions::default().limits(limits);
+            let doc = Document::open(data.clone(), &options).unwrap();
+            assert!(doc.is_encrypted(), "{entry}");
+        }
+    }
 }

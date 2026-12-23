@@ -13,6 +13,27 @@ All notable changes to sealwax are recorded here. The format follows
   Sealwax writes searchable text, vector graphics, embedded images, bookmarks and links,
   and reports missing glyphs and omitted items.
 
+## [0.16.0] - 2026-12-22
+
+### Added
+
+- Saving with the encryption the document came with: `SaveOptions::keep_encryption`,
+  `save({ encryption: "keep" })` in JavaScript, `save(encryption="keep")` in Python. The method, the
+  passwords and what the issuer allows stay, so that a form that may be filled and not modified
+  stays so once filled. A document that asks for a password to open, or whose strings and streams
+  are not all encrypted alike, is refused with an error of its own (`Error::EncryptionNotKept`,
+  `PdfEncryptionNotKeptError`). Without the option nothing changes: the document is saved without
+  encryption.
+
+### Fixed
+
+- A document encrypted, written with a cross-reference stream and whose `startxref` is wrong opened
+  as one that is not encrypted: `refuse_encrypted` let it through, and its metadata said nothing of
+  the encryption. A document to repair also keeps its information and its identifier when it is
+  saved, as one with a table does, and when a trailer that names no catalog follows the one that
+  does (a linearized file). An encrypted document whose trailer nests deeper than 256 levels is
+  refused.
+
 ## [0.15.0] - 2026-12-09
 
 ### Fixed
@@ -906,7 +927,8 @@ The first release.
   for hostile inputs and output validation, with comparisons against PyMuPDF's text, drawings
   and speed, and PDFium's rendering.
 
-[Unreleased]: https://github.com/sealwax/sealwax/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/sealwax/sealwax/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/sealwax/sealwax/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/sealwax/sealwax/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/sealwax/sealwax/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/sealwax/sealwax/compare/v0.13.0...v0.14.0

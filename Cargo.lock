@@ -2097,7 +2097,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sealwax"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "sealwax-annots",
  "sealwax-compose",
@@ -2110,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-annots"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64",
  "flate2",
@@ -2127,7 +2127,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-cli"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "clap",
  "sealwax",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-compose"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "flate2",
  "read-fonts 0.46.0",
@@ -2156,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-convert"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "docxide-pdf",
  "sealwax-compose",
@@ -2169,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-core"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "aes",
  "flate2",
@@ -2185,7 +2185,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-html"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyrender",
  "flate2",
@@ -2199,7 +2199,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-pdfa"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "flate2",
  "hayro-cmap",
@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-py"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "pyo3",
  "sealwax",
@@ -2222,7 +2222,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-raster"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "flate2",
  "hayro",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-sign"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "cms",
  "const-oid 0.9.6",
@@ -2251,7 +2251,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-text"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "flate2",
  "hayro-ccitt",
@@ -2268,7 +2268,7 @@ dependencies = [
 
 [[package]]
 name = "sealwax-wasm"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "js-sys",
  "sealwax-annots",

@@ -27,14 +27,24 @@ pub(super) struct Work<'d> {
 impl<'d> Work<'d> {
     /// Reading a file of `size` bytes.
     pub(super) fn new(size: usize, limits: &'d Limits) -> Self {
+        let most = as_u64(size)
+            .saturating_mul(MAX_TIMES)
+            .saturating_add(MAX_BESIDES);
         Self {
             limits,
             read: 0,
-            most: as_u64(size)
-                .saturating_mul(MAX_TIMES)
-                .saturating_add(MAX_BESIDES),
+            most: if limits.bound_opening() {
+                most
+            } else {
+                u64::MAX
+            },
             next_look: 0,
         }
+    }
+
+    /// Whether what is found is to be bounded as well.
+    pub(super) fn is_bounded(&self) -> bool {
+        self.limits.bound_opening()
     }
 
     /// Count `bytes` read, and one for having looked.

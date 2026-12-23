@@ -18,6 +18,9 @@ export class PdfPasswordError extends PdfError {}
 /** The document is encrypted, and encrypted documents were refused (`refuseEncrypted`). */
 export class PdfEncryptedError extends PdfReadError {}
 
+/** The document cannot be saved with the encryption it came with (`encryption: "keep"`). */
+export class PdfEncryptionNotKeptError extends PdfError {}
+
 /** A bound of the limits was passed; `limit` names it ("max_operators", ...). */
 export class PdfLimitError extends PdfError {
   constructor(message, limit) {
@@ -51,6 +54,7 @@ const KINDS = {
   read: PdfReadError,
   password: PdfPasswordError,
   encrypted: PdfEncryptedError,
+  kept: PdfEncryptionNotKeptError,
   limit: PdfLimitError,
   timeout: PdfTimeoutError,
   xfdf: XfdfError,

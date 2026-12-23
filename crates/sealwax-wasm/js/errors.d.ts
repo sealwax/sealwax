@@ -16,6 +16,9 @@ export class XfdfError extends PdfError {}
 export class FieldNameTakenError extends PdfError {}
 /** The document is encrypted, and encrypted documents were refused (`refuseEncrypted`). */
 export class PdfEncryptedError extends PdfReadError {}
+
+/** The document cannot be saved with the encryption it came with (`encryption: "keep"`). */
+export class PdfEncryptionNotKeptError extends PdfError {}
 /**
  * The WebAssembly module stopped, a panic aborting it: every call throws this until `reset()`,
  * and the documents opened before are lost.
