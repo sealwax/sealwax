@@ -15,7 +15,7 @@ categories = ["text-processing", "rendering"]
 sealwax-core.workspace = true
 sealwax-compose.workspace = true
 # Pin the layout API until it stabilizes. AnyRender exposes the shaped glyphs and font data.
-umbruch = { version = "=0.9.2", default-features = false, features = ["anyrender"] }
+umbruch = { version = "=0.9.3", default-features = false, features = ["anyrender"] }
 anyrender = "0.16.0"
 kurbo = "0.13.1"
 peniko = "0.6"
