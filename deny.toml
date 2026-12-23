@@ -12,6 +12,12 @@ ignore = [
     # DOCX files converted, untrusted ones included. Kept until docxide-pdf moves to a maintained
     # parser; the README asks to convert untrusted documents in a process of their own.
     { id = "RUSTSEC-2026-0192", reason = "unmaintained, no known vulnerability; docxide-pdf only, for sealwax-convert in the Python package (docx_to_pdf)" },
+    # Two crates Umbruch brings to sealwax-html, which the Python package ships (`html_to_pdf`), are
+    # unmaintained (no known vulnerability). hyphenation reads with bincode the dictionaries built
+    # into it, never a document; paste is a macro and runs at compile time only. Kept until Umbruch
+    # drops them.
+    { id = "RUSTSEC-2025-0141", reason = "bincode: unmaintained, no known vulnerability; Umbruch only (via hyphenation), reads its built-in dictionaries" },
+    { id = "RUSTSEC-2024-0436", reason = "paste: unmaintained, no known vulnerability; Umbruch only (via specs), compile time only" },
 ]
 
 [licenses]

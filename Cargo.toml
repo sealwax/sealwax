@@ -10,6 +10,7 @@ members = [
     "crates/sealwax-sign",
     "crates/sealwax-compose",
     "crates/sealwax-convert",
+    "crates/sealwax-html",
     "crates/sealwax-cli",
     "crates/sealwax-py",
     "crates/sealwax-wasm",

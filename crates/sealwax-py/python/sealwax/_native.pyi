@@ -180,6 +180,11 @@ class DocxReport(TypedDict):
     not_described: dict[str, int]
     missing_fonts: list[MissingFont]
 
+class HtmlReport(TypedDict):
+    skipped: dict[str, int]
+    not_described: dict[str, int]
+    missing_glyphs: bool
+
 class PhotoPages(TypedDict):
     added: int
     unreadable: list[int]
@@ -569,6 +574,9 @@ def docx_to_pdf(
     system_fonts: bool = True,
     limits: Limits | None = None,
 ) -> tuple[bytes, DocxReport]: ...
+def html_to_pdf(
+    html: str, *, css: str | None = None, limits: Limits | None = None
+) -> tuple[bytes, HtmlReport]: ...
 def pdfa_convert(
     pdf_content: bytes, *, level: str = "3a", language: str | None = None, limits: Limits | None = None
 ) -> tuple[bytes, PdfAReport]: ...

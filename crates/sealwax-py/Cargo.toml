@@ -20,8 +20,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 pdf = { package = "sealwax", path = "../sealwax" }
-# Not on crates.io (a git dependency); PyPI takes the wheels it is compiled into.
 sealwax-convert = { path = "../sealwax-convert" }
+sealwax-html = { path = "../sealwax-html" }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312", "multiple-pymethods"] }
 
 [lints]
