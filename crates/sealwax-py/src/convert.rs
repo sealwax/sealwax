@@ -1,5 +1,4 @@
-//! Other formats converted to PDF from Python: DOCX, laid out by docxide-pdf
-//! (`sealwax-convert`).
+//! DOCX and static HTML converted to PDF from Python.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -92,7 +91,45 @@ pub(crate) fn convert_error(py: Python<'_>, error: &sealwax_convert::Error) -> P
     }
 }
 
+/// Lay out static HTML with print styles and return PDF bytes and a conversion report.
+/// CSS is applied before the document's own styles. Use data URIs for resources.
+/// No JavaScript runs. Use sealwax.isolated for untrusted input since layout cannot
+/// be interrupted by the in-process timeout.
+#[pyfunction]
+#[pyo3(signature = (html, *, css=None, limits=None))]
+fn html_to_pdf<'py>(
+    py: Python<'py>,
+    html: &str,
+    css: Option<&str>,
+    limits: Option<PyRef<'_, Limits>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
+    let bounds = limits
+        .as_deref()
+        .map_or_else(pdf::Limits::default, Limits::counted_from_now);
+    let (data, skipped, not_described, missing_glyphs) = run(py, || {
+        let options = sealwax_html::HtmlOptions::default().css(css.unwrap_or_default());
+        let converted = sealwax_html::html_to_pdf(html, &options, &bounds)?;
+        let data = converted
+            .composed
+            .document
+            .save(&pdf::SaveOptions::default())?;
+        let skipped: BTreeMap<&'static str, usize> = converted.composed.skipped.iter().collect();
+        Ok::<_, Failure>((
+            data,
+            skipped,
+            converted.not_described,
+            converted.missing_glyphs,
+        ))
+    })?;
+    let report = PyDict::new(py);
+    report.set_item("skipped", skipped)?;
+    report.set_item("not_described", not_described)?;
+    report.set_item("missing_glyphs", missing_glyphs)?;
+    Ok((PyBytes::new(py, &data), report))
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(docx_to_pdf, m)?)?;
+    m.add_function(wrap_pyfunction!(html_to_pdf, m)?)?;
     Ok(())
 }

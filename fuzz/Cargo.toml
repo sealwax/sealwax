@@ -19,6 +19,7 @@ sealwax-raster = { path = "../crates/sealwax-raster" }
 sealwax-sign = { path = "../crates/sealwax-sign" }
 sealwax-compose = { path = "../crates/sealwax-compose" }
 sealwax-convert = { path = "../crates/sealwax-convert" }
+sealwax-html = { path = "../crates/sealwax-html" }
 
 [[bin]]
 name = "open"
@@ -121,6 +122,13 @@ bench = false
 [[bin]]
 name = "convert"
 path = "fuzz_targets/convert.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html"
+path = "fuzz_targets/html.rs"
 test = false
 doc = false
 bench = false

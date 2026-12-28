@@ -11,6 +11,7 @@ Python bindings of [sealwax](https://github.com/sealwax/sealwax), a PDF library 
 - Convert Word documents (DOCX) to PDF, tagged with their structure and bookmarks, laid out by
   [docxide-pdf](https://github.com/sverrejb/docxide-pdf). Fonts are those installed, and the
   directories you name first.
+- Convert static [HTML to PDF](#html-to-pdf) with print styles and embedded resources.
 
 sealwax works with the interpreter lock released, within `Limits` that bound what a hostile document
 may cost, and can run an operation in a process of its own, with a memory cap
@@ -48,3 +49,45 @@ first page. The rectangle gives the left, bottom, right and top edges in default
 user space, before page rotation. The image is centered and keeps its proportions.
 Pass `keep_proportion=False` to fill the rectangle. JPEG orientation and PNG transparency
 are honored, and the document's `max_image_pixels` applies.
+
+## HTML to PDF
+
+`html_to_pdf(html, *, css=None, limits=None)` takes a string containing HTML or a fragment.
+[Umbruch](https://github.com/manuel-rhdt/umbruch) lays it out using print media, installed fonts
+and bundled fallback fonts. The optional CSS string precedes the document's styles in the cascade.
+Sealwax embeds the shaped text and writes the PDF, including heading bookmarks and links.
+
+```python
+import sealwax
+
+pdf, report = sealwax.html_to_pdf(
+    "<h1>Monthly report</h1><p>120 entries</p>",
+    css="""
+        @page {
+            size: A4;
+            margin: 20mm;
+            @bottom-center { content: "Page " counter(page) " / " counter(pages) }
+        }
+    """,
+)
+```
+
+- `report["skipped"]` counts items omitted by the PDF writer. `report["not_described"]` counts
+  drawing operations and links the adapter could not represent, plus external image and stylesheet
+  references in HTML. `report["missing_glyphs"]` indicates whether layout lacked any characters.
+  The report cannot detect every CSS property or resource ignored by the layout engine.
+- Supply resources as `data:` URIs. The converter runs no JavaScript and has no base directory or
+  network client. Links to page anchors and HTTP, HTTPS, mail and telephone addresses are retained.
+- Use `@page` margin boxes for repeating text. CSS `position: running(...)` and `element(...)`
+  do not repeat a footer in this version. Screen media and tagged PDF output are unsupported.
+  Group opacity is applied to individual objects. Masks, filters and some gradients may be lost.
+- `limits.max_unpacked_bytes` covers the combined UTF-8 length of HTML and CSS. The timeout
+  is checked around layout and during PDF creation. Layout and painting cannot be interrupted
+  mid-call. For untrusted input, run the operation in its own process with time and memory bounds
+  (the memory cap applies on Linux).
+
+```python
+pdf, report = sealwax.isolated(
+    sealwax.html_to_pdf, html, css=css, timeout=60, memory=2 << 30
+)
+```
